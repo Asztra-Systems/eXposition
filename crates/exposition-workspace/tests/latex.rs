@@ -1,0 +1,156 @@
+//! Real builds of the example paper with the local LaTeX toolchain.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use exposition_workspace::files::{self, ContentHash};
+use exposition_workspace::passage;
+use exposition_workspace::tex::{Build, CancelFlag, Engine, Job, Outcome, PagePoint, PageSpan, Toolchain};
+
+struct Paper {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    engine: Engine,
+}
+
+/// A working copy of the example, or nothing on a machine without LaTeX.
+fn paper() -> Option<Paper> {
+    let Some(toolchain) = Toolchain::discover() else {
+        eprintln!("skipped: no LaTeX toolchain on this machine");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("paper").join("main.tex");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-manuscript/main.tex");
+    fs::copy(example, &path).unwrap();
+    let engine = Engine::new(toolchain, dir.path().join("output"));
+    Some(Paper { _dir: dir, path, engine })
+}
+
+impl Paper {
+    fn job(&self, revision: u64) -> Job {
+        let file = files::load(&self.path).unwrap();
+        Job { revision, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash }
+    }
+
+    fn build(&self, revision: u64) -> Arc<Build> {
+        match self.engine.run(&self.job(revision), &CancelFlag::default()) {
+            Outcome::Built(build) => build,
+            Outcome::Failed(errors) => panic!("{errors:?}"),
+            Outcome::Discarded => panic!("discarded"),
+        }
+    }
+}
+
+/// The span of a stretch of page text, found through the page's own glyphs.
+fn find(build: &Build, needle: &str) -> PageSpan {
+    let needle: String = needle.split_whitespace().collect();
+    for (page, view) in build.pages.iter().enumerate() {
+        let mut text = String::new();
+        let mut slots = Vec::new();
+        for (slot, glyph) in view.mapping.glyphs.iter().enumerate() {
+            let glyph = glyph.text.clone().unwrap_or_default();
+            slots.extend(std::iter::repeat_n(slot, glyph.len()));
+            text.push_str(&glyph);
+        }
+        if let Some(at) = text.find(&needle) {
+            let end = slots[at + needle.len() - 1] + 1;
+            return PageSpan { start: PagePoint { page, slot: slots[at] }, end: PagePoint { page, slot: end } };
+        }
+    }
+    panic!("{needle} is not on any page");
+}
+
+#[test]
+fn a_selected_theorem_leads_to_its_source() {
+    let Some(paper) = paper() else { return };
+    let build = paper.build(1);
+    let source = &build.source;
+    let span = find(&build, "Every continuous real-valued function on a nonempty metric space attains a maximum.");
+    assert_eq!(
+        build.span_text(&span),
+        "Every continuous real-valued function on a nonempty metric space attains a maximum."
+    );
+    let range = build.span_source(&span).unwrap().range;
+    assert_eq!(
+        &source[range.clone()],
+        "Every continuous real-valued function on a nonempty metric space\nattains a maximum."
+    );
+    // Back from the source to the same glyphs.
+    assert_eq!(build.span_of_source(&range), Some(span));
+
+    // A point on the generated heading stands for the theorem it introduces.
+    let heading = find(&build, "Theorem 4");
+    let rect = build.span_rects(&heading, heading.start.page)[0];
+    let (x, y) = rect.center();
+    let at = build.pages[heading.start.page].source_at(x, y).unwrap();
+    let passage = &source[passage::paragraph_at(source, at.start)];
+    assert!(passage.starts_with("\\begin{theorem}\\label{thm:maximum}"), "{heading:?} {at:?} {passage}");
+
+    // The theorem is far enough into the paper that a jump to the top shows.
+    let (page, y) = build.place_of(range.start).unwrap();
+    assert!(page > 0 || y > 500.0, "page {page}, y {y}");
+
+    // Nearly everything on the pages is mapped, and mapped to the same text.
+    let stats: Vec<_> = build.pages.iter().map(|page| &page.mapping.stats).collect();
+    let (glyphs, mapped): (u32, u32) = (stats.iter().map(|s| s.glyphs).sum(), stats.iter().map(|s| s.mapped).sum());
+    let (exact, checked): (u32, u32) =
+        (stats.iter().map(|s| s.roundtrip_exact).sum(), stats.iter().map(|s| s.roundtrip_checked).sum());
+    eprintln!("{} pages in {:?}: {mapped}/{glyphs} glyphs mapped, {exact}/{checked} exact", stats.len(), build.elapsed);
+    assert!(mapped * 100 >= glyphs * 95);
+    assert!(exact * 100 >= checked * 99);
+}
+
+#[test]
+fn a_broken_paper_reports_its_line_and_the_fixed_one_builds_again() {
+    let Some(paper) = paper() else { return };
+    let good = fs::read_to_string(&paper.path).unwrap();
+    paper.build(1);
+    fs::write(&paper.path, good.replace("\\section{Remarks}", "\\sectoin{Remarks}")).unwrap();
+    let Outcome::Failed(errors) = paper.engine.run(&paper.job(2), &CancelFlag::default()) else {
+        panic!("a misspelled command must fail")
+    };
+    let line = passage::line_of(&good, good.find("\\section{Remarks}").unwrap());
+    assert_eq!((errors[0].message.as_str(), errors[0].line), ("Undefined control sequence.", Some(line)));
+    // An environment left open breaks the cross-reference file as well.
+    fs::write(&paper.path, good.replace("\\end{document}", "\\begin{proof}")).unwrap();
+    assert!(matches!(paper.engine.run(&paper.job(3), &CancelFlag::default()), Outcome::Failed(_)));
+    fs::write(&paper.path, &good).unwrap();
+    assert_eq!(paper.build(4).revision, 4);
+}
+
+#[test]
+fn a_build_of_a_file_that_changed_is_dropped() {
+    let Some(paper) = paper() else { return };
+    let mut job = paper.job(1);
+    job.hash = ContentHash::of(b"what was saved before something else wrote the file");
+    assert!(matches!(paper.engine.run(&job, &CancelFlag::default()), Outcome::Discarded));
+    // Changed while the engine runs.
+    let job = paper.job(2);
+    let path = paper.path.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("Notes on", "On")).unwrap();
+    });
+    let outcome = paper.engine.run(&job, &CancelFlag::default());
+    writer.join().unwrap();
+    assert!(matches!(outcome, Outcome::Discarded));
+    // Cancelled.
+    let cancel = CancelFlag::default();
+    cancel.cancel();
+    assert!(matches!(paper.engine.run(&paper.job(3), &cancel), Outcome::Discarded));
+}
+
+#[test]
+fn pages_render_at_the_requested_scale() {
+    let Some(paper) = paper() else { return };
+    let build = paper.build(1);
+    let page = build.document.render_page(0, 1.5).unwrap();
+    assert_eq!((page.width, page.height), (918, 1188));
+    assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
+    assert_eq!(page.rgba[..4], [255, 255, 255, 255]);
+    assert!(page.rgba.chunks(4).any(|pixel| pixel[0] < 64), "there is ink on the page");
+}

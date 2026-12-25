@@ -1,0 +1,10 @@
+# Normalize source text to LF in the repository and working tree.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.pdf binary
+*.gz binary
+*.zip binary
+*.ttf binary
+*.otf binary

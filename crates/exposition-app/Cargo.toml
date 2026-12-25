@@ -1,0 +1,32 @@
+[package]
+name = "exposition-app"
+description = "The eXposition desktop application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "exposition"
+path = "src/main.rs"
+
+[features]
+# Serves the window to local automation (a loopback port and a token), for
+# driving and photographing the running application during development.
+automation = ["dep:floem_mcp"]
+
+[dependencies]
+exposition-workspace.workspace = true
+floem.workspace = true
+# For the image type of the renderer, which floem does not re-export.
+floem_renderer.workspace = true
+png.workspace = true
+tempfile.workspace = true
+floem_mcp = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The packer of Floem's renderer, to test that page tiles always fit it.
+rect_packer = "0.2.1"
+
+[lints]
+workspace = true

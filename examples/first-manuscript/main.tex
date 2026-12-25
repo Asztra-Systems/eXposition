@@ -1,0 +1,127 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[margin=1.15in]{geometry}
+\usepackage{microtype}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+
+\title{Notes on Attained Extrema}
+\author{A Working Draft}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A continuous function on a closed interval is bounded and
+attains its bounds. These notes trace which features of the
+interval the argument uses, and state the result for real-valued
+functions on a metric space.
+\end{abstract}
+
+\section{Introduction}
+
+Optimization problems are often posed as the search for a point
+at which a function is as large as possible. Whether such a
+point exists is a separate question from how to find it, and the
+answer depends on the domain at least as much as on the
+function.
+
+On a closed and bounded interval the answer is classical. If $f$
+is continuous on $[a,b]$, then there is a point $c$ in $[a,b]$
+with $f(x) \leq f(c)$ for every $x$ in $[a,b]$. The usual proof
+extracts a convergent subsequence from a sequence of nearly
+optimal points. The same idea is used throughout analysis, in
+the calculus of variations and in the theory of approximation.
+
+The purpose of these notes is to record the statement in the
+generality in which it is most often used, and to separate the
+roles of continuity and of the domain.
+
+\section{Preliminaries}
+
+Throughout, $(X,d)$ denotes a metric space and $\mathbb{R}$
+carries its usual metric. For a point $x$ in $X$ and a radius $r
+> 0$ we write $B(x,r)$ for the open ball of radius $r$ around
+$x$.
+
+\begin{definition}
+A function $f \colon X \to \mathbb{R}$ is \emph{continuous} if
+for every $x$ in $X$ and every $\varepsilon > 0$ there is a
+$\delta > 0$ such that $|f(x) - f(y)| < \varepsilon$ whenever
+$d(x,y) < \delta$.
+\end{definition}
+
+\begin{definition}
+A metric space is \emph{compact} if every open cover of it has a
+finite subcover.
+\end{definition}
+
+Compactness passes from a space to its continuous images. We
+include the short argument because it is the only place where
+covers are handled directly.
+
+\begin{lemma}\label{lem:image}
+Let $X$ be a compact metric space and let $f \colon X \to
+\mathbb{R}$ be continuous. Then $f(X)$ is a compact subset of
+$\mathbb{R}$.
+\end{lemma}
+
+\begin{proof}
+Let $\mathcal{U}$ be a cover of $f(X)$ by open subsets of
+$\mathbb{R}$. The sets $f^{-1}(U)$ with $U$ in $\mathcal{U}$ are
+open because $f$ is continuous, and they cover $X$. Finitely
+many of them cover $X$, and the corresponding members of
+$\mathcal{U}$ cover $f(X)$.
+\end{proof}
+
+A nonempty compact subset $K$ of $\mathbb{R}$ is closed and
+bounded. It therefore has a finite supremum, and the supremum
+belongs to $K$.
+
+\section{Attaining a maximum}
+
+We say that $f$ \emph{attains a maximum} on $X$ if there is a
+point $x^{*}$ in $X$ with $f(x) \leq f(x^{*})$ for every $x$ in
+$X$. This is stronger than being bounded above, since the least
+upper bound of $f(X)$ need not be a value of $f$.
+
+The following statement is the form in which the result is
+usually quoted.
+
+\begin{theorem}\label{thm:maximum}
+Every continuous real-valued function on a nonempty metric space
+attains a maximum.
+\end{theorem}
+
+\begin{proof}
+Let $X$ be a nonempty metric space and let $f \colon X \to
+\mathbb{R}$ be continuous. Since $X$ is nonempty, $f(X)$ has a
+supremum $M$. Choose points $x_n$ in $X$ with $f(x_n) \to M$.
+These points accumulate at some $x^{*}$ in $X$, and continuity
+gives $f(x^{*}) = M$.
+\end{proof}
+
+Applying Theorem~\ref{thm:maximum} to $-f$ gives the
+corresponding statement for minima.
+
+\section{Remarks}
+
+The set of points at which a maximum is attained is closed,
+since it is the preimage of a single value under a continuous
+function. It need not consist of one point. Uniqueness requires
+a further hypothesis, such as strict concavity on a convex
+domain.
+
+The argument also applies to upper semicontinuous functions, for
+which the superlevel sets are closed. This version is the one
+most often needed in optimization, where the objective may jump
+upward at isolated points.
+
+\end{document}

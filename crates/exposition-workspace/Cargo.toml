@@ -1,0 +1,20 @@
+[package]
+name = "exposition-workspace"
+description = "UI-free project services: files, saving, edit validation, LaTeX builds and page-to-source mapping."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hayro.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

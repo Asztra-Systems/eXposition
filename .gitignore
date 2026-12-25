@@ -1,0 +1,30 @@
+# Private development material: assignments, plans, agent instructions, notes
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+AGENTS.local.md
+.claude/
+.agents/
+.exposition-dev/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+
+# Build output
+target/
+
+# Local test output and TeX byproducts
+test-results/
+*.log
+*.aux
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# Editor and OS state
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

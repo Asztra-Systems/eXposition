@@ -1,0 +1,17 @@
+//! LaTeX builds and the mapping between typeset pages and source text.
+
+pub mod engine;
+pub mod latex;
+pub mod log;
+pub mod mapping;
+pub mod normalize;
+pub mod page;
+pub mod pdf;
+pub mod synctex;
+pub mod toolchain;
+
+pub use engine::{Build, CancelFlag, Diagnostic, Engine, Job, Outcome};
+pub use log::Severity;
+pub use page::{PagePoint, PageSpan, SourceSpan};
+pub use pdf::{PageRect, RenderedPage};
+pub use toolchain::Toolchain;

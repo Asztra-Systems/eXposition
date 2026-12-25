@@ -1,0 +1,6 @@
+# rustfmt output and clippy lints change between releases, so the version is
+# pinned. The pinned Floem revision needs at least 1.96.
+[toolchain]
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/exposition-app", "crates/exposition-workspace"]
+default-members = ["crates/exposition-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[workspace.dependencies]
+exposition-workspace = { path = "crates/exposition-workspace" }
+
+# Floem is pinned to one revision: its API is still moving, and the editor,
+# undo and text behaviour this application relies on is checked against it.
+floem = { git = "https://github.com/lapce/floem", rev = "80b5d76166c93e3a486020848437409f23d5d038" }
+floem_renderer = { git = "https://github.com/lapce/floem", rev = "80b5d76166c93e3a486020848437409f23d5d038" }
+floem_mcp = { git = "https://github.com/lapce/floem", rev = "80b5d76166c93e3a486020848437409f23d5d038" }
+
+flate2 = "1"
+hayro = "0.9"
+png = "0.18"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+unicode-normalization = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# Dependencies are optimized (PDF interpretation and rendering are far too slow
+# otherwise) and carry no debug info; workspace crates stay quick to rebuild and
+# keep line numbers for backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
