@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use unicode_normalization::UnicodeNormalization;
 
+use super::common::common_subsequence;
 use super::latex::{self, Construct, Mode, SourceModel};
 use super::normalize::{comparison_chars, spacing_accent_to_combining};
 use super::pdf::{PageGlyph, PageRect, RULE_FONT};
@@ -639,31 +640,8 @@ fn lcs_align(pending: &[usize], clusters: &[Cluster], units: &[usize], file: &So
     if n == 0 || m == 0 || n.saturating_mul(m) > 40_000_000 {
         return Vec::new();
     }
-    // dp[i][j] = LCS of a[i..], b[j..]
-    let width = m + 1;
-    let mut dp = vec![0u16; (n + 1) * width];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i * width + j] = if a[i].0 == b[j].0 {
-                dp[(i + 1) * width + j + 1].saturating_add(1)
-            } else {
-                dp[(i + 1) * width + j].max(dp[i * width + j + 1])
-            };
-        }
-    }
-    let mut pairs: Vec<(usize, usize)> = Vec::new(); // (a index, b index)
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if a[i].0 == b[j].0 && dp[i * width + j] == dp[(i + 1) * width + j + 1] + 1 {
-            pairs.push((i, j));
-            i += 1;
-            j += 1;
-        } else if dp[(i + 1) * width + j] >= dp[i * width + j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
+    let characters = |side: &[(char, usize)]| side.iter().map(|(c, _)| *c).collect::<Vec<char>>();
+    let pairs = common_subsequence(&characters(&a), &characters(&b)); // (a index, b index)
     // Glyphs whose Unicode the PDF does not reveal (U+FFFD, e.g. pdfLaTeX's
     // OT1 `\$`, characters a font lacks) between two matches pair one to one
     // with an equally long run of unmatched source characters there.

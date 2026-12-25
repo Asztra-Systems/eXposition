@@ -1,5 +1,6 @@
 //! LaTeX builds and the mapping between typeset pages and source text.
 
+mod common;
 pub mod engine;
 pub mod latex;
 pub mod log;

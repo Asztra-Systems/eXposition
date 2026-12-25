@@ -103,6 +103,23 @@ fn a_selected_theorem_leads_to_its_source() {
     assert!(exact * 100 >= checked * 99);
 }
 
+/// Pages are read several at a time and may be finished in any order.
+#[test]
+fn a_longer_paper_keeps_its_pages_in_order() {
+    let Some(paper) = paper() else { return };
+    let body: String = (1..=30).map(|n| format!("Marker{n} stands on its own page.\n\\newpage\n")).collect();
+    let text = format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\\end{{document}}\n");
+    fs::write(&paper.path, &text).unwrap();
+    let build = paper.build(1);
+    assert_eq!(build.pages.len(), 30);
+    for n in 1..=30 {
+        let span = find(&build, &format!("Marker{n} stands"));
+        assert_eq!((span.start.page, build.pages[n - 1].mapping.page), (n - 1, n as u32 - 1));
+        let range = build.span_source(&span).unwrap().range;
+        assert_eq!(&text[range], format!("Marker{n} stands"));
+    }
+}
+
 #[test]
 fn a_broken_paper_reports_its_line_and_the_fixed_one_builds_again() {
     let Some(paper) = paper() else { return };

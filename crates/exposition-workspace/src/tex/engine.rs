@@ -8,10 +8,12 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::log::{self, LogMessage, LogMessageKind, Severity};
@@ -149,15 +151,9 @@ impl Engine {
         let sources = SourceSet::new([(name.clone(), job.source.clone())], &synctex, |input| {
             same_file(input, &job.path).then(|| name.clone())
         });
-        let mut pages = Vec::with_capacity(pdf.page_count());
-        for index in 0..pdf.page_count() {
-            if cancel.is_cancelled() {
-                return Ok(Outcome::Discarded);
-            }
-            let glyphs = pdf.extract_glyphs_and_rules(index).map_err(io::Error::other)?;
-            let size = pdf.page_size(index).map_err(io::Error::other)?;
-            pages.push(PageView::new(size, map_page(index as u32, glyphs, &synctex, &sources)));
-        }
+        let Some(pages) = map_pages(&pdf, &synctex, &sources, cancel)? else {
+            return Ok(Outcome::Discarded);
+        };
         Ok(Outcome::Built(Arc::new(Build {
             revision: job.revision,
             source: job.source.clone(),
@@ -199,7 +195,7 @@ impl Engine {
                 child.wait()?;
                 return if timed_out { Err(io::Error::other("it took longer than two minutes")) } else { Ok(None) };
             }
-            std::thread::sleep(Duration::from_millis(4));
+            thread::sleep(Duration::from_millis(4));
         }
     }
 
@@ -255,6 +251,41 @@ impl Engine {
         *references =
             REFERENCE_FILES.into_iter().filter_map(|e| fs::read(output(e)).ok().map(|bytes| (e, bytes))).collect();
     }
+}
+
+/// Read and map the pages, several at a time. `None` when it was cancelled.
+fn map_pages(
+    pdf: &PdfDocument,
+    synctex: &SyncTex,
+    sources: &SourceSet,
+    cancel: &CancelFlag,
+) -> io::Result<Option<Vec<PageView>>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while !cancel.is_cancelled() {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= pdf.page_count() {
+                break;
+            }
+            let glyphs = pdf.extract_glyphs_and_rules(index).map_err(io::Error::other)?;
+            let size = pdf.page_size(index).map_err(io::Error::other)?;
+            done.push((index, PageView::new(size, map_page(index as u32, glyphs, synctex, sources))));
+        }
+        Ok(done)
+    };
+    // Half of the processor stays free: the writer is probably still typing.
+    let workers = thread::available_parallelism().map_or(1, |all| all.get().div_ceil(2)).min(pdf.page_count());
+    let done: io::Result<Vec<_>> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().map(|worker| worker.join().unwrap_or_else(|panic| resume_unwind(panic))).collect()
+    });
+    let mut pages: Vec<(usize, PageView)> = done?.into_iter().flatten().collect();
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    pages.sort_unstable_by_key(|(index, _)| *index);
+    Ok(Some(pages.into_iter().map(|(_, page)| page).collect()))
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
