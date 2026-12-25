@@ -6,7 +6,7 @@
 //! messages are attributed to the file on top of the `(file ... )` nesting
 //! stack that TeX prints while reading inputs.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Severity {
     Error,
     Warning,

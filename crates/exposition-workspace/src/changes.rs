@@ -9,6 +9,8 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 /// Text that can be read in pieces, such as a string or an editor's rope.
 pub trait TextSource {
     fn len(&self) -> usize;
@@ -138,7 +140,7 @@ fn hull(range: &Range<usize>, splices: &[Splice]) -> Range<usize> {
 }
 
 /// One edit of a proposal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedEdit {
     /// What the edit concerns, for messages (`the theorem statement`).
     pub label: String,
@@ -149,7 +151,7 @@ pub struct ProposedEdit {
 }
 
 /// Edits that belong together, made against one revision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposal {
     pub revision: u64,
     pub edits: Vec<ProposedEdit>,
@@ -176,17 +178,64 @@ impl Proposal {
                 .ok_or_else(|| Rejection::TargetChanged(edit.label.clone()))?;
             located.push(range);
         }
-        let mut sorted = located.clone();
-        sorted.sort_by_key(|range| range.start);
-        if sorted.windows(2).any(|pair| pair[1].start < pair[0].end) {
-            return Err(Rejection::EditsOverlap);
+        apart(located)
+    }
+
+    /// Where each edit applies in a text whose history is not known, such as a
+    /// file: a target counts only if it is there exactly once, and not as part
+    /// of its own replacement, which means that the edit was made already.
+    pub fn find(&self, text: &str) -> Result<Vec<Range<usize>>, Rejection> {
+        let place = |edit: &ProposedEdit| {
+            let made = |range: &Range<usize>| {
+                let mut replacements = text.match_indices(&edit.after).filter(|_| edit.after.contains(&edit.before));
+                replacements.any(|(at, _)| at <= range.start && range.end <= at + edit.after.len())
+            };
+            let target = only(text, &edit.before).filter(|range| !made(range));
+            target.ok_or_else(|| Rejection::TargetChanged(edit.label.clone()))
+        };
+        apart(self.edits.iter().map(place).collect::<Result<_, _>>()?)
+    }
+
+    /// The text with every edit made at the place found for it.
+    pub fn apply_to(&self, text: &str, located: &[Range<usize>]) -> (String, ChangeSet) {
+        let mut order: Vec<_> = self.edits.iter().zip(located).collect();
+        order.sort_by_key(|(_, range)| range.start);
+        let (mut result, mut from) = (String::with_capacity(text.len()), 0);
+        let mut places = Vec::new();
+        for (edit, range) in order {
+            result.push_str(&text[from..range.start]);
+            places.push((range.start, result.len()));
+            result.push_str(&edit.after);
+            from = range.end;
         }
-        Ok(located)
+        result.push_str(&text[from..]);
+        let mut set = ChangeSet::default();
+        for (edit, range) in self.edits.iter().zip(located) {
+            let start = places.iter().find(|(old, _)| *old == range.start).map_or(0, |(_, new)| *new);
+            set.applied(edit, start..start + edit.after.len());
+        }
+        (result, set)
     }
 }
 
+fn apart(located: Vec<Range<usize>>) -> Result<Vec<Range<usize>>, Rejection> {
+    let mut sorted = located.clone();
+    sorted.sort_by_key(|range| range.start);
+    if sorted.windows(2).any(|pair| pair[1].start < pair[0].end) {
+        return Err(Rejection::EditsOverlap);
+    }
+    Ok(located)
+}
+
+/// The only occurrence of `needle`.
+pub fn only(text: &str, needle: &str) -> Option<Range<usize>> {
+    let mut found = text.match_indices(needle).filter(|_| !needle.is_empty());
+    let (at, _) = found.next()?;
+    found.next().is_none().then(|| at..at + needle.len())
+}
+
 /// What became of an applied change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeState {
     /// The text reads as the change left it.
     Applied,
@@ -197,7 +246,7 @@ pub enum ChangeState {
 }
 
 /// An applied edit, followed through later ones.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedChange {
     pub label: String,
     pub before: String,
@@ -222,6 +271,26 @@ impl ChangeSet {
             range,
             state: ChangeState::Applied,
         });
+    }
+
+    /// Recognise recorded changes in a text that was read anew.
+    pub fn restore(mut changes: Vec<AppliedChange>, text: &str) -> Self {
+        for change in &mut changes {
+            // The longer text first, as it may contain the shorter.
+            let mut readings = [(&change.after, ChangeState::Applied), (&change.before, ChangeState::Undone)];
+            readings.sort_by_key(|(reading, _)| std::cmp::Reverse(reading.len()));
+            let here = |reading: &String| {
+                let range = change.range.start..change.range.start + reading.len();
+                if text.get(range.clone()) == Some(reading) { Some(range) } else { only(text, reading) }
+            };
+            let found = readings.into_iter().find_map(|(reading, state)| Some((here(reading)?, state)));
+            (change.range, change.state) = found.unwrap_or_else(|| {
+                let within = |at: usize| (0..=at.min(text.len())).rev().find(|at| text.is_char_boundary(*at));
+                let start = within(change.range.start).unwrap_or(0);
+                (start..within(change.range.end).unwrap_or(0).max(start), ChangeState::Edited)
+            });
+        }
+        Self { changes }
     }
 
     pub fn changes(&self) -> &[AppliedChange] {
@@ -465,6 +534,38 @@ mod tests {
         assert_eq!(doc.states(), [Edited]);
         doc.replace(4..4, " short text here");
         assert_eq!(doc.states(), [Undone]);
+    }
+
+    #[test]
+    fn a_proposal_is_found_in_a_file_by_its_wording_alone() {
+        let fix = Doc::new(PAPER).propose(FIX);
+        let file = PAPER.replace("Intro é.", "Intro é. Mine.");
+        let located = fix.find(&file).unwrap();
+        let (text, set) = fix.apply_to(&file, &located);
+        assert_eq!(text, "Intro é. Mine.\nTHM on a compact space.\nProof. New, longer proof.\nEnd.");
+        for change in set.changes() {
+            assert_eq!(text[change.range.clone()], change.after);
+        }
+        // One target gone, or there twice: neither edit has a place.
+        assert_eq!(fix.find(&file.replace("Old", "My")), Err(Rejection::TargetChanged("“Old proof”".into())));
+        assert_eq!(fix.find(&format!("{file} on a space")), Err(Rejection::TargetChanged("“on a space”".into())));
+        let grown = Doc::new("A claim.").propose(&[("claim", "true claim")]);
+        assert_eq!(grown.find("Now a claim.").unwrap().first(), Some(&(6..11)));
+        assert!(grown.find("A true claim.").is_err(), "it was made already");
+    }
+
+    #[test]
+    fn recorded_changes_are_recognised_in_a_text_read_anew() {
+        let fix = Doc::new(PAPER).propose(FIX);
+        let (text, set) = fix.apply_to(PAPER, &fix.find(PAPER).unwrap());
+        let restored = |text: &str| ChangeSet::restore(set.changes().to_vec(), text);
+        assert_eq!(restored(&text), set);
+        let edited = text.replace("Intro é.", "Intro é. Mine — later.").replace("New, longer proof", "Old proof");
+        let set = restored(&edited);
+        assert_eq!((set.changes()[0].state, set.changes()[1].state), (Applied, Undone));
+        assert_eq!(edited[set.changes()[0].range.clone()], *"on a compact space");
+        assert_eq!(set.remaining(edited.as_str()).len(), 1);
+        assert_eq!(restored("é").count(Edited), 2);
     }
 
     #[test]

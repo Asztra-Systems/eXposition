@@ -3,9 +3,12 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use exposition_workspace::project;
+use exposition_workspace::state::State;
+use floem::Application;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Size;
 use floem::prelude::*;
@@ -14,10 +17,11 @@ use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::window::ResizeDirection;
 
 use crate::explorer;
+use crate::link;
 use crate::paper::{BuildState, SaveState};
 use crate::session::Session;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Axis, icon, icon_button, icon_of, spacer, splitter, text};
+use crate::widgets::{Axis, Emphasis, button, icon, icon_button, icon_of, spacer, splitter, text, with_tip};
 use crate::{lemma, manuscript, source};
 
 const EXPLORER: (f64, f64) = (180.0, 420.0);
@@ -33,11 +37,11 @@ pub struct Shell {
     pub active: RwSignal<Option<PathBuf>>,
     pub trouble: RwSignal<Option<String>>,
     scope: Scope,
-    /// Generated files live here until the application closes.
-    output: tempfile::TempDir,
-    opened: Cell<usize>,
+    /// What this application and Lemma share, generated files included.
+    state: Arc<State>,
     /// Whether the researcher was just told that closing loses changes.
     warned: Cell<bool>,
+    quitting: RwSignal<bool>,
 
     explorer_open: RwSignal<bool>,
     source_open: RwSignal<bool>,
@@ -51,18 +55,18 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new() -> std::io::Result<Rc<Self>> {
+    pub fn new(state: Arc<State>) -> Rc<Self> {
         let scope = Scope::current();
-        Ok(Rc::new(Self {
+        Rc::new(Self {
             folder: scope.create_rw_signal(None),
             files_changed: scope.create_trigger(),
             sessions: scope.create_rw_signal(Vec::new()),
             active: scope.create_rw_signal(None),
             trouble: scope.create_rw_signal(None),
             scope,
-            output: tempfile::Builder::new().prefix("exposition-output-").tempdir()?,
-            opened: Cell::new(0),
+            state,
             warned: Cell::new(false),
+            quitting: scope.create_rw_signal(false),
             explorer_open: scope.create_rw_signal(true),
             source_open: scope.create_rw_signal(true),
             explorer_width: scope.create_rw_signal(228.0),
@@ -70,11 +74,11 @@ impl Shell {
             lemma_share: scope.create_rw_signal(0.46),
             body: scope.create_rw_signal(Size::new(1424.0, 828.0)),
             maximized: scope.create_rw_signal(false),
-        }))
+        })
     }
 
     /// Open a file, or a folder and the paper in it.
-    pub fn open(&self, path: &Path) {
+    pub fn open(self: &Rc<Self>, path: &Path) {
         if path.is_dir() {
             self.open_folder(path);
         } else {
@@ -83,7 +87,7 @@ impl Shell {
         }
     }
 
-    pub fn open_folder(&self, folder: &Path) {
+    pub fn open_folder(self: &Rc<Self>, folder: &Path) {
         self.folder.set(Some(folder.to_path_buf()));
         self.trouble.set(None);
         if let Some(paper) = project::main_file(folder) {
@@ -91,13 +95,21 @@ impl Shell {
         }
     }
 
-    pub fn open_paper(&self, path: &Path) {
+    pub fn open_paper(self: &Rc<Self>, path: &Path) {
         self.trouble.set(None);
         let loaded = self.sessions.with_untracked(|sessions| sessions.iter().any(|s| s.paper.path == path));
         if !loaded {
-            let output = self.output.path().join(self.opened.replace(self.opened.get() + 1).to_string());
-            match self.scope.enter(|| Session::open(path, output, self.source_open)) {
-                Ok(session) => self.sessions.update(|sessions| sessions.push(session)),
+            match self.scope.enter(|| Session::open(self.state.clone(), path, self.source_open)) {
+                Ok(session) => {
+                    let (shell, asked) = (self.clone(), session.conversation.quit_asked);
+                    self.scope.create_effect(move |before: Option<()>| {
+                        asked.track();
+                        if before.is_some() {
+                            Effect::untrack(|| shell.quit());
+                        }
+                    });
+                    self.sessions.update(|sessions| sessions.push(session));
+                }
                 Err(error) => return self.trouble.set(Some(error.to_string())),
             }
         }
@@ -110,7 +122,7 @@ impl Shell {
     }
 
     /// Act on a key of the whole window. Returns whether it was one.
-    fn shortcut(&self, pressed: &KeyboardEvent) -> bool {
+    fn shortcut(self: &Rc<Self>, pressed: &KeyboardEvent) -> bool {
         let Key::Character(key) = &pressed.key else { return false };
         if pressed.modifiers != Modifiers::CONTROL {
             return false;
@@ -118,6 +130,7 @@ impl Shell {
         match key.to_lowercase().as_str() {
             "b" => self.explorer_open.update(|open| *open = !*open),
             "e" => self.source_open.update(|open| *open = !*open),
+            "q" => self.quit(),
             "s" => {
                 if let Some(session) = Effect::untrack(|| self.session()) {
                     session.paper.save();
@@ -146,6 +159,32 @@ impl Shell {
         let shell = self.clone();
         Timer::after(PATIENCE, move || shell.warned.set(false));
         false
+    }
+
+    /// End this application and Lemma with it. Closing the window leaves Lemma
+    /// to finish what it is doing; this does not.
+    fn quit(self: &Rc<Self>) {
+        if self.quitting.get_untracked() || !self.may_close() {
+            return;
+        }
+        let set = |shell: &Self, quitting: bool| {
+            shell.quitting.set(quitting);
+            for session in shell.sessions.get_untracked().iter() {
+                session.conversation.set_quitting(quitting);
+                session.paper.set_quitting(quitting);
+            }
+        };
+        set(self, true);
+        let shell = self.clone();
+        let ended = self.scope.create_sender(move |()| {
+            // Something may have been typed while Lemma ended.
+            if shell.may_close() {
+                Application::quit();
+            } else {
+                set(&shell, false);
+            }
+        });
+        link::quit_lemma(self.state.clone(), ended);
     }
 
     /// The width beside the explorer, less the gap between its two columns.
@@ -197,6 +236,12 @@ fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let explorer = shell.explorer_open;
     let maximized = shell.maximized;
     let name = text(move || folder.get().map(|f| explorer::folder_name(&f)).unwrap_or_else(|| "eXposition".into()));
+    let quitting = shell.quitting;
+    let quit = {
+        let shell = shell.clone();
+        let label = move || if quitting.get() { "Quitting…" } else { "Quit eXposition" }.into();
+        button(None, label, Emphasis::Quiet, move || !quitting.get(), move || shell.quit())
+    };
     DragWindowArea::new()
         .children(
             Stack::horizontal()
@@ -214,6 +259,8 @@ fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 .style(|s| s.gap(7.0).items_center().flex_grow(1.0).min_width(0.0).height_full().padding_left(15.0)),
         )
         .children((
+            with_tip(quit, "Stop Lemma and close the window (Ctrl+Q)"),
+            Empty::new().style(|s| s.width(6.0).flex_shrink(0.0)),
             caption_button(|| icon::MINUS, "Minimize", false, || Window::current().set_minimized(true)),
             caption_button(
                 move || if maximized.get() { icon::COPY } else { icon::SQUARE },
@@ -323,7 +370,7 @@ fn session_view(shell: &Rc<Shell>, session: Rc<Session>) -> impl IntoView + use<
 }
 
 fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let (state, saved, format) = (shell.clone(), shell.clone(), shell.clone());
+    let (state, saved, format, open) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
     let tone = {
         let shell = shell.clone();
         move || match shell.session().map(|s| s.paper.build_state.get()) {
@@ -385,7 +432,7 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         .children((
             Stack::horizontal()
                 .children((sign, build.style(move |s| s.color(tone()).medium()), took))
-                .style(|s| s.gap(4.0).items_center()),
+                .style(move |s| s.gap(4.0).items_center().apply_if(open.session().is_none(), |s| s.hide())),
             saved.style(|s| s.color(theme::SUBTLE)),
             spacer(),
             format,

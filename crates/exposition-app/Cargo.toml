@@ -21,7 +21,7 @@ floem.workspace = true
 # For the image type of the renderer, which floem does not re-export.
 floem_renderer.workspace = true
 png.workspace = true
-tempfile.workspace = true
+thiserror.workspace = true
 floem_mcp = { workspace = true, optional = true }
 
 [dev-dependencies]

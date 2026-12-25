@@ -1,12 +1,23 @@
-//! The conversation about one paper, and what became of each response.
+//! The conversation about one paper: what was asked, how far Lemma is with it,
+//! and what became of each response.
+//!
+//! Lemma works in another process. This side writes a request down, sends it,
+//! makes the edits Lemma asks for in the open document, and shows the state of
+//! each run as it arrives. The record on disk outlives both processes, so the
+//! conversation is read from there when a paper is opened.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::rc::Rc;
-use std::time::Duration;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
-use exposition_workspace::changes::{ChangeSet, Proposal, Rejection};
+use exposition_workspace::changes::{self, ChangeSet, Rejection};
+use exposition_workspace::rehearsal::Hold;
+use exposition_workspace::runs::{self, Cause, End, Plan, Run, Stage, Standing};
+use exposition_workspace::state::{Lock, PaperId, State};
+use exposition_workspace::wire::{Applied, Ask, ToDesktop, ToLemma};
 use floem::prelude::*;
+use floem::reactive::Trigger;
 use floem::views::editor::Editor;
 use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
 use floem::views::editor::core::editor::EditType;
@@ -14,14 +25,10 @@ use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 
+use crate::link::{Link, News, Status};
 use crate::manuscript::Viewer;
 use crate::paper::Paper;
-use crate::responder::{self, Question, Reply};
 use crate::source::SourceView;
-
-/// The scripted responder takes a moment, as a model would.
-const THINKING: Duration = Duration::from_millis(700);
-const EDITING: Duration = Duration::from_millis(1100);
 
 /// Text selected on the page, with the build it was read from.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,43 +43,30 @@ pub struct Passage {
 
 #[derive(Clone)]
 pub enum Message {
-    Question { prompt: String, passage: Option<(Passage, String)> },
+    Question { prompt: String, passage: Option<runs::Passage> },
     Response(Rc<Response>),
 }
 
 /// One answer of Lemma's, and the edits it made.
 pub struct Response {
-    pub progress: RwSignal<Progress>,
+    pub run: RwSignal<Run>,
     pub changes: RwSignal<ChangeSet>,
+    /// The researcher asked to stop it.
+    pub stopping: RwSignal<bool>,
 }
 
-#[derive(Clone, PartialEq)]
-pub enum Progress {
-    Thinking,
-    Answered(Vec<&'static str>),
-    /// Edits are prepared and about to be applied, or held.
-    Prepared(&'static str),
-    Applied(&'static str),
-    /// A target changed meanwhile, so nothing was applied.
-    Withheld(String),
-}
-
-impl Progress {
+impl Response {
     pub fn is_settled(&self) -> bool {
-        !matches!(self, Self::Thinking | Self::Prepared(_))
+        self.run.with(|run| run.end.is_some())
     }
 }
 
-struct Pending {
-    response: Rc<Response>,
-    proposal: Proposal,
-    done: &'static str,
-}
-
 pub struct Conversation {
+    state: Arc<State>,
     paper: Rc<Paper>,
     source: Rc<SourceView>,
     viewer: Rc<Viewer>,
+    link: Rc<Link>,
     pub messages: RwSignal<Vec<(usize, Message)>>,
     pub draft: Rc<TextDocument>,
     pub composer: RefCell<Option<Editor>>,
@@ -80,31 +74,134 @@ pub struct Conversation {
     pub attached: RwSignal<Option<Passage>>,
     /// The passage the last question was about.
     subject: RefCell<Option<(Range<usize>, u64)>>,
-    pending: RefCell<Option<Pending>>,
-    turn: Cell<u64>,
+    /// Whether a request is open. There is one at a time.
     pub busy: RwSignal<bool>,
+    pub link_status: RwSignal<Status>,
+    /// The application is ending, so nothing new begins.
+    quitting: Cell<bool>,
+    /// The researcher quit from the tray.
+    pub quit_asked: Trigger,
     /// Development only: keep prepared edits waiting until released.
     pub hold: RwSignal<bool>,
 }
 
 impl Conversation {
-    pub fn new(paper: Rc<Paper>, source: Rc<SourceView>, viewer: Rc<Viewer>) -> Rc<Self> {
+    /// Read the conversation about a paper that was just opened, and connect to
+    /// Lemma if it is running. The paper's lock is held, so nobody edits it.
+    pub fn open(state: Arc<State>, paper: Rc<Paper>, source: Rc<SourceView>, viewer: Rc<Viewer>) -> Rc<Self> {
         let scope = paper.scope;
-        Rc::new(Self {
-            paper,
-            source,
-            viewer,
-            messages: scope.create_rw_signal(Vec::new()),
-            draft: scope.enter(|| Rc::new(TextDocument::new(scope, ""))),
-            composer: RefCell::default(),
-            attached: scope.create_rw_signal(None),
-            subject: RefCell::default(),
-            pending: RefCell::default(),
-            turn: Cell::new(0),
-            busy: scope.create_rw_signal(false),
-            hold: scope.create_rw_signal(false),
+        let conversation = Rc::new_cyclic(|this: &Weak<Self>| {
+            let hear = this.clone();
+            let link = Link::new(state.clone(), &paper.path, scope, move |news| {
+                if let Some(conversation) = hear.upgrade() {
+                    conversation.hear(news);
+                }
+            });
+            Self {
+                hold: scope.create_rw_signal(Hold::Edits.is_set(state.folder())),
+                state,
+                paper,
+                source,
+                viewer,
+                link_status: link.status,
+                link,
+                messages: scope.create_rw_signal(Vec::new()),
+                draft: scope.enter(|| Rc::new(TextDocument::new(scope, ""))),
+                composer: RefCell::default(),
+                attached: scope.create_rw_signal(None),
+                subject: RefCell::default(),
+                busy: scope.create_rw_signal(false),
+                quitting: Cell::new(false),
+                quit_asked: scope.create_trigger(),
+            }
+        });
+        conversation.recall();
+        conversation.link.connect(false);
+        conversation
+    }
+
+    /// Show what is on record. Runs nobody works on any more are ended first.
+    fn recall(&self) {
+        // Taking Lemma's lock proves that it is not running.
+        if let Ok(Some(_ended)) = Lock::try_take(&self.state.lemma_lock()) {
+            let _ = self.state.end_abandoned_runs();
+        }
+        let id = PaperId::of(&self.paper.path);
+        for run in self.state.runs(&id).unwrap_or_default() {
+            // Written down by a window that ended before Lemma confirmed it.
+            let unsent = run.stage == Stage::Sent && run.end.is_none();
+            let run = if unsent { self.end(&run, End::Interrupted(Cause::NeverReceived)) } else { run };
+            self.show(run);
+        }
+    }
+
+    /// Put an end on record from this side.
+    fn end(&self, run: &Run, end: End) -> Run {
+        let changed = self.state.change_run(&run.id, |run| run.end = Some(end.clone()));
+        changed.ok().flatten().unwrap_or_else(|| Run { seq: run.seq + 1, end: Some(end), ..run.clone() })
+    }
+
+    // What is shown
+
+    fn response(&self, run: &str) -> Option<Rc<Response>> {
+        self.messages.with_untracked(|messages| {
+            messages.iter().rev().find_map(|(_, message)| match message {
+                Message::Response(response) if response.run.with_untracked(|known| known.id == run) => {
+                    Some(response.clone())
+                }
+                _ => None,
+            })
         })
     }
+
+    /// Show how a run stands, unless something newer is shown.
+    fn show(&self, run: Run) {
+        let response = match self.response(&run.id) {
+            Some(response) => {
+                if run.seq > response.run.with_untracked(|known| known.seq) {
+                    response.run.set(run);
+                }
+                response
+            }
+            None => self.add(run),
+        };
+        let run = response.run.get_untracked();
+        // Edits that this window did not make itself: the record says what they
+        // were, and the text says which of them still stand.
+        if let Some(edit) = run.edit.filter(|edit| edit.standing == Standing::Written)
+            && response.changes.with_untracked(|changes| changes.changes().is_empty())
+        {
+            response.changes.set(ChangeSet::restore(edit.changes, &self.paper.text()));
+            self.paper.follow(response.changes);
+        }
+        self.busy.set(self.messages.with_untracked(|messages| {
+            messages.iter().any(|(_, message)| matches!(message, Message::Response(r) if !r.is_settled()))
+        }));
+        self.hold.set(Hold::Edits.is_set(self.state.folder()));
+    }
+
+    fn add(&self, run: Run) -> Rc<Response> {
+        let scope = self.paper.scope;
+        let question = Message::Question { prompt: run.prompt.clone(), passage: run.passage.clone() };
+        if let Some(source) = run.passage.as_ref().and_then(|passage| passage.source.as_ref()) {
+            // The next question may be about the same passage.
+            let range = changes::only(&self.paper.text(), source);
+            self.subject.replace(range.map(|range| (range, self.paper.revision.get_untracked())));
+        }
+        let response = Rc::new(Response {
+            run: scope.create_rw_signal(run),
+            changes: scope.create_rw_signal(ChangeSet::default()),
+            stopping: scope.create_rw_signal(false),
+        });
+        self.messages.update(|messages| {
+            let next = messages.len();
+            messages.push((next, question));
+            messages.push((next + 1, Message::Response(response.clone())));
+        });
+        response
+    }
+
+    // The composer
 
     pub fn attach(&self, passage: Passage) {
         self.attached.set(Some(passage));
@@ -147,9 +244,11 @@ impl Conversation {
         format!("{} · {place}", passage.file)
     }
 
-    pub fn send(self: &Rc<Self>) {
+    // Requests
+
+    pub fn send(&self) {
         let prompt = self.draft_text();
-        if prompt.is_empty() || self.busy.get_untracked() {
+        if prompt.is_empty() || self.busy.get_untracked() || self.quitting.get() {
             return;
         }
         self.set_draft("");
@@ -158,90 +257,163 @@ impl Conversation {
         if let Some(passage) = &passage {
             self.subject.replace(passage.range.clone().map(|range| (range, passage.revision)));
         }
-        let shown = passage.map(|passage| {
-            let place = self.place(&passage);
-            (passage, place)
-        });
-        let reply = self.reply(&prompt);
-        let response = Rc::new(Response {
-            progress: self.paper.scope.create_rw_signal(Progress::Thinking),
-            changes: self.paper.scope.create_rw_signal(ChangeSet::default()),
-        });
-        self.messages.update(|messages| {
-            let next = messages.len();
-            messages.push((next, Message::Question { prompt, passage: shown }));
-            messages.push((next + 1, Message::Response(response.clone())));
-        });
-        self.busy.set(true);
-        let this = self.clone();
-        Timer::after(THINKING, move || this.answer(response, reply));
-    }
-
-    /// What the responder says about the text as it is now.
-    fn reply(&self, prompt: &str) -> Reply {
         let subject = self.subject.borrow().clone();
-        let passage = match subject.map(|(range, revision)| self.paper.log().translate(range, revision)) {
-            Some(Ok(range)) => Some(range),
-            None => None,
-            Some(Err(_)) => {
-                return Reply::Answer(vec![
-                    "That passage has changed since you selected it. Select it again on the current pages, then ask \
-                     once more.",
-                ]);
-            }
+        let range = subject.map(|(range, revision)| self.paper.log().translate(range, revision));
+        let passage = passage.map(|passage| runs::Passage {
+            place: self.place(&passage),
+            source: range.clone().and_then(Result::ok).map(|range| self.paper.text()[range].to_owned()),
+            file: passage.file,
+            text: passage.text,
+        });
+        self.ask(prompt, passage, range.transpose().map_err(|_| ()));
+    }
+
+    /// Ask again what an ended run was asked. This is a new request.
+    pub fn retry(&self, response: &Response) {
+        if self.busy.get_untracked() || self.quitting.get() {
+            return;
+        }
+        let run = response.run.get_untracked();
+        let source = run.passage.as_ref().and_then(|passage| passage.source.as_ref());
+        let range = match source {
+            Some(source) => changes::only(&self.paper.text(), source).map(Some).ok_or(()),
+            None => Ok(None),
         };
-        let source = self.paper.text();
-        responder::reply(&Question { prompt, source: &source, revision: self.paper.revision.get_untracked(), passage })
+        self.ask(run.prompt, run.passage, range);
     }
 
-    fn answer(self: &Rc<Self>, response: Rc<Response>, reply: Reply) {
-        match reply {
-            Reply::Answer(paragraphs) => {
-                response.progress.set(Progress::Answered(paragraphs));
-                self.busy.set(false);
-            }
-            Reply::Edits { intent, done, proposal } => {
-                response.progress.set(Progress::Prepared(intent));
-                self.pending.replace(Some(Pending { response, proposal, done }));
-                let turn = self.turn.get() + 1;
-                self.turn.set(turn);
-                let this = self.clone();
-                Timer::after(EDITING, move || {
-                    if this.turn.get() == turn && !this.hold.get_untracked() {
-                        this.release();
-                    }
+    /// Send a request about `range` of the text as it is now. An error means
+    /// that the passage changed.
+    fn ask(&self, prompt: String, passage: Option<runs::Passage>, range: Result<Option<Range<usize>>, ()>) {
+        let mut run = Run::new(&self.paper.path, prompt, passage);
+        let changed = "That passage has changed since you selected it. Select it again on the current pages, then \
+                       ask once more.";
+        if range.is_err() {
+            run.end = Some(End::Failed(changed.into()));
+        }
+        // On record before it is sent, so that a window that opens after a
+        // crash knows about it.
+        if let Err(error) = self.state.add_run(&run) {
+            run.end = Some(End::Failed(format!("The request could not be written down, so it was not sent: {error}")));
+        }
+        self.show(run.clone());
+        let (Ok(passage), None) = (range, &run.end) else { return };
+        // If this window goes, Lemma goes on from the saved file.
+        self.paper.save();
+        self.link.send(ToLemma::Ask(Box::new(Ask {
+            run,
+            document: self.paper.document_id.clone(),
+            revision: self.paper.revision.get_untracked(),
+            source: self.paper.text(),
+            passage,
+        })));
+        self.link.connect(true);
+    }
+
+    pub fn stop(&self, response: &Response) {
+        response.stopping.set(true);
+        self.link.send(ToLemma::Stop { run: response.run.with_untracked(|run| run.id.clone()) });
+    }
+
+    /// Start Lemma again after it was lost. Nothing is sent again.
+    pub fn reconnect(&self) {
+        self.link.connect(true);
+    }
+
+    // News from Lemma
+
+    fn hear(&self, news: News) {
+        match news {
+            News::Connected(_) => {}
+            News::NotConnected(None) => {}
+            News::NotConnected(Some(reason)) => {
+                self.settle(|run| match run.stage {
+                    Stage::Sent => End::Failed(format!("Lemma could not be started: {reason}")),
+                    _ => End::Interrupted(Cause::LemmaEnded),
                 });
             }
-        }
-    }
-
-    pub fn set_hold(self: &Rc<Self>, hold: bool) {
-        self.hold.set(hold);
-        if !hold {
-            self.release();
-        }
-    }
-
-    /// Apply the prepared edits to the text as it is now, or none of them.
-    pub fn release(&self) {
-        let Some(Pending { response, proposal, done }) = self.pending.take() else { return };
-        let result = self.paper.apply(&proposal, response.changes);
-        self.busy.set(false);
-        match result {
-            Ok(()) => {
-                response.progress.set(Progress::Applied(done));
-                let ranges = response.changes.with_untracked(|changes| {
-                    changes.changes().iter().map(|change| change.range.clone()).collect::<Vec<_>>()
+            News::Message(ToDesktop::Attached { runs, .. }) => runs.into_iter().for_each(|run| self.show(run)),
+            News::Message(ToDesktop::Run(run)) => self.show(*run),
+            News::Message(ToDesktop::Apply { run, plan }) => self.apply(&run, &plan),
+            News::Message(ToDesktop::Quit) => self.quit_asked.notify(),
+            News::Lost(_) if self.quitting.get() => {}
+            News::Lost(true) => {
+                let open = self.busy.get_untracked();
+                self.settle(|run| {
+                    End::Interrupted(if run.stage == Stage::Sent { Cause::NeverReceived } else { Cause::LemmaEnded })
                 });
-                self.source.point_out(ranges.clone());
-                self.viewer.announce(self.paper.revision.get_untracked(), ranges);
+                if open {
+                    self.link_status.set(Status::Lost);
+                }
             }
-            Err(Rejection::TargetChanged(part)) => response.progress.set(Progress::Withheld(part)),
-            Err(Rejection::EditsOverlap) => response.progress.set(Progress::Withheld("passage".into())),
+            // It still runs, so only the connection broke.
+            News::Lost(false) => self.link.connect(false),
         }
+    }
+
+    /// End the open runs, now that nobody works on them.
+    fn settle(&self, end: impl Fn(&Run) -> End) {
+        let open = self.messages.with_untracked(|messages| {
+            let runs = messages.iter().filter_map(|(_, message)| match message {
+                Message::Response(response) => Some(response.run.get_untracked()),
+                Message::Question { .. } => None,
+            });
+            runs.filter(|run| run.end.is_none()).collect::<Vec<_>>()
+        });
+        for run in open {
+            // The record may be ahead of what is shown.
+            let known = self.state.run(&run.id).ok().flatten().unwrap_or(run);
+            let run = if known.end.is_none() { self.end(&known, end(&known)) } else { known };
+            self.show(run);
+        }
+    }
+
+    /// Make the edits of a run in the text as it is now, or none of them, and
+    /// tell Lemma once they are on disk.
+    fn apply(&self, id: &str, plan: &Plan) {
+        let report = {
+            let (link, run) = (self.link.clone(), id.to_owned());
+            move |result| link.send(ToLemma::Applied { run: run.clone(), result })
+        };
+        let response = self.response(id).filter(|r| !r.stopping.get_untracked() && !r.is_settled());
+        let Some(response) = response.filter(|_| !self.quitting.get()) else { return report(Applied::Declined) };
+        // After a broken connection Lemma asks again. They are made once.
+        if response.changes.with_untracked(|changes| changes.changes().is_empty()) {
+            match self.paper.apply(&plan.document, &plan.proposal, response.changes) {
+                Ok(()) => {
+                    let ranges = response.changes.with_untracked(|changes| {
+                        changes.changes().iter().map(|change| change.range.clone()).collect::<Vec<_>>()
+                    });
+                    self.source.point_out(ranges.clone());
+                    self.viewer.announce(self.paper.revision.get_untracked(), ranges);
+                }
+                Err(Rejection::TargetChanged(part)) => return report(Applied::Withheld(part)),
+                Err(Rejection::EditsOverlap) => return report(Applied::Withheld("passage".into())),
+            }
+        }
+        self.paper.save_edit(id, response.changes, move |saved| {
+            report(saved.map_or_else(Applied::NotSaved, |()| Applied::Saved));
+        });
     }
 
     pub fn undo_remaining(&self, response: &Response) {
         self.paper.undo_remaining(response.changes);
+    }
+
+    /// While the application is ending, begin and accept nothing more.
+    pub fn set_quitting(&self, quitting: bool) {
+        self.quitting.set(quitting);
+    }
+
+    pub fn set_hold(&self, hold: bool) {
+        Hold::Edits.set(self.state.folder(), hold);
+        self.hold.set(hold);
+    }
+
+    /// Whether a response is the newest one, which is the one to go on from.
+    pub fn is_last(&self, response: &Rc<Response>) -> bool {
+        self.messages.with(
+            |messages| matches!(messages.last(), Some((_, Message::Response(last))) if Rc::ptr_eq(last, response)),
+        )
     }
 }

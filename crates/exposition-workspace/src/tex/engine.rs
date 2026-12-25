@@ -4,15 +4,18 @@
 //! author expects, while everything the engine writes goes to a directory of
 //! its own. If the file changed while the engine ran, nobody can say which
 //! version was read, and the whole result is dropped.
+//!
+//! The desktop and Lemma may both want the same build. Whoever takes the
+//! paper's build lock first compiles and writes the outcome down before letting
+//! go; the other then finds it there.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +25,11 @@ use super::page::PageView;
 use super::pdf::PdfDocument;
 use super::synctex::SyncTex;
 use super::toolchain::Toolchain;
+use crate::builds::{BuildOutcome, Input};
 use crate::files::ContentHash;
+use crate::os;
+use crate::rehearsal::trace;
+use crate::state::{Lock, PaperId, State};
 
 /// What to compile: a saved file, and the document revision that was saved.
 #[derive(Clone, Debug)]
@@ -33,10 +40,12 @@ pub struct Job {
     pub source: Arc<str>,
     /// The bytes on disk that hold this revision.
     pub hash: ContentHash,
+    /// Compile even if the outcome is known.
+    pub again: bool,
 }
 
 /// A message about the source, located where the engine says it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
@@ -54,6 +63,9 @@ pub struct Build {
     pub pages: Vec<PageView>,
     pub warnings: Vec<Diagnostic>,
     pub elapsed: Duration,
+    /// Pages from before the paper was opened, only to be read: which source
+    /// they came from is no longer known.
+    pub detached: bool,
 }
 
 pub enum Outcome {
@@ -81,72 +93,57 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// Labels and the table of contents settle within this many runs.
 const MAX_PASSES: usize = 4;
 
-/// Compiles one paper, one job at a time.
+/// Compiles one paper, one job at a time in all processes together.
 pub struct Engine {
     toolchain: Toolchain,
+    /// The compiler and its settings, as recorded with each build.
+    identity: String,
+    state: Arc<State>,
+    paper: PaperId,
     output: PathBuf,
-    /// Cross-reference files of the last good run. A failed or cancelled run
-    /// can leave broken ones behind, which would break the next run too.
-    references: Mutex<HashMap<&'static str, Vec<u8>>>,
 }
 
+const ARGUMENTS: [&str; 5] =
+    ["-interaction=nonstopmode", "-file-line-error", "-synctex=1", "-no-shell-escape", "-recorder"];
+
+/// Cross-reference files. Those of the last good run are kept apart: a failed
+/// or cancelled run can leave broken ones behind, which would break the next
+/// run too.
 const REFERENCE_FILES: [&str; 5] = ["aux", "out", "toc", "lof", "lot"];
 
 impl Engine {
-    /// `output` belongs to this engine; it is created when needed.
-    pub fn new(toolchain: Toolchain, output: PathBuf) -> Self {
-        Self { toolchain, output, references: Mutex::default() }
+    pub fn new(toolchain: Toolchain, state: Arc<State>, paper: &Path) -> Self {
+        let paper = PaperId::of(paper);
+        let output = state.output(&paper);
+        let compiler = Input::of(&toolchain.pdflatex);
+        Self { toolchain, identity: format!("{compiler:?} {ARGUMENTS:?}"), state, paper, output }
     }
 
+    /// The pages of a job, compiled now unless they are there already.
     pub fn run(&self, job: &Job, cancel: &CancelFlag) -> Outcome {
-        let started = Instant::now();
-        match self.compile(job, cancel, started) {
-            Ok(outcome) => outcome,
-            Err(error) => Outcome::Failed(vec![Diagnostic {
-                severity: Severity::Error,
-                message: format!("The paper could not be compiled: {error}"),
-                line: None,
-                context: None,
-            }]),
+        self.pages(job, cancel).unwrap_or_else(|error| Outcome::Failed(vec![trouble(&error)]))
+    }
+
+    /// Only how a job compiles, for someone who does not look at the pages.
+    pub fn check(&self, job: &Job, cancel: &CancelFlag) -> BuildOutcome {
+        match self.settle(job, cancel) {
+            Ok((outcome, _)) => outcome,
+            Err(error) => BuildOutcome::Failed(vec![trouble(&error)]),
         }
     }
 
-    fn compile(&self, job: &Job, cancel: &CancelFlag, started: Instant) -> io::Result<Outcome> {
-        let unchanged = || fs::read(&job.path).is_ok_and(|bytes| ContentHash::of(&bytes) == job.hash);
-        let stem = job.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let output = |extension: &str| self.output.join(format!("{stem}.{extension}"));
-        fs::create_dir_all(&self.output)?;
-        self.restore_references(&output)?;
-
-        let mut messages = Vec::new();
-        for pass in 1..=MAX_PASSES {
-            if cancel.is_cancelled() || !unchanged() {
-                return Ok(Outcome::Discarded);
-            }
-            for stale in ["pdf", "synctex.gz", "log"] {
-                remove_if_present(&output(stale))?;
-            }
-            let succeeded = match self.typeset(job, cancel)? {
-                Some(succeeded) => succeeded,
-                None => return Ok(Outcome::Discarded),
-            };
-            if !unchanged() {
-                return Ok(Outcome::Discarded);
-            }
-            let printed = fs::read(output("log")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-            let printed = printed.unwrap_or_default();
-            messages = log::parse_log(&printed);
-            if !succeeded || !output("pdf").is_file() {
-                return Ok(Outcome::Failed(errors(&messages, job, &printed)));
-            }
-            if pass == MAX_PASSES || !log::rerun_requested(&printed) {
-                break;
-            }
-        }
-
-        let pdf = PdfDocument::open(fs::read(output("pdf"))?).map_err(io::Error::other)?;
-        let synctex = SyncTex::read(&output("synctex.gz")).map_err(io::Error::other)?;
-        self.keep_references(&output);
+    fn pages(&self, job: &Job, cancel: &CancelFlag) -> io::Result<Outcome> {
+        let started = Instant::now();
+        let (outcome, lock) = self.settle(job, cancel)?;
+        let warnings = match outcome {
+            BuildOutcome::Built { warnings } => warnings,
+            BuildOutcome::Failed(errors) => return Ok(Outcome::Failed(errors)),
+            BuildOutcome::Discarded => return Ok(Outcome::Discarded),
+        };
+        // Read while nobody can replace them.
+        let pdf = PdfDocument::open(fs::read(self.file(job, "pdf"))?).map_err(io::Error::other)?;
+        let synctex = SyncTex::read(&self.file(job, "synctex.gz")).map_err(io::Error::other)?;
+        drop(lock);
         let name = job.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let sources = SourceSet::new([(name.clone(), job.source.clone())], &synctex, |input| {
             same_file(input, &job.path).then(|| name.clone())
@@ -159,9 +156,111 @@ impl Engine {
             source: job.source.clone(),
             document: pdf,
             pages,
-            warnings: warnings(&messages, job),
+            warnings,
             elapsed: started.elapsed(),
+            detached: false,
         })))
+    }
+
+    /// The pages of the last good build, for a paper that was opened while it
+    /// does not compile.
+    pub fn last_good(&self, job: &Job, cancel: &CancelFlag) -> Option<Arc<Build>> {
+        let started = Instant::now();
+        let kept = self.output.join("good").join(self.file(job, "pdf").file_name()?);
+        let lock = Lock::wait(&self.state.build_lock(&self.paper), || cancel.is_cancelled()).ok()??;
+        let bytes = fs::read(kept).ok()?;
+        drop(lock);
+        let pdf = PdfDocument::open(bytes).ok()?;
+        let synctex = SyncTex::default();
+        let pages = map_pages(&pdf, &synctex, &SourceSet::new([], &synctex, |_| None), cancel).ok()??;
+        Some(Arc::new(Build {
+            revision: job.revision,
+            source: Arc::from(""),
+            document: pdf,
+            pages,
+            warnings: Vec::new(),
+            elapsed: started.elapsed(),
+            detached: true,
+        }))
+    }
+
+    fn file(&self, job: &Job, extension: &str) -> PathBuf {
+        self.output.join(format!("{}.{extension}", job.path.file_stem().unwrap_or_default().to_string_lossy()))
+    }
+
+    /// The outcome of a job, with the lock under which it holds.
+    fn settle(&self, job: &Job, cancel: &CancelFlag) -> io::Result<(BuildOutcome, Option<Lock>)> {
+        fs::create_dir_all(&self.output)?;
+        let Some(lock) = Lock::wait(&self.state.build_lock(&self.paper), || cancel.is_cancelled())? else {
+            return Ok((BuildOutcome::Discarded, None));
+        };
+        let known = self.state.known_build(&self.paper, job.hash, &self.identity).map_err(io::Error::other)?;
+        match known.filter(|_| !job.again) {
+            Some(BuildOutcome::Discarded) | None => {}
+            Some(BuildOutcome::Built { .. }) if !self.file(job, "pdf").is_file() => {}
+            Some(outcome) => {
+                trace("build used again", &format!("{:?}", job.hash));
+                return Ok((outcome, Some(lock)));
+            }
+        }
+        let number = self.state.build_started(&self.paper, job.hash, &self.identity).map_err(io::Error::other)?;
+        let mut launches = 0;
+        let outcome = self.compile(job, cancel, &mut launches);
+        let ended = outcome.as_ref().unwrap_or(&BuildOutcome::Discarded);
+        self.state.build_ended(number, launches, ended, &self.inputs(job)).map_err(io::Error::other)?;
+        Ok((outcome?, Some(lock)))
+    }
+
+    fn compile(&self, job: &Job, cancel: &CancelFlag, launches: &mut u32) -> io::Result<BuildOutcome> {
+        let unchanged = || fs::read(&job.path).is_ok_and(|bytes| ContentHash::of(&bytes) == job.hash);
+        let output = |extension: &str| self.file(job, extension);
+        self.restore_references(job)?;
+
+        let mut messages = Vec::new();
+        for pass in 1..=MAX_PASSES {
+            if cancel.is_cancelled() || !unchanged() {
+                return Ok(BuildOutcome::Discarded);
+            }
+            *launches += 1;
+            for stale in ["pdf", "synctex.gz", "log"] {
+                remove_if_present(&output(stale))?;
+            }
+            let succeeded = match self.typeset(job, cancel)? {
+                Some(succeeded) => succeeded,
+                None => return Ok(BuildOutcome::Discarded),
+            };
+            if !unchanged() {
+                return Ok(BuildOutcome::Discarded);
+            }
+            let printed = fs::read(output("log")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            let printed = printed.unwrap_or_default();
+            messages = log::parse_log(&printed);
+            if !succeeded || !output("pdf").is_file() {
+                return Ok(BuildOutcome::Failed(errors(&messages, job, &printed)));
+            }
+            if pass == MAX_PASSES || !log::rerun_requested(&printed) {
+                break;
+            }
+        }
+        self.keep(job)?;
+        Ok(BuildOutcome::Built { warnings: warnings(&messages, job) })
+    }
+
+    /// The files besides the paper that the engine read from its folder.
+    fn inputs(&self, job: &Job) -> Vec<Input> {
+        let folder = job.path.parent().unwrap_or(Path::new("."));
+        let recorded = fs::read(self.file(job, "fls")).unwrap_or_default();
+        let recorded = String::from_utf8_lossy(&recorded);
+        let mut paths: Vec<PathBuf> = recorded
+            .lines()
+            .filter_map(|line| line.strip_prefix("INPUT "))
+            .map(|name| folder.join(name))
+            .filter(|path| path.starts_with(folder) && !path.starts_with(&self.output))
+            .filter(|path| !same_file(&path.to_string_lossy(), &job.path))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths.iter().map(|path| Input::of(path)).collect()
     }
 
     /// Run the engine once. `None` when it was cancelled.
@@ -169,7 +268,7 @@ impl Engine {
         let directory = job.path.parent().unwrap_or(Path::new("."));
         let mut command = Command::new(&self.toolchain.pdflatex);
         command
-            .args(["-interaction=nonstopmode", "-file-line-error", "-synctex=1", "-no-shell-escape"])
+            .args(ARGUMENTS)
             .arg(format!("-output-directory={}", self.output.display()))
             .arg(job.path.file_name().unwrap_or_default())
             .current_dir(directory)
@@ -185,6 +284,15 @@ impl Engine {
         }
         let started = Instant::now();
         let mut child = command.spawn()?;
+        trace("compiler", &format!("{} {:?}", child.id(), job.hash));
+        if let Err(error) = os::tie_to_this_process(&child) {
+            // It may have ended already. If not, it must not run unattended.
+            if child.try_wait()?.is_none() {
+                child.kill()?;
+                child.wait()?;
+                return Err(error);
+            }
+        }
         loop {
             if let Some(status) = child.try_wait()? {
                 return Ok(Some(status.success()));
@@ -235,21 +343,38 @@ impl Engine {
         command.env("max_print_line", "1000").env("error_line", "254").env("half_error_line", "238");
     }
 
-    fn restore_references(&self, output: &impl Fn(&str) -> PathBuf) -> io::Result<()> {
-        let references = self.references.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    fn restore_references(&self, job: &Job) -> io::Result<()> {
+        self.copy_references(job, &self.output.join("good"), &self.output)
+    }
+
+    /// Put aside what a later failure would overwrite.
+    fn keep(&self, job: &Job) -> io::Result<()> {
+        let good = self.output.join("good");
+        fs::create_dir_all(&good)?;
+        let pages = self.file(job, "pdf");
+        fs::copy(&pages, good.join(pages.file_name().unwrap_or_default()))?;
+        self.copy_references(job, &self.output, &good)
+    }
+
+    fn copy_references(&self, job: &Job, from: &Path, to: &Path) -> io::Result<()> {
         for extension in REFERENCE_FILES {
-            match references.get(extension) {
-                Some(bytes) => fs::write(output(extension), bytes)?,
-                None => remove_if_present(&output(extension))?,
+            let name = self.file(job, extension);
+            let name = name.file_name().unwrap_or_default();
+            match fs::read(from.join(name)) {
+                Ok(bytes) => fs::write(to.join(name), bytes)?,
+                Err(_) => remove_if_present(&to.join(name))?,
             }
         }
         Ok(())
     }
+}
 
-    fn keep_references(&self, output: &impl Fn(&str) -> PathBuf) {
-        let mut references = self.references.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *references =
-            REFERENCE_FILES.into_iter().filter_map(|e| fs::read(output(e)).ok().map(|bytes| (e, bytes))).collect();
+fn trouble(error: &io::Error) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        message: format!("The paper could not be compiled: {error}"),
+        line: None,
+        context: None,
     }
 }
 

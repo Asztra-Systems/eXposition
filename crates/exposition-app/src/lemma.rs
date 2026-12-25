@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use exposition_workspace::changes::{AppliedChange, ChangeState};
+use exposition_workspace::runs::{self, Cause, Check, End, Run, Stage};
 use floem::Clipboard;
 use floem::prelude::*;
 use floem::reactive::Trigger;
@@ -12,8 +13,8 @@ use floem::views::editor::command::CommandExecuted;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::{SimpleStyling, WrapMethod};
 
-use crate::conversation::{Message, Passage, Progress, Response};
-use crate::responder;
+use crate::conversation::{Conversation, Message, Response};
+use crate::link::Status;
 use crate::session::Session;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
@@ -129,7 +130,7 @@ fn messages(session: &Rc<Session>) -> impl IntoView + use<> {
                 Label::new("Ask Lemma about the paper").style(|s| s.semibold().font_size(15.0)),
                 Label::new("Select a passage on the page, then ask about it.").style(|s| s.color(theme::MUTED)),
                 Stack::vertical()
-                    .children((suggestion(&session, responder::QUESTION), suggestion(&session, responder::REQUEST)))
+                    .children((suggestion(&session, runs::QUESTION), suggestion(&session, runs::REQUEST)))
                     .style(|s| s.gap(6.0).margin_top(8.0).items_start()),
             ))
             .style(move |s| {
@@ -168,12 +169,12 @@ fn suggestion(session: &Rc<Session>, prompt: &'static str) -> impl IntoView + us
     button(Some(icon::PENCIL), move || prompt.into(), Emphasis::Plain, || true, move || conversation.suggest(prompt))
 }
 
-fn question(prompt: String, passage: Option<(Passage, String)>) -> impl IntoView {
-    let quoted = passage.map(|(passage, place)| {
+fn question(prompt: String, passage: Option<runs::Passage>) -> impl IntoView {
+    let quoted = passage.map(|passage| {
         Stack::vertical()
             .children((
                 Label::new(passage.text).style(|s| s.color(theme::MUTED).font_size(13.0).line_height(1.45).text_wrap()),
-                Label::new(place).style(|s| s.color(theme::SUBTLE).font_size(11.5)),
+                Label::new(passage.place).style(|s| s.color(theme::SUBTLE).font_size(11.5)),
             ))
             .style(|s| {
                 s.gap(4.0)
@@ -203,7 +204,10 @@ fn question(prompt: String, passage: Option<(Passage, String)>) -> impl IntoView
 }
 
 fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView {
-    let progress = response.progress;
+    let (run, changes_made) = (response.run, response.changes);
+    // The ranges of the changes move with every edit; only whether there are
+    // any matters here.
+    let edited = Memo::new(move |_| changes_made.with(|set| !set.changes().is_empty()));
     let copied = RwSignal::new(false);
     let head = Stack::horizontal()
         .children((
@@ -213,10 +217,10 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
                 Some(icon::COPY),
                 move || if copied.get() { "Copied" } else { "Copy" }.into(),
                 Emphasis::Quiet,
-                move || progress.with(Progress::is_settled),
+                move || run.with(|run| run.end.is_some()),
                 move || {
-                    let _ =
-                        Clipboard::set_contents(paragraphs(&progress.get_untracked()).join("\n\n").replace('$', ""));
+                    let text = paragraphs(&run.get_untracked(), edited.get_untracked()).join("\n\n");
+                    let _ = Clipboard::set_contents(text.replace('$', ""));
                     copied.set(true);
                     Timer::after(std::time::Duration::from_secs(2), move || copied.set(false));
                 },
@@ -224,22 +228,40 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
         ))
         .style(|s| s.width_full().height(28.0).items_center());
     let body = {
+        Stack::vertical()
+            .children(move || {
+                let text = paragraphs(&run.get(), edited.get());
+                text.into_iter().map(|p| prose(&p, 14.0, theme::TEXT).into_any()).collect::<Vec<_>>()
+            })
+            .style(move |s| {
+                let empty = paragraphs(&run.get(), edited.get()).is_empty();
+                s.width_full().gap(10.0).apply_if(empty, |s| s.hide())
+            })
+    };
+    let card = {
+        let (session, response) = (session.clone(), response.clone());
+        Stack::vertical()
+            .children(move || maybe(edited.get().then(|| changes(&session, &response))))
+            .style(move |s| s.width_full().apply_if(!edited.get(), |s| s.hide()))
+    };
+    let state = {
         let conversation = session.conversation.clone();
         Stack::vertical()
             .children(move || {
-                let progress = progress.get();
-                let waiting = !progress.is_settled();
-                let text = paragraphs(&progress).into_iter().map(|p| prose(&p, 14.0, theme::TEXT).into_any());
-                let waiting = waiting.then(|| waiting_row(&conversation, &progress).into_any());
-                text.chain(waiting).collect::<Vec<_>>()
+                let run = run.get();
+                match (&run.end, &run.check) {
+                    (None, _) => vec![progress_row(&conversation, &response, &run).into_any()],
+                    (Some(End::Corrected), Some(check)) => vec![check_row(check).into_any()],
+                    (Some(End::Interrupted(_) | End::Failed(_)), _) if !edited.get() => {
+                        vec![recovery_row(&conversation, &response).into_any()]
+                    }
+                    (Some(End::Interrupted(_)), _) => vec![reconnect_button(&conversation).into_any()],
+                    _ => Vec::new(),
+                }
             })
-            .style(|s| s.width_full().gap(10.0))
+            .style(|s| s.width_full())
     };
-    let edits = Memo::new(move |_| matches!(progress.get(), Progress::Applied(_)));
-    let card = Stack::vertical()
-        .children(move || maybe(edits.get().then(|| changes(&session, &response))))
-        .style(move |s| s.width_full().apply_if(!edits.get(), |s| s.hide()));
-    Stack::vertical().children((head, body, card)).style(|s| {
+    Stack::vertical().children((head, body, card, state)).style(|s| {
         s.width_full()
             .gap(6.0)
             .padding_horiz(14.0)
@@ -251,42 +273,84 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
     })
 }
 
-fn paragraphs(progress: &Progress) -> Vec<String> {
-    match progress {
-        Progress::Thinking => Vec::new(),
-        Progress::Answered(paragraphs) => paragraphs.iter().map(|p| (*p).to_owned()).collect(),
-        Progress::Prepared(text) | Progress::Applied(text) => vec![(*text).to_owned()],
-        Progress::Withheld(part) => vec![
+/// What a response says. `edited` tells whether the paper has edits of it.
+fn paragraphs(run: &Run, edited: bool) -> Vec<String> {
+    let plan = |text: fn(&runs::Plan) -> &String| run.plan.as_ref().map(text).cloned().into_iter().collect::<Vec<_>>();
+    let one = |text: &str| vec![text.to_owned()];
+    let Some(end) = &run.end else { return plan(|plan| &plan.intent) };
+    // How far it got, for a run that did not reach its end.
+    let progress = match run.stage {
+        _ if edited => "The changes below are in the paper. Whether it compiles with them was not checked.",
+        Stage::Sent => "Nothing was changed.",
+        Stage::Accepted => "It had read your request. Nothing was changed.",
+        Stage::Prepared | Stage::Paused | Stage::Checking => {
+            "Its edits were ready but not applied. Nothing was changed."
+        }
+    };
+    match end {
+        End::Answered(paragraphs) => paragraphs.clone(),
+        End::Corrected => plan(|plan| &plan.done),
+        End::Withheld(part) => vec![
             format!(
                 "The {} changed while I was working, so I left your text as it is and applied neither edit.",
                 part.to_lowercase()
             ),
             "Select the passage again on the current pages if you still want a correction.".to_owned(),
         ],
+        End::Unclear => vec![
+            "I was interrupted while I saved the edits, and the file has changed since. I cannot tell which text is \
+             mine, so I left everything as it is."
+                .to_owned(),
+            "Read the theorem and its proof before you go on. There is nothing to undo from here.".to_owned(),
+        ],
+        End::Stopped if edited => {
+            one("Stopped. The changes below were already saved, and they are still in the paper.")
+        }
+        End::Stopped => one("Stopped. Nothing was changed."),
+        End::Interrupted(Cause::NeverReceived) => one("Lemma never received this request. Nothing was changed."),
+        End::Interrupted(Cause::LemmaEnded) => vec![format!("Lemma ended before it was done. {progress}")],
+        End::Interrupted(Cause::Quit) => vec![format!("You quit eXposition while Lemma was working. {progress}")],
+        End::Failed(reason) => one(reason),
     }
 }
 
-fn waiting_row(conversation: &Rc<crate::conversation::Conversation>, progress: &Progress) -> impl IntoView + use<> {
-    let prepared = matches!(progress, Progress::Prepared(_));
-    let hold = conversation.hold;
-    let conversation = conversation.clone();
+/// What an open run is doing, with the ways to go on or to stop.
+fn progress_row(conversation: &Rc<Conversation>, response: &Rc<Response>, run: &Run) -> impl IntoView + use<> {
+    let (hold, stopping) = (conversation.hold, response.stopping);
+    let stage = run.stage;
+    let held = move || stage == Stage::Prepared && hold.get() && !stopping.get();
+    let doing = move || {
+        match stage {
+            _ if stopping.get() => "Stopping…",
+            Stage::Sent => "Waiting for Lemma to confirm the request…",
+            Stage::Accepted => "Reading the passage…",
+            Stage::Prepared if hold.get() => "2 edits are ready and held. You can keep typing.",
+            Stage::Prepared => "Applying 2 edits…",
+            Stage::Paused => "2 edits wait for the window that has the paper open.",
+            Stage::Checking => "Compiling the paper with the changes…",
+        }
+        .into()
+    };
+    let release = conversation.clone();
+    let stop = {
+        let (conversation, response) = (conversation.clone(), response.clone());
+        button(
+            Some(icon::SQUARE),
+            || "Stop".into(),
+            Emphasis::Plain,
+            move || !stopping.get(),
+            move || conversation.stop(&response),
+        )
+    };
     Stack::horizontal()
         .children((
-            icon_of(move || if prepared && hold.get() { icon::PAUSE } else { icon::LOADER }, 14.0, || theme::SUBTLE),
-            text(move || {
-                match (prepared, hold.get()) {
-                    (false, _) => "Reading the passage…",
-                    (true, false) => "Applying 2 edits…",
-                    (true, true) => "2 edits are ready and held. You can keep typing.",
-                }
-                .into()
-            })
-            .style(|s| s.color(theme::MUTED).font_size(13.0)),
+            icon_of(move || if held() { icon::PAUSE } else { icon::LOADER }, 14.0, || theme::SUBTLE),
+            text(doing).style(|s| s.color(theme::MUTED).font_size(13.0).min_width(0.0).text_ellipsis()),
+            spacer(),
         ))
         .children(move || {
-            let conversation = conversation.clone();
-            let held = prepared && hold.get();
-            maybe(held.then(|| {
+            let conversation = release.clone();
+            maybe(held().then(|| {
                 button(
                     Some(icon::PLAY),
                     || "Release edits".into(),
@@ -296,7 +360,65 @@ fn waiting_row(conversation: &Rc<crate::conversation::Conversation>, progress: &
                 )
             }))
         })
-        .style(|s| s.gap(8.0).min_height(28.0).items_center())
+        .children(stop)
+        .style(|s| s.width_full().gap(8.0).min_height(28.0).items_center())
+}
+
+fn check_row(check: &Check) -> impl IntoView + use<> {
+    let (svg, tone, text) = match check {
+        Check::Built => (icon::CIRCLE_CHECK, theme::SUCCESS, "The paper compiled with the changes.".to_owned()),
+        Check::Failed(errors) => {
+            let first = errors.first().map(|error| format!(" {}", error.message)).unwrap_or_default();
+            (icon::CIRCLE_X, theme::WARNING, format!("The paper as it is saved does not compile.{first}"))
+        }
+        Check::Skipped(reason) => (icon::WARNING, theme::WARNING, format!("Not compiled. {reason}")),
+    };
+    Stack::horizontal()
+        .children((
+            icon(svg, 14.0, move || tone.text),
+            Label::new(text).style(|s| s.color(theme::MUTED).font_size(13.0).min_width(0.0).text_wrap()),
+        ))
+        .style(|s| s.width_full().gap(8.0).min_height(28.0).items_center())
+}
+
+/// The ways on from a run that did nothing. Both are the researcher's choice.
+fn recovery_row(conversation: &Rc<Conversation>, response: &Rc<Response>) -> impl IntoView + use<> {
+    let busy = conversation.busy;
+    let (again, asked) = (conversation.clone(), response.clone());
+    let last = {
+        let (conversation, response) = (conversation.clone(), response.clone());
+        Memo::new(move |_| conversation.is_last(&response))
+    };
+    Stack::horizontal()
+        .children((
+            reconnect_button(conversation),
+            button(
+                Some(icon::REFRESH),
+                || "Try again".into(),
+                Emphasis::Plain,
+                move || !busy.get(),
+                move || again.retry(&asked),
+            ),
+        ))
+        .style(move |s| s.width_full().gap(8.0).min_height(28.0).items_center().apply_if(!last.get(), |s| s.hide()))
+}
+
+/// Shown after Lemma was lost, until it is there again.
+fn reconnect_button(conversation: &Rc<Conversation>) -> impl IntoView + use<> {
+    let status = conversation.link_status;
+    let conversation = conversation.clone();
+    let label = move || if status.get() == Status::Connecting { "Reconnecting…" } else { "Reconnect" }.into();
+    let button = button(
+        Some(icon::PLAY),
+        label,
+        Emphasis::Plain,
+        move || status.get() == Status::Lost,
+        move || conversation.reconnect(),
+    );
+    let tip = "Start Lemma again. Your request is not sent again.";
+    Stack::horizontal()
+        .children(with_tip(button, tip))
+        .style(move |s| s.apply_if(!matches!(status.get(), Status::Lost | Status::Connecting), |s| s.hide()))
 }
 
 /// The edits of a response and the way back from them.
@@ -465,10 +587,10 @@ fn change_row(
         })
 }
 
-/// A run of text and whether the other side has it too.
-type Run = (String, bool);
+/// A stretch of text and whether the other side has it too.
+type Stretch = (String, bool);
 
-fn diff_side(sign: &'static str, runs: Vec<Run>, tone: theme::Tone) -> impl IntoView + use<> {
+fn diff_side(sign: &'static str, runs: Vec<Stretch>, tone: theme::Tone) -> impl IntoView + use<> {
     let family = theme::families(theme::MONO);
     let plain = Attrs::new().family(&family).font_size(12.0).color(theme::MUTED).line_height(1.5.into());
     let mut attrs = AttrsList::new(plain.clone());
@@ -497,7 +619,7 @@ fn diff_side(sign: &'static str, runs: Vec<Run>, tone: theme::Tone) -> impl Into
 }
 
 /// Both texts word by word, marking what they share.
-fn compare(before: &str, after: &str) -> (Vec<Run>, Vec<Run>) {
+fn compare(before: &str, after: &str) -> (Vec<Stretch>, Vec<Stretch>) {
     let a: Vec<&str> = before.split_whitespace().collect();
     let b: Vec<&str> = after.split_whitespace().collect();
     // Length of the longest common run of words from each pair of positions.
@@ -507,7 +629,7 @@ fn compare(before: &str, after: &str) -> (Vec<Run>, Vec<Run>) {
             common[i][j] = if a[i] == b[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
         }
     }
-    let (mut left, mut right): (Vec<Run>, Vec<Run>) = (Vec::new(), Vec::new());
+    let (mut left, mut right): (Vec<Stretch>, Vec<Stretch>) = (Vec::new(), Vec::new());
     let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
@@ -526,7 +648,7 @@ fn compare(before: &str, after: &str) -> (Vec<Run>, Vec<Run>) {
     (left, right)
 }
 
-fn push(runs: &mut Vec<Run>, word: &str, shared: bool) {
+fn push(runs: &mut Vec<Stretch>, word: &str, shared: bool) {
     let space = !runs.is_empty();
     match runs.last_mut() {
         Some((run, last)) if *last == shared => {

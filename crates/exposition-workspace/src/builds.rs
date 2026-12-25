@@ -3,6 +3,20 @@
 //! One build runs at a time and one waits. A newer request replaces the waiting
 //! one and makes the running one superseded: whatever it produces, pages,
 //! mappings and diagnostics alike, is dropped.
+//!
+//! Every build is written down with what went into it. The generated files are
+//! those of the newest one, so only that one can be used again.
+
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::files::ContentHash;
+use crate::rehearsal::trace;
+use crate::state::{PaperId, State, StateError};
+use crate::tex::Diagnostic;
 
 /// Orders builds: by the revision they compile, then by when they started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -93,6 +107,106 @@ impl BuildQueue {
     /// Whether the newest judged build failed.
     pub fn has_failed(&self) -> bool {
         self.failed.is_some()
+    }
+}
+
+/// How a recorded build ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuildOutcome {
+    Built { warnings: Vec<Diagnostic> },
+    Failed(Vec<Diagnostic>),
+    Discarded,
+}
+
+/// A file besides the paper that a build read from the paper's folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Input {
+    path: PathBuf,
+    /// Its size and time of change, or nothing when it is not there.
+    stamp: Option<(u64, u128)>,
+}
+
+impl Input {
+    pub fn of(path: &Path) -> Self {
+        Self { path: path.to_path_buf(), stamp: stamp(path) }
+    }
+}
+
+fn stamp(path: &Path) -> Option<(u64, u128)> {
+    let data = std::fs::metadata(path).ok()?;
+    Some((data.len(), data.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
+}
+
+/// Records older than this many builds of a paper are dropped.
+const KEPT: i64 = 500;
+
+impl State {
+    /// The outcome of the newest build, if it was of this source with this
+    /// engine and nothing it read has changed since.
+    pub(crate) fn known_build(
+        &self,
+        paper: &PaperId,
+        source: ContentHash,
+        engine: &str,
+    ) -> Result<Option<BuildOutcome>, StateError> {
+        let row = |row: &rusqlite::Row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        };
+        let query = "SELECT source, engine, outcome, inputs FROM builds WHERE paper = ?1 ORDER BY number DESC LIMIT 1";
+        let newest = self.db().query_row(query, [&paper.key], row).optional()?;
+        let Some((built, with, Some(outcome), Some(inputs))) = newest else { return Ok(None) };
+        let inputs: Vec<Input> = serde_json::from_str(&inputs)?;
+        let same = built == source.to_string()
+            && with == engine
+            && inputs.iter().all(|input| stamp(&input.path) == input.stamp);
+        Ok(if same { Some(serde_json::from_str(&outcome)?) } else { None })
+    }
+
+    /// Note that a build starts, which makes the files of the last one stale.
+    pub(crate) fn build_started(&self, paper: &PaperId, source: ContentHash, engine: &str) -> Result<i64, StateError> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO builds (paper, source, engine, process) VALUES (?1, ?2, ?3, ?4)",
+            params![paper.key, source.to_string(), engine, std::process::id()],
+        )?;
+        let number = db.last_insert_rowid();
+        db.execute("DELETE FROM builds WHERE paper = ?1 AND number <= ?2", params![paper.key, number - KEPT])?;
+        trace("build started", &format!("{number} {source:?}"));
+        Ok(number)
+    }
+
+    pub(crate) fn build_ended(
+        &self,
+        number: i64,
+        launches: u32,
+        outcome: &BuildOutcome,
+        inputs: &[Input],
+    ) -> Result<(), StateError> {
+        self.db().execute(
+            "UPDATE builds SET launches = ?2, outcome = ?3, inputs = ?4 WHERE number = ?1",
+            params![number, launches, serde_json::to_string(outcome)?, serde_json::to_string(inputs)?],
+        )?;
+        let how = match outcome {
+            BuildOutcome::Built { .. } => "built",
+            BuildOutcome::Failed(_) => "failed",
+            BuildOutcome::Discarded => "discarded",
+        };
+        trace("build ended", &format!("{number} {how} after {launches} launches"));
+        Ok(())
+    }
+
+    /// How many builds of this source ran to an end, and how often the
+    /// compiler was started for them.
+    pub fn count_builds(&self, paper: &PaperId, source: ContentHash) -> Result<(u32, u32), StateError> {
+        let query = "SELECT COUNT(*), COALESCE(SUM(launches), 0) FROM builds
+                     WHERE paper = ?1 AND source = ?2 AND outcome IS NOT NULL AND outcome <> '\"Discarded\"'";
+        let row = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        Ok(self.db().query_row(query, params![paper.key, source.to_string()], row)?)
     }
 }
 

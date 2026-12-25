@@ -2,17 +2,18 @@
 //! view and its conversation.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use exposition_workspace::files::FileError;
 use exposition_workspace::passage;
+use exposition_workspace::state::State;
 use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
 use crate::manuscript::Viewer;
-use crate::paper::Paper;
+use crate::paper::{OpenError, Paper};
 use crate::source::SourceView;
 
 pub struct Session {
@@ -26,11 +27,11 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(path: &Path, output: PathBuf, source_open: RwSignal<bool>) -> Result<Rc<Self>, FileError> {
-        let paper = Paper::open(path, output)?;
+    pub fn open(state: Arc<State>, path: &Path, source_open: RwSignal<bool>) -> Result<Rc<Self>, OpenError> {
+        let paper = Paper::open(state.clone(), path)?;
         let viewer = Viewer::new(paper.clone());
         let source = SourceView::new(paper.clone());
-        let conversation = Conversation::new(paper.clone(), source.clone(), viewer.clone());
+        let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone());
         let notice = paper.scope.create_rw_signal(None);
         Ok(Rc::new(Self { paper, viewer, source, conversation, source_open, notice }))
     }

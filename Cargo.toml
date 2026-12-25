@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/exposition-app", "crates/exposition-workspace"]
-default-members = ["crates/exposition-app"]
+members = ["crates/exposition-app", "crates/exposition-lemma", "crates/exposition-workspace"]
+# The desktop starts Lemma from the folder it is in itself, so both are built.
+default-members = ["crates/exposition-app", "crates/exposition-lemma"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,11 +21,19 @@ floem_mcp = { git = "https://github.com/lapce/floem", rev = "80b5d76166c93e3a486
 
 flate2 = "1"
 hayro = "0.9"
+interprocess = "2.4"
 png = "0.18"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
+tray-icon = { version = "0.29", default-features = false }
 unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }
+widestring = "1"
+windows-sys = "0.61"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -6,11 +6,13 @@ use std::sync::Arc;
 
 use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::passage;
+use exposition_workspace::state::{PaperId, State};
 use exposition_workspace::tex::{Build, CancelFlag, Engine, Job, Outcome, PagePoint, PageSpan, Toolchain};
 
 struct Paper {
     _dir: tempfile::TempDir,
     path: PathBuf,
+    state: Arc<State>,
     engine: Engine,
 }
 
@@ -25,14 +27,15 @@ fn paper() -> Option<Paper> {
     fs::create_dir(path.parent().unwrap()).unwrap();
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-manuscript/main.tex");
     fs::copy(example, &path).unwrap();
-    let engine = Engine::new(toolchain, dir.path().join("output"));
-    Some(Paper { _dir: dir, path, engine })
+    let state = State::open(&dir.path().join("state")).unwrap();
+    let engine = Engine::new(toolchain, state.clone(), &path);
+    Some(Paper { _dir: dir, path, state, engine })
 }
 
 impl Paper {
     fn job(&self, revision: u64) -> Job {
         let file = files::load(&self.path).unwrap();
-        Job { revision, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash }
+        Job { revision, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash, again: false }
     }
 
     fn build(&self, revision: u64) -> Arc<Build> {
@@ -133,7 +136,13 @@ fn a_broken_paper_reports_its_line_and_the_fixed_one_builds_again() {
     assert_eq!((errors[0].message.as_str(), errors[0].line), ("Undefined control sequence.", Some(line)));
     // An environment left open breaks the cross-reference file as well.
     fs::write(&paper.path, good.replace("\\end{document}", "\\begin{proof}")).unwrap();
-    assert!(matches!(paper.engine.run(&paper.job(3), &CancelFlag::default()), Outcome::Failed(_)));
+    let broken = paper.job(3);
+    assert!(matches!(paper.engine.run(&broken, &CancelFlag::default()), Outcome::Failed(_)));
+    // The good pages can still be read, also by whoever opens the paper now.
+    let engine = Engine::new(Toolchain::discover().unwrap(), paper.state.clone(), &paper.path);
+    let kept = engine.last_good(&broken, &CancelFlag::default()).unwrap();
+    assert!(kept.detached && kept.pages.len() == 2);
+    assert!(kept.span_source(&find(&kept, "attains a maximum")).is_none());
     fs::write(&paper.path, &good).unwrap();
     assert_eq!(paper.build(4).revision, 4);
 }
@@ -159,6 +168,64 @@ fn a_build_of_a_file_that_changed_is_dropped() {
     let cancel = CancelFlag::default();
     cancel.cancel();
     assert!(matches!(paper.engine.run(&paper.job(3), &cancel), Outcome::Discarded));
+}
+
+/// Two processes that want the same build, as two connections to one folder.
+#[test]
+fn the_same_inputs_are_compiled_once() {
+    let Some(paper) = paper() else { return };
+    let id = PaperId::of(&paper.path);
+    let folder = paper.state.folder().to_path_buf();
+    let engine = || Engine::new(Toolchain::discover().unwrap(), State::open(&folder).unwrap(), &paper.path);
+    let start = std::sync::Barrier::new(4);
+    let run = |job: Job| {
+        let (engine, start) = (engine(), &start);
+        move || {
+            start.wait();
+            engine.run(&job, &CancelFlag::default())
+        }
+    };
+    let together = |job: &Job| -> Vec<Outcome> {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(run(job.clone()))).collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        })
+    };
+    let job = paper.job(1);
+    let outcomes = together(&job);
+    assert!(outcomes.iter().all(|o| matches!(o, Outcome::Built(build) if build.pages.len() == 2)));
+    let (builds, launches) = paper.state.count_builds(&id, job.hash).unwrap();
+    assert_eq!(builds, 1, "one compiled, three used its result");
+    assert!((1..=4).contains(&launches));
+
+    // Asked for explicitly, it is compiled again.
+    let again = Job { again: true, ..job.clone() };
+    assert!(matches!(engine().run(&again, &CancelFlag::default()), Outcome::Built(_)));
+    assert_eq!(paper.state.count_builds(&id, job.hash).unwrap().0, 2);
+
+    // A failure is shared as well.
+    let text = fs::read_to_string(&paper.path).unwrap();
+    fs::write(&paper.path, text.replace("\\section{Remarks}", "\\sectoin{Remarks}")).unwrap();
+    let broken = paper.job(2);
+    assert!(together(&broken).iter().all(|o| matches!(o, Outcome::Failed(errors) if errors[0].line.is_some())));
+    assert_eq!(paper.state.count_builds(&id, broken.hash).unwrap(), (1, 1));
+}
+
+#[test]
+fn a_changed_input_makes_the_last_build_stale() {
+    let Some(paper) = paper() else { return };
+    let part = paper.path.with_file_name("part.tex");
+    fs::write(&part, "First.").unwrap();
+    fs::write(&paper.path, "\\documentclass{article}\\begin{document}\\input{part}\\end{document}").unwrap();
+    let id = PaperId::of(&paper.path);
+    let job = paper.job(1);
+    let count = || paper.state.count_builds(&id, job.hash).unwrap().0;
+    paper.build(1);
+    paper.build(1);
+    assert_eq!(count(), 1);
+    fs::write(&part, "Second, and longer.").unwrap();
+    paper.build(1);
+    assert_eq!(count(), 2);
 }
 
 #[test]

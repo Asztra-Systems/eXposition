@@ -8,9 +8,9 @@ mod explorer;
 mod glow;
 mod latex_style;
 mod lemma;
+mod link;
 mod manuscript;
 mod paper;
-mod responder;
 mod session;
 mod shell;
 mod source;
@@ -21,12 +21,14 @@ mod widgets;
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use exposition_workspace::state::{FOLDER_VARIABLE, State};
 use floem::Application;
 use floem::window::{Icon, RgbaIcon, Theme, WindowConfig, WindowsCornerPreference};
 
-const USAGE: &str = "Usage: exposition [PAPER.tex | FOLDER]
+const USAGE: &str = "Usage: exposition [PAPER.tex | FOLDER | --fresh-demo]
 
-Without an argument, a fresh working copy of the sample paper is opened.";
+Without an argument, the working copy of the sample paper is opened as it was
+left. --fresh-demo starts over with a new copy.";
 
 fn main() {
     let argument = std::env::args_os().nth(1);
@@ -34,7 +36,19 @@ fn main() {
         println!("{USAGE}");
         return;
     }
-    let path = match argument.map(PathBuf::from) {
+    let Some(folder) = state_folder(State::named_folder(), cfg!(feature = "automation")) else {
+        eprintln!("This build is for automated tests. Set {FOLDER_VARIABLE} to a folder of the test.");
+        std::process::exit(2);
+    };
+    let state = match State::open(&folder) {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("The folder {} cannot be used: {error}", folder.display());
+            std::process::exit(1);
+        }
+    };
+    let fresh = argument.as_ref().is_some_and(|a| a == "--fresh-demo");
+    let path = match argument.filter(|_| !fresh).map(PathBuf::from) {
         Some(path) => match std::path::absolute(&path) {
             Ok(path) if path.exists() => path,
             _ => {
@@ -42,7 +56,7 @@ fn main() {
                 std::process::exit(2);
             }
         },
-        None => match demo::fresh_copy() {
+        None => match demo::working_copy(&state, fresh) {
             Ok(path) => path,
             Err(error) => {
                 eprintln!("The sample paper could not be copied: {error}");
@@ -69,13 +83,23 @@ fn main() {
     Application::new()
         .open_window(
             move |_| {
-                let shell = shell::Shell::new().expect("a temporary folder can be made");
+                let shell = shell::Shell::new(state);
                 shell.open(&path);
                 shell::view(shell)
             },
             Some(window),
         )
         .run();
+}
+
+/// The folder that was named, or this user's own. A window that is automated
+/// never gets the latter.
+fn state_folder(named: Option<PathBuf>, automated: bool) -> Option<PathBuf> {
+    if named.is_some() || automated {
+        return named;
+    }
+    let home = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME"));
+    Some(home.map_or_else(std::env::temp_dir, PathBuf::from).join("eXposition Native"))
 }
 
 /// The mark, for the taskbar and the window switcher.
@@ -93,4 +117,18 @@ fn serve_automation() -> Option<floem_mcp::McpServer> {
     let port = std::env::var("EXPOSITION_AUTOMATION_PORT").ok()?.parse().ok()?;
     let token = std::env::var("EXPOSITION_AUTOMATION_TOKEN").ok();
     floem_mcp::start(floem_mcp::Config { port, token }).inspect_err(|error| eprintln!("{error}")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_automated_window_never_falls_back_to_the_folder_of_this_user() {
+        let named = Some(PathBuf::from("a folder of the test"));
+        assert_eq!(state_folder(None, true), None);
+        assert_eq!(state_folder(named.clone(), true), named);
+        assert_eq!(state_folder(named.clone(), false), named);
+        assert!(state_folder(None, false).unwrap().ends_with("eXposition Native"));
+    }
 }

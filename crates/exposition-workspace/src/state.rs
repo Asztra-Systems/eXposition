@@ -1,0 +1,201 @@
+//! What the desktop and Lemma share on disk, outside the paper's folder.
+//!
+//! One SQLite file holds the conversation, the record of Lemma's edits and the
+//! builds. Lock files say who has a paper open and who is building it. The
+//! system lets go of a lock when its process ends, so a lock that can be taken
+//! proves that its last holder is gone; a dropped connection proves nothing.
+
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::files::ContentHash;
+
+/// Names the folder of the shared state. The desktop passes it on to Lemma.
+pub const FOLDER_VARIABLE: &str = "EXPOSITION_STATE";
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS runs (
+        number INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        paper TEXT NOT NULL,
+        ended INTEGER NOT NULL,
+        body TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS edits (
+        run TEXT PRIMARY KEY,
+        paper TEXT NOT NULL,
+        standing TEXT NOT NULL,
+        body TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS builds (
+        number INTEGER PRIMARY KEY,
+        paper TEXT NOT NULL,
+        source TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        process INTEGER NOT NULL,
+        launches INTEGER NOT NULL DEFAULT 0,
+        outcome TEXT,
+        inputs TEXT
+    );
+    CREATE INDEX IF NOT EXISTS builds_of_a_paper ON builds (paper, number);
+    CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    #[error("the record of the conversation: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("the record of the conversation is not readable: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("the folder for the conversation: {0}")]
+    Io(#[from] io::Error),
+}
+
+pub struct State {
+    folder: PathBuf,
+    db: Mutex<Connection>,
+}
+
+impl State {
+    /// The folder the environment names. Only the desktop has another to fall
+    /// back on, so that no test can end up in the researcher's own.
+    pub fn named_folder() -> Option<PathBuf> {
+        std::env::var_os(FOLDER_VARIABLE).map(PathBuf::from)
+    }
+
+    pub fn open(folder: &Path) -> Result<Arc<Self>, StateError> {
+        fs::create_dir_all(folder.join("papers"))?;
+        // Every process must see the same name for it.
+        let folder = std::path::absolute(folder)?;
+        let db = Connection::open(folder.join("state.db"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.execute_batch(SCHEMA)?;
+        crate::rehearsal::trace_into(&folder);
+        Ok(Arc::new(Self { folder, db: Mutex::new(db) }))
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the generated files of a paper go.
+    pub fn output(&self, paper: &PaperId) -> PathBuf {
+        self.folder.join("papers").join(&paper.key)
+    }
+
+    /// Held by the process that may write the paper: the desktop for as long
+    /// as the paper is open in it, Lemma for the moment of one write.
+    pub fn paper_lock(&self, paper: &PaperId) -> PathBuf {
+        self.folder.join("papers").join(format!("{}.open", paper.key))
+    }
+
+    /// Held by the process that builds the paper.
+    pub(crate) fn build_lock(&self, paper: &PaperId) -> PathBuf {
+        self.folder.join("papers").join(format!("{}.build", paper.key))
+    }
+
+    /// Held by Lemma for as long as it runs.
+    pub fn lemma_lock(&self) -> PathBuf {
+        self.folder.join("lemma.running")
+    }
+
+    pub fn note(&self, name: &str) -> Result<Option<String>, StateError> {
+        let value = self.db().query_row("SELECT value FROM notes WHERE name = ?1", [name], |row| row.get(0));
+        Ok(value.optional()?)
+    }
+
+    pub fn set_note(&self, name: &str, value: &str) -> Result<(), StateError> {
+        self.db().execute("INSERT OR REPLACE INTO notes (name, value) VALUES (?1, ?2)", params![name, value])?;
+        Ok(())
+    }
+}
+
+/// A paper as both processes know it, however its path was written.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PaperId {
+    pub key: String,
+}
+
+impl PaperId {
+    pub fn of(path: &Path) -> Self {
+        // The folder is looked up and the file is not, since a save replaces it.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let folder = path.parent().and_then(|folder| fs::canonicalize(folder).ok());
+        let real = folder.zip(path.file_name()).map_or_else(|| path.clone(), |(folder, name)| folder.join(name));
+        let name = real.to_string_lossy();
+        let name = if cfg!(windows) { name.to_lowercase() } else { name.into_owned() };
+        Self { key: ContentHash::of(name.as_bytes()).to_string()[..20].to_owned() }
+    }
+}
+
+/// A lock that other processes see. It ends with this value or this process.
+#[derive(Debug)]
+pub struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    pub fn try_take(path: &Path) -> io::Result<Option<Self>> {
+        let file = File::options().create(true).truncate(false).write(true).open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// Wait for the lock until told to give up.
+    pub fn wait(path: &Path, mut give_up: impl FnMut() -> bool) -> io::Result<Option<Self>> {
+        loop {
+            if let Some(lock) = Self::try_take(path)? {
+                return Ok(Some(lock));
+            }
+            if give_up() {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paper_is_one_paper_however_its_path_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("Paper")).unwrap();
+        let path = dir.path().join("Paper").join("main.tex");
+        fs::write(&path, "x").unwrap();
+        let id = PaperId::of(&path);
+        assert_eq!(PaperId::of(&dir.path().join("Paper").join(".").join("main.tex")), id);
+        if cfg!(windows) {
+            assert_eq!(PaperId::of(&dir.path().join("paper").join("MAIN.tex")), id);
+        }
+        // Saving replaces the file; the paper stays the same one.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(PaperId::of(&path), id);
+    }
+
+    #[test]
+    fn a_lock_is_free_again_when_its_holder_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let held = Lock::try_take(&path).unwrap().unwrap();
+        assert!(Lock::try_take(&path).unwrap().is_none());
+        assert!(Lock::wait(&path, || true).unwrap().is_none());
+        drop(held);
+        assert!(Lock::try_take(&path).unwrap().is_some());
+    }
+}

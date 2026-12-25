@@ -363,13 +363,17 @@ impl Viewer {
         self.pages.get_untracked()?.build.point_at(page, x, y)
     }
 
-    /// The source of the text at a point, and the revision it belongs to.
-    /// `Err` when there is text without a source.
-    fn source_at(&self, at: Point) -> Option<Result<(Range<usize>, u64), ()>> {
+    /// The source of the text at a point, and the revision it belongs to, or
+    /// why there is none.
+    fn source_at(&self, at: Point) -> Option<Result<(Range<usize>, u64), &'static str>> {
         let pages = self.pages.get_untracked()?;
         let (page, x, y) = self.placement.get_untracked().to_page(at)?;
         let view = pages.build.pages.get(page)?;
-        view.is_on_text(x, y).then(|| view.source_at(x, y).map(|range| (range, pages.build.revision)).ok_or(()))
+        let missing = match pages.build.detached {
+            true => "These pages are older than the source. Try again once the paper compiles.",
+            false => "This text is generated. It has no source to show.",
+        };
+        view.is_on_text(x, y).then(|| view.source_at(x, y).map(|range| (range, pages.build.revision)).ok_or(missing))
     }
 
     fn is_on_text(&self, at: Point) -> bool {
@@ -542,7 +546,7 @@ fn column(session: Rc<Session>) -> impl IntoView {
             if e.state.count == 2 {
                 match viewer.source_at(at) {
                     Some(Ok((range, revision))) => down.reveal(range, revision),
-                    Some(Err(())) => down.tell("This text is generated. It has no source to show."),
+                    Some(Err(missing)) => down.tell(missing),
                     None => {}
                 }
                 return;
@@ -744,7 +748,7 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
     Stack::vertical()
         .children(move || {
             let Some(errors) = failed.get() else { return Vec::new() };
-            let stale = session.viewer.pages.with_untracked(Option::is_some);
+            let stale = session.paper.build.with_untracked(Option::is_some);
             let title = if stale { "Showing pages from an earlier revision" } else { "The paper did not compile" };
             let more = errors.len().saturating_sub(3);
             let rows: Vec<_> = errors.iter().take(3).map(|error| problem(&session, error)).collect();

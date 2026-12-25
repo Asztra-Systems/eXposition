@@ -4,7 +4,7 @@ A desktop application for writing mathematics with an assistant. The paper, its 
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: first prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. Lemma is not: its two answers are scripted, and the window says so. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real, and so is Lemma's runtime: a process of its own that finishes its work when the window is gone. What Lemma says is not. Its two answers are scripted, and the window says so. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -18,20 +18,30 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 ## Run
 
 ```
-cargo run -p exposition-app
+cargo build
+target\debug\exposition.exe
 ```
 
-The first build compiles Floem and takes a few minutes. Later builds take seconds.
+The first build compiles Floem and takes a few minutes. Later builds take seconds. It makes two programs, `exposition.exe` and `lemma.exe`. Start only the first. It starts Lemma from the same folder when you send the first message.
 
-Without an argument, this opens a fresh copy of the sample paper in `%TEMP%\exposition-demo`. Earlier copies stay there. To open your own work, name a paper or its folder:
+| To | Do this |
+|---|---|
+| Open the sample paper as you left it | `target\debug\exposition.exe` |
+| Start over with a new copy of it | `target\debug\exposition.exe --fresh-demo` |
+| Open your own paper or its folder | `target\debug\exposition.exe C:\path\to\paper.tex` |
+| Close the window and let Lemma finish | Close it with **×**. While Lemma runs without a window, its icon is in the notification area, often behind the **^** arrow. |
+| Come back | Start `exposition.exe` again, or right-click the icon and choose **Open eXposition** |
+| End both programs | **Quit eXposition** at the top right, Ctrl+Q, or the icon's menu |
 
-```
-cargo run -p exposition-app -- C:\path\to\paper.tex
-```
+Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
+
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits and the typeset pages are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders.
 
 eXposition compiles the papers it opens. Open only papers you trust: `pdflatex` runs with your permissions, although shell escape is switched off.
 
 ## Try the demo
+
+Start with `--fresh-demo`.
 
 1. Click **×** above the source to hide it. On page 2, drag across Theorem 4, choose **Is this true?** and press Enter.
 2. Click **Hold edits** and send **Add the missing hypothesis and correct the proof.** Double-click the sentence above the theorem on the page to open its source, and type another sentence after it.
@@ -39,23 +49,50 @@ eXposition compiles the papers it opens. Open only papers you trust: `pdflatex` 
 4. Hide the source again and double-click the theorem on the page. Its source opens, highlighted.
 5. Press Ctrl+Z: only the proof goes back. Click **Undo remaining changes**: only the statement goes back.
 
-To start over, close the window and run the command again.
+### Lose the window
+
+In PowerShell, from this folder:
+
+```powershell
+$app = Start-Process target\debug\exposition.exe --fresh-demo -PassThru
+```
+
+Type a sentence above Theorem 4 and wait for **Saved** at the bottom. Then make Lemma wait right after it accepts the next request (development builds only):
+
+```powershell
+$hold = "$env:LOCALAPPDATA\eXposition Native\hold-accepted"
+New-Item $hold | Out-Null
+```
+
+Select the theorem and send **Add the missing hypothesis and correct the proof.** The response stays at **Waiting for Lemma to confirm the request…** Now end the window as a crash would, let Lemma go on, and open the paper again a few seconds later:
+
+```powershell
+Stop-Process $app -Force
+Remove-Item $hold
+Start-Sleep 5
+Start-Process target\debug\exposition.exe
+```
+
+The paper is corrected and typeset, your sentence is in it, and the response offers **Undo changes**.
 
 ## Develop
 
 | Crate | Contents |
 |---|---|
-| `exposition-app` | The window, the live document, autosave, and the scripted Lemma. Builds `exposition.exe`. |
-| `exposition-workspace` | Files, revisions and proposed edits, the build queue, LaTeX builds, and the mapping between pages and source. No interface code. |
+| `exposition-app` | The window, the live document and autosave. Builds `exposition.exe`. |
+| `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
+| `exposition-workspace` | What both need: files, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, and the messages between the two. No interface code. |
 
 ```
 cargo check --workspace --all-targets
 cargo test --workspace
 ```
 
-Four of the tests compile the sample paper with `pdflatex`. On a machine without LaTeX they pass without checking anything.
+The tests that compile a paper need `pdflatex`. On a machine without LaTeX they pass without checking anything.
 
-The `automation` feature serves the window to a local driver on a loopback port, for development only. It is off by default. Turning it on or off rebuilds Floem, which takes about a minute.
+The `automation` feature of `exposition-app` serves the window to a local driver on a loopback port, for development only. It is off by default. Turning it on or off rebuilds Floem, which takes about a minute.
+
+Tests never use your own `%LOCALAPPDATA%\eXposition Native`. A desktop built with `automation` does not start unless `EXPOSITION_STATE` names a folder, and neither does `lemma.exe`, which gets the folder from the desktop. Only the normal desktop falls back to yours.
 
 ## Third-party material
 

@@ -1,0 +1,26 @@
+[package]
+name = "exposition-lemma"
+description = "Lemma's runtime: runs a turn, asks for edits and builds, and outlives the desktop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lemma"
+path = "src/main.rs"
+
+[dependencies]
+exposition-workspace.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+png.workspace = true
+tray-icon.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

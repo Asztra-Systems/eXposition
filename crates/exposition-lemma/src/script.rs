@@ -1,4 +1,4 @@
-//! The scripted responder.
+//! What Lemma says, which is scripted.
 //!
 //! It answers two questions about one passage of the sample paper. It finds
 //! that passage by its wording, never by a line number, and proposes edits the
@@ -9,9 +9,7 @@ use std::ops::Range;
 
 use exposition_workspace::changes::{Proposal, ProposedEdit};
 use exposition_workspace::passage::{self, Environment};
-
-pub const QUESTION: &str = "Is this true?";
-pub const REQUEST: &str = "Add the missing hypothesis and correct the proof.";
+use exposition_workspace::runs::{QUESTION, REQUEST};
 
 const CLAIM: &str = "Every continuous real-valued function on a nonempty metric space attains a maximum.";
 const CORRECTED: &str = "Every continuous real-valued function on a nonempty compact\nmetric space attains a maximum.";

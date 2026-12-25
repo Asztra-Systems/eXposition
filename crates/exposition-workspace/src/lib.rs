@@ -5,8 +5,13 @@
 //!   against the current text and keeps the record that lets one response be
 //!   reversed later.
 //! * [`passage`] finds the paragraph or environment around a position.
-//! * [`builds`] decides which build runs next and which results still count.
+//! * [`builds`] decides which build runs next, which results still count, and
+//!   which can be used again.
 //! * [`tex`] compiles LaTeX, reads the PDF and maps its glyphs to the source.
+//! * [`state`] is what the desktop and Lemma share on disk, with its locks.
+//! * [`runs`] records what was asked of Lemma and what became of it.
+//! * [`wire`] is the connection between the two.
+//! * [`rehearsal`] holds and traces steps in development builds.
 //!
 //! Offsets are byte offsets into UTF-8 text throughout. A document *revision*
 //! is a counter that grows with every edit, undo and redo included.
@@ -14,6 +19,11 @@
 pub mod builds;
 pub mod changes;
 pub mod files;
+pub mod os;
 pub mod passage;
 pub mod project;
+pub mod rehearsal;
+pub mod runs;
+pub mod state;
 pub mod tex;
+pub mod wire;

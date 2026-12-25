@@ -5,12 +5,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Identity of a file's bytes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {
@@ -22,6 +24,35 @@ impl ContentHash {
 impl std::fmt::Debug for ContentHash {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:02x}{:02x}{:02x}{:02x}", self.0[0], self.0[1], self.0[2], self.0[3])
+    }
+}
+
+/// All of it, in hexadecimal. This is how it is written down.
+impl std::fmt::Display for ContentHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl From<ContentHash> for String {
+    fn from(hash: ContentHash) -> Self {
+        hash.to_string()
+    }
+}
+
+impl TryFrom<String> for ContentHash {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let mut hash = [0; 32];
+        if text.len() != 64 || !text.is_ascii() {
+            return Err("not a content hash");
+        }
+        for (byte, digits) in hash.iter_mut().zip(text.as_bytes().chunks(2)) {
+            let digits = std::str::from_utf8(digits).map_err(|_| "not a content hash")?;
+            *byte = u8::from_str_radix(digits, 16).map_err(|_| "not a content hash")?;
+        }
+        Ok(Self(hash))
     }
 }
 
@@ -63,11 +94,7 @@ pub fn load(path: &Path) -> Result<LoadedFile, FileError> {
 /// ones. The new contents are written beside the file and renamed over it, so
 /// a reader sees the old file or the new one, never part of one.
 pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result<ContentHash, FileError> {
-    let mut bytes = Vec::with_capacity(text.len() + BOM.len());
-    if bom {
-        bytes.extend_from_slice(BOM);
-    }
-    bytes.extend_from_slice(text.as_bytes());
+    let bytes = encode(text, bom);
 
     let on_disk = ContentHash::of(&retry(|| fs::read(path)).map_err(io_error(path))?);
     if on_disk != expected {
@@ -85,7 +112,14 @@ pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result
         let _ = fs::remove_file(&temporary);
         return Err(io_error(path)(error));
     }
+    crate::rehearsal::trace("write", &format!("{hash:?}"));
     Ok(hash)
+}
+
+/// The bytes a text is saved as.
+pub fn encode(text: &str, bom: bool) -> Vec<u8> {
+    let mark = if bom { BOM } else { &[] };
+    [mark, text.as_bytes()].concat()
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
