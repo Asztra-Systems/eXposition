@@ -4,12 +4,15 @@
 //! that passage by its wording, never by a line number, and proposes edits the
 //! way a model would: against the revision it read, to be checked again when
 //! they are applied.
+//!
+//! It also recognises a question about the goal of a proof. Only the words
+//! around the answer are from the script. The goal is Lean's.
 
 use std::ops::Range;
 
 use exposition_workspace::changes::{Proposal, ProposedEdit};
 use exposition_workspace::passage::{self, Environment};
-use exposition_workspace::runs::{QUESTION, REQUEST};
+use exposition_workspace::runs::{Inspection, QUESTION, REQUEST};
 
 const CLAIM: &str = "Every continuous real-valued function on a nonempty metric space attains a maximum.";
 const CORRECTED: &str = "Every continuous real-valued function on a nonempty compact\nmetric space attains a maximum.";
@@ -35,6 +38,8 @@ pub struct Question<'a> {
 pub enum Reply {
     /// Paragraphs; `$…$` marks mathematics.
     Answer(Vec<&'static str>),
+    /// Look up the goal at the last step of this declaration.
+    Inspect(String),
     Edits {
         intent: &'static str,
         done: &'static str,
@@ -49,12 +54,16 @@ struct Sample {
 }
 
 pub fn reply(question: &Question) -> Reply {
+    if let Some(declaration) = goal_of(question.prompt) {
+        return Reply::Inspect(declaration);
+    }
     let prompt = plain(question.prompt);
     let (asks, requests) = (prompt == plain(QUESTION), prompt == plain(REQUEST));
     if !asks && !requests {
         return Reply::Answer(vec![
             "This demo is scripted. It answers “Is this true?” and “Add the missing hypothesis and correct the \
-             proof.” about the theorem in the section “Attaining a maximum”.",
+             proof.” about the theorem in the section “Attaining a maximum”. It also looks up the goal of a Lean \
+             proof when you ask “What is the goal in NAME?”.",
         ]);
     }
     let Some(passage) = &question.passage else {
@@ -95,6 +104,25 @@ pub fn reply(question: &Question) -> Reply {
             revision: question.revision,
             edits: vec![edit("Theorem", sample.statement, CORRECTED), edit("Proof", proof, PROOF)],
         },
+    }
+}
+
+/// The declaration in “What is the goal in NAME?”.
+fn goal_of(prompt: &str) -> Option<String> {
+    let words: Vec<&str> = prompt.split_whitespace().collect();
+    let (name, asked) = words.split_last()?;
+    let name = name.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'');
+    (!name.is_empty() && plain(&asked.join(" ")) == "what is the goal in").then(|| name.to_owned())
+}
+
+/// What goes with a goal that Lean reported.
+pub fn inspected(found: &Inspection) -> String {
+    let name = &found.declaration;
+    match &found.goals {
+        None => format!("Lean knows of no proof state at the last step of {name}."),
+        Some(goals) if goals.is_empty() => format!("Lean reports that no goals remain at the last step of {name}."),
+        Some(goals) if goals.len() == 1 => format!("This is the goal in {name} just before its last step."),
+        Some(goals) => format!("These are the {} goals in {name} just before its last step.", goals.len()),
     }
 }
 

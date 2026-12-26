@@ -74,6 +74,8 @@ pub enum Cause {
     LemmaEnded,
     Quit,
     NeverReceived,
+    /// The window that was to look something up is gone.
+    WindowLeft,
 }
 
 /// The edits Lemma prepared.
@@ -84,6 +86,18 @@ pub struct Plan {
     /// The open document whose revision the proposal counts by.
     pub document: String,
     pub proposal: Proposal,
+}
+
+/// The goal of a proof as Lean reported it, passed on by the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inspection {
+    pub declaration: String,
+    /// Where it was read, such as `Demo/Order.lean · line 12`.
+    pub place: String,
+    /// The tactic that the goals are open at.
+    pub tactic: String,
+    /// `None` where Lean knows of no proof, and none where it is complete.
+    pub goals: Option<Vec<String>>,
 }
 
 /// How the paper compiled with the edits in it.
@@ -105,6 +119,8 @@ pub struct Run {
     pub stage: Stage,
     pub plan: Option<Plan>,
     pub check: Option<Check>,
+    #[serde(default)]
+    pub inspection: Option<Inspection>,
     pub end: Option<End>,
     /// Joined in when the run is read.
     #[serde(default)]
@@ -122,6 +138,7 @@ impl Run {
             stage: Stage::Sent,
             plan: None,
             check: None,
+            inspection: None,
             end: None,
             edit: None,
         }

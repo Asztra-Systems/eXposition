@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::rehearsal::Hold;
-use exposition_workspace::runs::{Cause, Check, Edit, End, REQUEST, Run, Stage, Standing};
+use exposition_workspace::runs::{Cause, Check, Edit, End, Inspection, REQUEST, Run, Stage, Standing};
 use exposition_workspace::state::{Lock, PaperId, State};
 use exposition_workspace::tex::{CancelFlag, Engine, Job, Outcome, Toolchain};
 use exposition_workspace::wire::{self, Applied, Ask, Receiver, Sender, ToDesktop, ToLemma};
@@ -87,6 +87,14 @@ impl Bench {
         Ask { run, document: "test".into(), revision: 0, source, passage: Some(at..at + 20) }
     }
 
+    /// A question about a proof, which needs no passage of the paper.
+    fn question(&self, prompt: &str) -> Ask {
+        let mut ask = self.request();
+        ask.run.prompt = prompt.into();
+        ask.passage = None;
+        ask
+    }
+
     fn run(&self, id: &str) -> Run {
         self.state.run(id).unwrap().unwrap()
     }
@@ -152,6 +160,15 @@ impl Window {
                 && (run.stage == stage || run.end.is_some())
             {
                 return *run;
+            }
+        }
+    }
+
+    /// What this side is asked to look up, for which run.
+    fn inspection(&mut self) -> (String, String) {
+        loop {
+            if let ToDesktop::Inspect { run, declaration } = self.next() {
+                return (run, declaration);
             }
         }
     }
@@ -292,6 +309,60 @@ fn a_stopped_run_does_nothing_more_and_the_next_request_is_taken() {
     while window.until(Stage::Prepared).id != next.run.id {}
     assert_eq!(bench.text(), paper());
     assert!(bench.trace("write").is_empty() && bench.trace("compiler").is_empty());
+}
+
+#[test]
+fn a_goal_is_looked_up_by_the_window_and_kept_with_the_answer() {
+    let bench = Bench::new(&paper());
+    let mut window = bench.open();
+    let ask = bench.question("What is the goal in Demo.B?");
+    window.ask(&ask);
+    let (run, declaration) = window.inspection();
+    assert_eq!((&run, declaration.as_str()), (&ask.run.id, "Demo.B"), "the name keeps its case");
+    let found = Inspection {
+        declaration,
+        place: "Demo/Order.lean · line 12".into(),
+        tactic: "exact Nat.add_comm n m".into(),
+        goals: Some(vec!["m n : ℕ\n⊢ n + m = m + n".into()]),
+    };
+    window.to.send(&ToLemma::Inspected { run, result: Ok(found.clone()) }).unwrap();
+    let run = bench.ended(&ask.run.id);
+    assert!(matches!(&run.end, Some(End::Answered(text)) if text[0].contains("Demo.B")), "{run:?}");
+    assert_eq!((run.inspection, run.plan, run.edit), (Some(found), None, None));
+    assert_eq!((bench.text(), bench.trace("write").len()), (paper(), 0));
+
+    let next = bench.question("what is the goal in c");
+    window.ask(&next);
+    let (run, _) = window.inspection();
+    let reason = "There is no declaration named “c” in this project.";
+    window.to.send(&ToLemma::Inspected { run, result: Err(reason.into()) }).unwrap();
+    let run = bench.ended(&next.run.id);
+    assert_eq!((run.end, run.inspection), (Some(End::Failed(reason.into())), None));
+}
+
+#[test]
+fn a_lookup_ends_with_the_window_and_when_it_is_stopped() {
+    let bench = Bench::new(&paper());
+    let mut window = bench.open();
+    let ask = bench.question("What is the goal in B?");
+    window.ask(&ask);
+    let (run, _) = window.inspection();
+    window.to.send(&ToLemma::Stop { run }).unwrap();
+    assert_eq!(bench.ended(&ask.run.id).end, Some(End::Stopped));
+
+    let ask = bench.question("What is the goal in B?");
+    window.ask(&ask);
+    window.inspection();
+    drop(window);
+    let run = bench.ended(&ask.run.id);
+    assert_eq!((run.end, run.inspection), (Some(End::Interrupted(Cause::WindowLeft)), None));
+    // A window that opens later is not asked to look it up.
+    let mut later = bench.open();
+    let ToDesktop::Attached { runs, .. } = later.next() else { panic!("the state comes first") };
+    assert_eq!(runs.last().unwrap().end, Some(End::Interrupted(Cause::WindowLeft)));
+    let next = bench.request();
+    later.ask(&next);
+    assert_eq!(later.until(Stage::Prepared).id, next.run.id);
 }
 
 /// The desktop saves the edits and builds the paper while Lemma checks it.

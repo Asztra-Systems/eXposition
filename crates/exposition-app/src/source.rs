@@ -1,6 +1,6 @@
 //! The LaTeX source in Floem's editor.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -13,14 +13,17 @@ use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::WrapMethod;
+use floem::views::editor::visual_line::VLine;
 use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 
+use crate::file::{OpenFile, SaveState};
 use crate::glow::Glow;
 use crate::latex_style::LatexStyle;
-use crate::paper::{Paper, SaveState};
+use crate::paper::Paper;
 use crate::session::Session;
-use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, file_icon, icon, icon_button, keep_caret, maybe, spacer};
+use crate::theme;
+use crate::undo;
+use crate::widgets::{Emphasis, button, icon, keep_caret, maybe};
 
 /// A passage in the coordinates of the revision it was found in.
 #[derive(Clone)]
@@ -32,19 +35,21 @@ struct Mark {
 pub struct SourceView {
     paper: Rc<Paper>,
     editor: RefCell<Option<Editor>>,
+    place: Rc<Place>,
     pointed_out: Glow<Mark>,
 }
 
 impl SourceView {
     pub fn new(paper: Rc<Paper>) -> Rc<Self> {
         let pointed_out = Glow::new(paper.scope);
-        Rc::new(Self { paper, editor: RefCell::default(), pointed_out })
+        Rc::new(Self { paper, editor: RefCell::default(), place: Rc::default(), pointed_out })
     }
 
     /// Put the caret at an offset, bring the passage around it into view and
     /// point it out.
     pub fn reveal(&self, caret: usize, passage: Range<usize>) {
         let Some(editor) = self.editor.borrow().clone() else { return };
+        self.place.leave();
         let caret = Selection::caret(caret, CursorAffinity::Forward);
         editor.cursor.set(Cursor::new(CursorMode::Insert(caret), None, None));
         bring_into_view(editor.clone(), passage.clone(), 4);
@@ -91,7 +96,7 @@ impl SourceView {
 /// Scroll a passage to the upper third unless all of it is in view. The editor
 /// learns where lines wrap as it shows them, so the place is checked again in
 /// the next frames.
-fn bring_into_view(editor: Editor, passage: Range<usize>, checks: u32) {
+pub fn bring_into_view(editor: Editor, passage: Range<usize>, checks: u32) {
     let row = f64::from(editor.line_height(0));
     let top = |offset: usize| editor.vline_of_offset(offset, CursorAffinity::Forward).get() as f64 * row;
     let (start, end) = (top(passage.start), top(passage.end) + row);
@@ -109,23 +114,83 @@ fn bring_into_view(editor: Editor, passage: Range<usize>, checks: u32) {
     }
 }
 
-pub fn view(session: Rc<Session>) -> impl IntoView {
+/// The place an editor is scrolled to, kept while the editor is out of sight.
+/// Without a size it wraps its lines anew and would come back elsewhere.
+#[derive(Default)]
+pub struct Place {
+    /// Where the first line in view starts, and how much of it is above.
+    top: Cell<Option<(usize, f64)>>,
+    returning: Cell<bool>,
+}
+
+impl Place {
+    pub fn keep(self: &Rc<Self>, editor: Editor, shown: Memo<bool>) {
+        let (place, noted) = (self.clone(), editor.clone());
+        Effect::new(move |_| {
+            let view = noted.viewport.get();
+            if shown.get_untracked() && !place.returning.get() && view.width() > NARROW {
+                let row = f64::from(noted.line_height(0));
+                let line = (view.y0 / row).floor();
+                let offset = Effect::untrack(|| noted.offset_of_vline(VLine(line as usize)));
+                place.top.set(Some((offset, view.y0 - line * row)));
+            }
+        });
+        let place = self.clone();
+        Effect::new(move |before: Option<bool>| {
+            let now = shown.get();
+            if now && before == Some(false) {
+                place.returning.set(true);
+                Effect::untrack(|| place.go_back(&editor, 8));
+            }
+            now
+        });
+    }
+
+    /// Something else decides where to scroll now.
+    pub fn leave(&self) {
+        self.returning.set(false);
+    }
+
+    /// The size comes back within a few frames, and the wrapping with it.
+    fn go_back(self: &Rc<Self>, editor: &Editor, frames: u32) {
+        let (Some((offset, above)), true) = (self.top.get(), self.returning.get()) else { return self.leave() };
+        let view = editor.viewport.get_untracked();
+        if view.width() > NARROW {
+            let offset = offset.min(editor.text().len());
+            let line = editor.vline_of_offset(offset, CursorAffinity::Forward).get();
+            let target = line as f64 * f64::from(editor.line_height(0)) + above;
+            if (view.y0 - target).abs() > 0.5 {
+                editor.scroll_to.set(Some(Vec2::new(0.0, target)));
+            }
+        }
+        if frames == 0 {
+            return self.leave();
+        }
+        let (place, editor) = (self.clone(), editor.clone());
+        Timer::next_frame(move || place.go_back(&editor, frames - 1));
+    }
+}
+
+/// No editor in view is as narrow as this.
+const NARROW: f64 = 40.0;
+
+/// `shown` tells whether the source is in sight.
+pub fn view(session: Rc<Session>, shown: Memo<bool>) -> impl IntoView {
     let source = session.source.clone();
     Stack::vertical()
         .children((
-            header(&session),
             conflict(&session.paper),
             Stack::new()
                 .children((
                     Canvas::new(move |cx, size| source.paint_bands(cx, size)).style(|s| s.absolute().size_full()),
-                    editor(&session),
+                    editor(&session, shown),
                 ))
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_height(0.0).width_full()),
         ))
         .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-fn editor(session: &Rc<Session>) -> impl IntoView + use<> {
+fn editor(session: &Rc<Session>, shown: Memo<bool>) -> impl IntoView + use<> {
     let paper = session.paper.clone();
     let keys = KeypressMap::default();
     let editor = TextEditor::with_key_handler("", move |editor, pressed: &KeypressKey| {
@@ -156,6 +221,8 @@ fn editor(session: &Rc<Session>) -> impl IntoView + use<> {
             .smart_tab(true)
     });
     session.source.editor.replace(Some(editor.editor().clone()));
+    session.source.place.keep(editor.editor().clone(), shown);
+    undo::by_place(editor.editor(), &paper.document());
     keep_caret(editor).accessible_label("LaTeX source").style(|s| {
         s.absolute()
             .size_full()
@@ -167,48 +234,10 @@ fn editor(session: &Rc<Session>) -> impl IntoView + use<> {
     })
 }
 
-fn header(session: &Rc<Session>) -> impl IntoView + use<> {
-    let state = session.paper.save_state;
-    let open = session.source_open;
-    let tab = Stack::horizontal()
-        .children((
-            file_icon(&session.paper.name),
-            Label::new(session.paper.name.clone()).style(|s| s.semibold().font_size(13.0)),
-            Empty::new().style(move |s| {
-                let color = match state.get() {
-                    SaveState::Saved => Color::TRANSPARENT,
-                    SaveState::Unsaved => theme::SUBTLE,
-                    _ => theme::DANGER.text,
-                };
-                s.size(8.0, 8.0).border_radius(4.0).background(color)
-            }),
-        ))
-        .style(|s| {
-            s.height_full()
-                .gap(8.0)
-                .padding_horiz(12.0)
-                .items_center()
-                .border_bottom(2.0)
-                .border_color(theme::ACCENT_LINE.with_alpha(0.75))
-        });
-    Stack::horizontal()
-        .children((tab, spacer(), icon_button(icon::X, "Hide the source (Ctrl+E)", move || open.set(false))))
-        .style(|s| {
-            s.height(theme::PANE_HEADER)
-                .width_full()
-                .flex_shrink(0.0)
-                .padding_left(6.0)
-                .padding_right(6.0)
-                .items_center()
-                .border_bottom(1.0)
-                .border_color(theme::BORDER_SUBTLE)
-        })
-}
-
 /// Something else wrote the file, or it could not be written.
-fn conflict(paper: &Rc<Paper>) -> impl IntoView + use<> {
-    let state = paper.save_state;
-    let paper = paper.clone();
+pub fn conflict(file: &Rc<OpenFile>) -> impl IntoView + use<> {
+    let state = file.save_state;
+    let paper = file.clone();
     let trouble = Memo::new(move |_| match state.get() {
         SaveState::Saved | SaveState::Unsaved => None,
         other => Some(other),

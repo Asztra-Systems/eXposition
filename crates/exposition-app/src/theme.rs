@@ -70,8 +70,9 @@ pub const PANE_HEADER: f64 = 40.0;
 pub const STATUS_BAR: f64 = 26.0;
 pub const GAP: f64 = 8.0;
 
-pub const SANS: &str = "eXposition Sans";
-pub const MONO: &str = "Cascadia Code, Cascadia Mono, Consolas, monospace";
+/// The last of them has the signs of mathematics that the others lack.
+pub const SANS: &str = "eXposition Sans, Segoe UI Symbol";
+pub const MONO: &str = "Cascadia Code, Cascadia Mono, Consolas, Segoe UI Symbol, monospace";
 /// Mathematics in a conversation.
 pub const MATH: &str = "Cambria, STIX Two Text, Georgia, serif";
 

@@ -1,10 +1,10 @@
 # eXposition Native
 
-A desktop application for writing mathematics with an assistant. The paper, its LaTeX source and a conversation with Lemma sit in one window. Lemma's edits go into the same document you type in, and each can be undone without losing your own work.
+A desktop application for writing mathematics with an assistant. The paper, its LaTeX source, your Lean files and a conversation with Lemma sit in one window. Lemma's edits go into the same document you type in, and each can be undone without losing your own work.
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real, and so is Lemma's runtime: a process of its own that finishes its work when the window is gone. What Lemma says is not. Its two answers are scripted, and the window says so. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -14,6 +14,7 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 - Windows 11, 64-bit. Nothing else has been tried.
 - [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
 - A LaTeX distribution with `pdflatex`: TeX Live, MiKTeX or TinyTeX. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
+- For Lean files, a Lake project that is ready to use: its Lean version installed with [elan](https://github.com/leanprover/elan), its packages fetched and, if it uses Mathlib, Mathlib's compiled files (`lake exe cache get`). eXposition checks this and says what is missing. It never installs, fetches or builds any of it. Everything else works without Lean.
 
 ## Run
 
@@ -29,6 +30,7 @@ The first build compiles Floem and takes a few minutes. Later builds take second
 | Open the sample paper as you left it | `target\debug\exposition.exe` |
 | Start over with a new copy of it | `target\debug\exposition.exe --fresh-demo` |
 | Open your own paper or its folder | `target\debug\exposition.exe C:\path\to\paper.tex` |
+| Open a Lean file without a paper | `target\debug\exposition.exe C:\path\to\project\File.lean` |
 | Close the window and let Lemma finish | Close it with **×**. While Lemma runs without a window, its icon is in the notification area, often behind the **^** arrow. |
 | Come back | Start `exposition.exe` again, or right-click the icon and choose **Open eXposition** |
 | End both programs | **Quit eXposition** at the top right, Ctrl+Q, or the icon's menu |
@@ -37,7 +39,7 @@ Lemma also ends by itself one minute after it has nothing to do and no window is
 
 Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits and the typeset pages are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders.
 
-eXposition compiles the papers it opens. Open only papers you trust: `pdflatex` runs with your permissions, although shell escape is switched off.
+eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for `pdflatex`.
 
 ## Try the demo
 
@@ -48,6 +50,16 @@ Start with `--fresh-demo`.
 3. Click **Release edits**. Both edits land on the shifted text.
 4. Hide the source again and double-click the theorem on the page. Its source opens, highlighted.
 5. Press Ctrl+Z: only the proof goes back. Click **Undo remaining changes**: only the statement goes back.
+
+### Prove something
+
+Put a paper in the folder of a Lake project, or open a paper that is there, and click a `.lean` file in the list of files.
+
+1. The first Lean file starts Lean. With Mathlib that takes several seconds, and up to a minute after the computer was started.
+2. Put the caret into a proof. InfoView, below the source, shows the hypotheses and goals there. Your paper on the right stays where it is.
+3. Type `\alpha`, `\le` or `\R` and a space for a symbol. Suggestions open as you type: Enter takes one, Escape closes them.
+4. Rest the pointer on a name to see its type. F12 or Ctrl+click opens its definition, and Alt+Left brings you back.
+5. Ask Lemma **What is the goal in NAME?** with the name of a theorem in the project that is proved by tactics. The answer shows the goal before the last step of that proof. Your caret, your files and InfoView stay as they are.
 
 ### Lose the window
 
@@ -79,16 +91,21 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 
 | Crate | Contents |
 |---|---|
-| `exposition-app` | The window, the live document and autosave. Builds `exposition.exe`. |
+| `exposition-app` | The window, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
-| `exposition-workspace` | What both need: files, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, and the messages between the two. No interface code. |
+| `exposition-workspace` | What both need: files, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the client of Lean's language server, which only the window uses. No interface code. |
 
 ```
 cargo check --workspace --all-targets
 cargo test --workspace
 ```
 
-The tests that compile a paper need `pdflatex`. On a machine without LaTeX they pass without checking anything.
+The tests that compile a paper need `pdflatex`. On a machine without LaTeX they pass without checking anything. The test against a real Lean server does the same unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
+
+```powershell
+$env:EXPOSITION_LEAN_PROJECT = "C:\path\to\project"
+cargo test -p exposition-workspace --test lean
+```
 
 The `automation` feature of `exposition-app` serves the window to a local driver on a loopback port, for development only. It is off by default. Turning it on or off rebuilds Floem, which takes about a minute.
 

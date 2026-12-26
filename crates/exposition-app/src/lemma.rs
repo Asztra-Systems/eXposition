@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use exposition_workspace::changes::{AppliedChange, ChangeState};
-use exposition_workspace::runs::{self, Cause, Check, End, Run, Stage};
+use exposition_workspace::runs::{self, Cause, Check, End, Inspection, Run, Stage};
 use floem::Clipboard;
 use floem::prelude::*;
 use floem::reactive::Trigger;
@@ -15,11 +15,11 @@ use floem::views::editor::text::{SimpleStyling, WrapMethod};
 
 use crate::conversation::{Conversation, Message, Response};
 use crate::link::Status;
-use crate::session::Session;
+use crate::session::{Panes, Session};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    Emphasis, button, chip, icon, icon_button, icon_of, keep_caret, maybe, press_button, prose, quiet_scroll, spacer,
-    text, with_tip,
+    Emphasis, button, chip, file_icon, icon, icon_button, icon_button_of, icon_of, keep_caret, maybe, press_button,
+    prose, quiet_scroll, spacer, text, with_tip,
 };
 
 const COLUMN: f64 = 760.0;
@@ -27,14 +27,41 @@ const COLUMN: f64 = 760.0;
 const DEVELOPMENT: bool = cfg!(debug_assertions);
 
 pub fn view(session: Rc<Session>) -> impl IntoView {
-    Stack::vertical()
-        .children((header(&session), messages(&session), composer(&session)))
-        .style(|s| s.size_full().min_width(0.0).min_height(0.0))
+    let panes = session.panes;
+    let content = Stack::vertical().children((messages(&session), composer(&session))).style(move |s| {
+        let s = s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0);
+        s.apply_if(is_folded(panes), |s| s.hide())
+    });
+    Stack::vertical().children((header(&session), content)).style(|s| s.size_full().min_width(0.0).min_height(0.0))
+}
+
+/// Below a Lean file only Lemma's header is there until it is opened.
+pub fn is_folded(panes: Panes) -> bool {
+    panes.source.get() && panes.front.with(Option::is_some) && !panes.dock.get()
 }
 
 fn header(session: &Rc<Session>) -> impl IntoView + use<> {
-    let open = session.source_open;
+    let panes = session.panes;
+    let open = panes.source;
     let conversation = session.conversation.clone();
+    let folding = session.conversation.clone();
+    let busy = session.conversation.busy;
+    let working = Label::new("Working…").style(move |s| {
+        let s = s.color(theme::SUBTLE).font_size(12.0);
+        s.apply_if(!busy.get() || !is_folded(panes), |s| s.hide())
+    });
+    let fold = Stack::new()
+        .children(icon_button_of(
+            move || if panes.dock.get() { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP },
+            "Show or fold the conversation (Ctrl+J)",
+            move || {
+                panes.dock.update(|open| *open = !*open);
+                if panes.dock.get_untracked() {
+                    folding.focus_composer();
+                }
+            },
+        ))
+        .style(move |s| s.apply_if(!open.get() || panes.front.with(Option::is_none), |s| s.hide()));
     let hold = conversation.hold;
     let pill =
         Stack::horizontal().children((icon(icon::BOT, 14.0, || theme::ACCENT_TEXT), Label::new("Lemma"))).style(|s| {
@@ -77,9 +104,11 @@ fn header(session: &Rc<Session>) -> impl IntoView + use<> {
         .children((
             pill,
             Label::new("Scripted demo").style(|s| s.color(theme::WARNING.text).font_size(12.0).medium()),
+            working,
             spacer(),
         ))
         .children(maybe(hold_control))
+        .children(fold)
         .children(move || {
             if open.get() {
                 icon_button(icon::MAXIMIZE, "Expand Lemma (Ctrl+E)", move || open.set(false)).into_any()
@@ -219,7 +248,11 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
                 Emphasis::Quiet,
                 move || run.with(|run| run.end.is_some()),
                 move || {
-                    let text = paragraphs(&run.get_untracked(), edited.get_untracked()).join("\n\n");
+                    let run = run.get_untracked();
+                    let mut text = paragraphs(&run, edited.get_untracked()).join("\n\n");
+                    if let Some(found) = &run.inspection {
+                        text = format!("{text}\n\n{}\n\n{}", where_found(found), goals_of(found));
+                    }
                     let _ = Clipboard::set_contents(text.replace('$', ""));
                     copied.set(true);
                     Timer::after(std::time::Duration::from_secs(2), move || copied.set(false));
@@ -238,6 +271,9 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
                 s.width_full().gap(10.0).apply_if(empty, |s| s.hide())
             })
     };
+    let goal = Stack::vertical()
+        .children(move || maybe(run.with(|run| run.inspection.clone()).map(|found| inspection(&found))))
+        .style(move |s| s.width_full().apply_if(run.with(|run| run.inspection.is_none()), |s| s.hide()));
     let card = {
         let (session, response) = (session.clone(), response.clone());
         Stack::vertical()
@@ -261,7 +297,7 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
             })
             .style(|s| s.width_full())
     };
-    Stack::vertical().children((head, body, card, state)).style(|s| {
+    Stack::vertical().children((head, body, goal, card, state)).style(|s| {
         s.width_full()
             .gap(6.0)
             .padding_horiz(14.0)
@@ -271,6 +307,64 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
             .background(theme::SURFACE)
             .ring(theme::BORDER_SUBTLE)
     })
+}
+
+fn where_found(found: &Inspection) -> String {
+    format!("{} · before `{}`", found.place, found.tactic)
+}
+
+fn goals_of(found: &Inspection) -> String {
+    match found.goals.as_deref() {
+        None => "No goal at this position.".into(),
+        Some([]) => "No goals remaining.".into(),
+        Some(goals) => goals.join("\n\n"),
+    }
+}
+
+/// A goal as Lean reported it, with the place it was read at.
+fn inspection(found: &Inspection) -> impl IntoView + use<> {
+    let mono = |text: String, size: f32, color: Color| {
+        Label::new(text).style(move |s| {
+            s.width_full()
+                .min_width(0.0)
+                .text_wrap()
+                .selectable(true)
+                .font_family(theme::MONO.to_owned())
+                .font_size(size)
+                .line_height(1.55)
+                .color(color)
+        })
+    };
+    let place = Stack::horizontal()
+        .children((
+            file_icon("a.lean"),
+            Label::new(found.place.clone()).style(|s| s.medium().flex_shrink(0.0)),
+            Label::new(format!("before {}", found.tactic)).style(|s| {
+                s.color(theme::SUBTLE)
+                    .font_family(theme::MONO.to_owned())
+                    .font_size(11.5)
+                    .min_width(0.0)
+                    .text_ellipsis()
+            }),
+        ))
+        .style(|s| {
+            s.width_full()
+                .height(32.0)
+                .gap(8.0)
+                .items_center()
+                .padding_horiz(12.0)
+                .font_size(12.5)
+                .border_bottom(1.0)
+                .border_color(theme::BORDER_SUBTLE)
+        });
+    Stack::vertical()
+        .children((
+            place,
+            Stack::new()
+                .children(mono(goals_of(found), 13.0, theme::TEXT))
+                .style(|s| s.width_full().min_width(0.0).padding_horiz(12.0).padding_vert(10.0)),
+        ))
+        .style(|s| s.width_full().margin_top(4.0).border_radius(10.0).background(theme::PLANE).ring(theme::BORDER))
 }
 
 /// What a response says. `edited` tells whether the paper has edits of it.
@@ -309,6 +403,9 @@ fn paragraphs(run: &Run, edited: bool) -> Vec<String> {
         End::Stopped => one("Stopped. Nothing was changed."),
         End::Interrupted(Cause::NeverReceived) => one("Lemma never received this request. Nothing was changed."),
         End::Interrupted(Cause::LemmaEnded) => vec![format!("Lemma ended before it was done. {progress}")],
+        End::Interrupted(Cause::WindowLeft) => one(
+            "The window closed while I was reading the goal, so the inspection was interrupted. Nothing was changed.",
+        ),
         End::Interrupted(Cause::Quit) => vec![format!("You quit eXposition while Lemma was working. {progress}")],
         End::Failed(reason) => one(reason),
     }
@@ -317,13 +414,14 @@ fn paragraphs(run: &Run, edited: bool) -> Vec<String> {
 /// What an open run is doing, with the ways to go on or to stop.
 fn progress_row(conversation: &Rc<Conversation>, response: &Rc<Response>, run: &Run) -> impl IntoView + use<> {
     let (hold, stopping) = (conversation.hold, response.stopping);
-    let stage = run.stage;
+    let (stage, about_text) = (run.stage, run.passage.is_some());
     let held = move || stage == Stage::Prepared && hold.get() && !stopping.get();
     let doing = move || {
         match stage {
             _ if stopping.get() => "Stopping…",
             Stage::Sent => "Waiting for Lemma to confirm the request…",
-            Stage::Accepted => "Reading the passage…",
+            Stage::Accepted if about_text => "Reading the passage…",
+            Stage::Accepted => "Reading your question…",
             Stage::Prepared if hold.get() => "2 edits are ready and held. You can keep typing.",
             Stage::Prepared => "Applying 2 edits…",
             Stage::Paused => "2 edits wait for the window that has the paper open.",
@@ -666,6 +764,9 @@ fn push(runs: &mut Vec<Stretch>, word: &str, shared: bool) {
 
 fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     let conversation = session.conversation.clone();
+    // Below a Lean file the answer needs the room more.
+    let panes = session.panes;
+    let small = Memo::new(move |_| panes.source.get() && panes.front.with(Option::is_some));
     let attached = conversation.attached;
     let busy = conversation.busy;
     let keys = KeypressMap::default();
@@ -711,9 +812,9 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
         })
     };
     let focused = RwSignal::new(false);
-    let field = keep_caret(editor)
-        .accessible_label("Message to Lemma")
-        .style(move |s| s.width_full().height(rows.get().clamp(2, 7) as f64 * 21.0).color(theme::TEXT));
+    let field = keep_caret(editor).accessible_label("Message to Lemma").style(move |s| {
+        s.width_full().height(rows.get().clamp(if small.get() { 1 } else { 2 }, 7) as f64 * 21.0).color(theme::TEXT)
+    });
     let context = {
         let conversation = conversation.clone();
         let paper = session.paper.clone();
@@ -785,7 +886,10 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
                     Label::new("Enter to send · Shift+Enter for a new line")
                         .style(|s| s.color(theme::SUBTLE).font_size(11.5)),
                 ))
-                .style(|s| s.width_full().max_width(COLUMN + 20.0).padding_horiz(4.0)),
+                .style(move |s| {
+                    let s = s.width_full().max_width(COLUMN + 20.0).padding_horiz(4.0);
+                    s.apply_if(small.get(), |s| s.hide())
+                }),
         ))
         .style(|s| s.width_full().flex_shrink(0.0).items_center().gap(6.0).padding_horiz(12.0).padding_bottom(8.0))
 }

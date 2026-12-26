@@ -6,22 +6,34 @@ What the prototype does today. For limits and untested areas, see [capabilities.
 
 The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. In the work area the source sits above Lemma. When the source is hidden, Lemma fills the area. Every border between them can be dragged.
 
-Hiding or resizing anything keeps the document, the conversation, the unsent message and the reading position.
+The paper and every open Lean file have a tab above the source. With a Lean file in front, InfoView takes the space below it and Lemma folds to its header, from which it can be opened again. Back in the paper's source, that space returns to Lemma. The typeset pages do not move in either case.
+
+A Lean file opened without a paper gets the whole window, with InfoView on the right. Lemma is not shown then, because a conversation belongs to a paper.
+
+Hiding, switching or resizing anything keeps the document, the conversation, the unsent message, the caret and the reading position.
 
 | Key | Action |
 |---|---|
 | Ctrl+E | Show or hide the source |
 | Ctrl+B | Show or hide the files |
+| Ctrl+I | Show or hide InfoView |
+| Ctrl+J | Unfold or fold Lemma below a Lean file |
 | Ctrl+S | Save now |
 | Ctrl+Q | Quit eXposition and Lemma |
 | Ctrl+Z | Undo |
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Enter, Shift+Enter | Send the message, or start a new line in it |
+| Ctrl+Space | Suggest names (Lean) |
+| Enter, Tab, Escape | Take the suggestion, or close the list (Lean) |
+| F12, Ctrl+click | Go to the definition (Lean) |
+| Alt+Left | Go back to where you came from (Lean) |
+
+One undo takes back what was typed in one place without a pause of a second. An edit of Lemma's that arrives while you type is a step of its own, between what you typed before it and after it.
 
 ## Files
 
 - The explorer lists the open folder. LaTeX byproducts and hidden files are left out.
-- `.tex` files can be opened. Other files are listed but cannot be opened.
+- `.tex` and `.lean` files can be opened. Other files are listed but cannot be opened.
 - Opening a folder opens its `main.tex`, or the only file in it that contains `\documentclass`.
 
 ## Saving
@@ -31,7 +43,8 @@ Hiding or resizing anything keeps the document, the conversation, the unsent mes
 - A save replaces the file in one step, so another program never reads half a file. Line endings and a byte order mark are kept.
 - If another program changes the file, autosave stops and asks. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
 - Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
-- A paper can be open in one window at a time.
+- A paper or Lean file can be open in one window at a time.
+- All of this holds for Lean files as well.
 
 ## The paper
 
@@ -49,14 +62,46 @@ Hiding or resizing anything keeps the document, the conversation, the unsent mes
 - Double-click a passage to show its source, highlighted for a moment. If you have edited since the build, the place is moved along with your edits.
 - If a place on the page has no certain source, nothing in the source moves.
 
+## Lean
+
+Lean runs as `lake serve` in the Lake project that contains the file. It starts with the first Lean file you open, or with the first question to Lemma about one. Opening a paper or looking through the files starts nothing. One server serves all files of a project, and it reads what is in the editor, saved or not. It ends with the window, or once no file has needed it for a minute. The next file or question starts it again.
+
+Before it starts, the project is checked: the Lean version it names is installed, its packages are there at the revisions its manifest names, and Mathlib has its compiled files. If something is missing, InfoView says what it is and which command provides it. eXposition does not run that command. A package whose revision cannot be read from its Git folder counts as missing, because Lake might fetch it. The file can be edited all the same. **Try again** checks once more and sends Lean the text as it is by then.
+
+**InfoView** follows the caret:
+
+- Inside a proof by tactics, it shows the hypotheses and every open goal.
+- At a term, it adds the type that Lean expects there.
+- Below them are Lean's messages about the whole file, with those at the caret highlighted. Clicking the line number of one goes to its place.
+- It tells apart that Lean is starting, that it is still checking, that there is no goal at this position, that no goals remain, and that Lean is unavailable. An answer that belongs to an older text or another place is dropped.
+- Its text can be selected and copied, and the button at the top copies the goals.
+- It can be closed, or moved beside the source. It stays that way until you change it or close the window.
+
+**In the text**, errors, warnings and notes are underlined, and a bar beside the lines shows what is still being checked. A proof that uses `sorry` keeps its warning. Nothing in the window calls a file verified.
+
+- **Suggestions** come from Lean after three letters, or at once with Ctrl+Space.
+- **Symbols:** `\alpha` becomes α, `\le` ≤, `\and` ∧ and `\R` ℝ when a space or another character follows. About 460 abbreviations are known. One undo brings back what you typed. This happens in Lean files only.
+- **Pointer:** resting on a name shows its type and documentation.
+- **Definitions** in your project open as files you can edit. Those in Mathlib and other packages open for reading only.
+
+If Lean gives up one file, as after a crash, the file says so, and the next edit starts it again. If the server ends, InfoView offers to restart it, and so does the arrow in its header at any time.
+
 ## Lemma (scripted demo)
 
 Lemma is a program of its own, `lemma.exe`. The first message starts it. Opening, writing, saving and typesetting a paper never need it.
 
-Lemma recognises two prompts, and only about the flawed theorem of the sample paper:
+Lemma recognises two prompts about the flawed theorem of the sample paper, and only about that:
 
 - **Is this true?** gives a counterexample. It changes nothing.
 - **Add the missing hypothesis and correct the proof.** edits the statement and the proof.
+
+It also recognises **What is the goal in NAME?** for a theorem or definition of the Lake project around the paper, by its name. It shows the goal before the last step of the proof, with the file, the line and that step:
+
+- The words around it are scripted. The goal is Lean's, from the same server that InfoView uses.
+- The theorem may be in a file that is not open. It is looked up in the current text, so unsaved edits count. Such a file stays with the server until Lemma is asked about another one, or for about a minute after the answer.
+- Nothing else moves: not your caret, not the tab in front, not InfoView, and no file is changed.
+- If the text changes before the answer is there, Lean is asked again. If the theorem is gone by then, or several have that name, Lemma says so and shows no goal.
+- If the window closes first, the response says that the inspection was interrupted.
 
 Any other prompt or passage gets a reply that says what the demo covers.
 

@@ -25,6 +25,7 @@ use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 
+use crate::lean::Lean;
 use crate::link::{Link, News, Status};
 use crate::manuscript::Viewer;
 use crate::paper::Paper;
@@ -67,6 +68,8 @@ pub struct Conversation {
     source: Rc<SourceView>,
     viewer: Rc<Viewer>,
     link: Rc<Link>,
+    /// Looks up goals for Lemma, in the sessions that the editors use.
+    lean: Rc<Lean>,
     pub messages: RwSignal<Vec<(usize, Message)>>,
     pub draft: Rc<TextDocument>,
     pub composer: RefCell<Option<Editor>>,
@@ -88,7 +91,13 @@ pub struct Conversation {
 impl Conversation {
     /// Read the conversation about a paper that was just opened, and connect to
     /// Lemma if it is running. The paper's lock is held, so nobody edits it.
-    pub fn open(state: Arc<State>, paper: Rc<Paper>, source: Rc<SourceView>, viewer: Rc<Viewer>) -> Rc<Self> {
+    pub fn open(
+        state: Arc<State>,
+        paper: Rc<Paper>,
+        source: Rc<SourceView>,
+        viewer: Rc<Viewer>,
+        lean: Rc<Lean>,
+    ) -> Rc<Self> {
         let scope = paper.scope;
         let conversation = Rc::new_cyclic(|this: &Weak<Self>| {
             let hear = this.clone();
@@ -105,6 +114,7 @@ impl Conversation {
                 viewer,
                 link_status: link.status,
                 link,
+                lean,
                 messages: scope.create_rw_signal(Vec::new()),
                 draft: scope.enter(|| Rc::new(TextDocument::new(scope, ""))),
                 composer: RefCell::default(),
@@ -312,7 +322,9 @@ impl Conversation {
 
     pub fn stop(&self, response: &Response) {
         response.stopping.set(true);
-        self.link.send(ToLemma::Stop { run: response.run.with_untracked(|run| run.id.clone()) });
+        let run = response.run.with_untracked(|run| run.id.clone());
+        self.lean.give_up(&run);
+        self.link.send(ToLemma::Stop { run });
     }
 
     /// Start Lemma again after it was lost. Nothing is sent again.
@@ -335,6 +347,7 @@ impl Conversation {
             News::Message(ToDesktop::Attached { runs, .. }) => runs.into_iter().for_each(|run| self.show(run)),
             News::Message(ToDesktop::Run(run)) => self.show(*run),
             News::Message(ToDesktop::Apply { run, plan }) => self.apply(&run, &plan),
+            News::Message(ToDesktop::Inspect { run, declaration }) => self.inspect(run, &declaration),
             News::Message(ToDesktop::Quit) => self.quit_asked.notify(),
             News::Lost(_) if self.quitting.get() => {}
             News::Lost(true) => {
@@ -361,6 +374,7 @@ impl Conversation {
             runs.filter(|run| run.end.is_none()).collect::<Vec<_>>()
         });
         for run in open {
+            self.lean.give_up(&run.id);
             // The record may be ahead of what is shown.
             let known = self.state.run(&run.id).ok().flatten().unwrap_or(run);
             let run = if known.end.is_none() { self.end(&known, end(&known)) } else { known };
@@ -394,6 +408,20 @@ impl Conversation {
         self.paper.save_edit(id, response.changes, move |saved| {
             report(saved.map_or_else(Applied::NotSaved, |()| Applied::Saved));
         });
+    }
+
+    /// Look up the goal of a proof for Lemma. The answer goes into the
+    /// conversation; what the researcher works on is left alone.
+    fn inspect(&self, run: String, declaration: &str) {
+        let wanted = self.response(&run).is_some_and(|r| !r.stopping.get_untracked() && !r.is_settled());
+        let (link, id) = (self.link.clone(), run.clone());
+        let deliver = move |result| link.send(ToLemma::Inspected { run: id, result });
+        if !wanted || self.quitting.get() {
+            return deliver(Err("The question was given up.".into()));
+        }
+        // After a broken connection Lemma asks again. One answer is enough.
+        self.lean.give_up(&run);
+        self.lean.inspect(&run, declaration, &self.paper.path, deliver);
     }
 
     pub fn undo_remaining(&self, response: &Response) {

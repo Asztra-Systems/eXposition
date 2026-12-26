@@ -11,6 +11,7 @@
 //! * [`state`] is what the desktop and Lemma share on disk, with its locks.
 //! * [`runs`] records what was asked of Lemma and what became of it.
 //! * [`wire`] is the connection between the two.
+//! * [`lean`] talks to Lean's language server for the desktop.
 //! * [`rehearsal`] holds and traces steps in development builds.
 //!
 //! Offsets are byte offsets into UTF-8 text throughout. A document *revision*
@@ -19,6 +20,7 @@
 pub mod builds;
 pub mod changes;
 pub mod files;
+pub mod lean;
 pub mod os;
 pub mod passage;
 pub mod project;

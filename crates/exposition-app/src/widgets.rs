@@ -18,11 +18,13 @@ macro_rules! icons {
 }
 
 icons! {
+    ARROW_LEFT = "arrow-left",
     ARROW_UP = "arrow-up",
     BOT = "bot",
     CHECK = "check",
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_RIGHT = "chevron-right",
+    CHEVRON_UP = "chevron-up",
     CIRCLE_CHECK = "circle-check",
     CIRCLE_X = "circle-x",
     CODE = "code-xml",
@@ -30,10 +32,13 @@ icons! {
     FOLDER = "folder",
     FOLDER_OPEN = "folder-open",
     HISTORY = "history",
+    INFO = "info",
     LOADER = "loader-circle",
     MAXIMIZE = "maximize-2",
     MINUS = "minus",
+    PANEL_BOTTOM = "panel-bottom",
     PANEL_LEFT = "panel-left",
+    PANEL_RIGHT = "panel-right",
     PAUSE = "pause",
     PENCIL = "pencil",
     PLAY = "play",
@@ -52,6 +57,7 @@ pub fn file_icon(name: &str) -> impl IntoView + use<> {
     let extension = name.rsplit('.').next().unwrap_or_default().to_lowercase();
     let svg = match extension.as_str() {
         "tex" | "sty" | "cls" => include_str!("../assets/files/tex.svg"),
+        "lean" => include_str!("../assets/files/lean.svg"),
         "pdf" => include_str!("../assets/files/pdf.svg"),
         "bib" => include_str!("../assets/files/bibliography.svg"),
         "md" => include_str!("../assets/files/markdown.svg"),
@@ -114,7 +120,12 @@ pub fn keep_caret(editor: TextEditor) -> TextEditor {
     let view = editor.editor().editor_view_id;
     editor
         .on_event_cont(listener::FocusGained, move |_, _| CARET.set(view.get_untracked()))
-        .on_event_cont(listener::FocusLost, |_, _| CARET.set(None))
+        // The text that gets the focus hears of it before the one that loses it.
+        .on_event_cont(listener::FocusLost, move |_, _| {
+            if CARET.get() == view.get_untracked() {
+                CARET.set(None);
+            }
+        })
 }
 
 /// A button that leaves the caret in the text when it is clicked. A press
@@ -131,8 +142,17 @@ pub fn press_button() -> Button {
 /// A square button with an icon. `name` is its tooltip and its name to
 /// assistive technology.
 pub fn icon_button(svg: &'static str, name: &'static str, action: impl Fn() + 'static) -> impl IntoView {
+    icon_button_of(move || svg, name, action)
+}
+
+/// An icon button whose icon depends on something.
+pub fn icon_button_of(
+    svg: impl Fn() -> &'static str + 'static,
+    name: &'static str,
+    action: impl Fn() + 'static,
+) -> impl IntoView {
     let button = press_button()
-        .children(icon(svg, 16.0, || theme::MUTED))
+        .children(icon_of(svg, 16.0, || theme::MUTED))
         .on_click(move |_| action())
         .accessible_label(name)
         .style(|s| {
@@ -325,4 +345,34 @@ pub fn prose(marked: &str, size: f32, color: Color) -> impl IntoView + use<> {
         }
     }
     RichText::new(move || (text.clone(), attrs.clone())).style(|s: Style| s.width_full().min_width(0.0).text_wrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use floem::headless::HeadlessHarness;
+
+    use super::*;
+
+    #[test]
+    fn a_button_leaves_the_caret_in_the_text_that_had_it_last() {
+        let views: Rc<RefCell<Vec<_>>> = Rc::default();
+        let made = views.clone();
+        let column = move |_| {
+            let text = || {
+                let text = TextEditor::new("");
+                made.borrow_mut().push(text.editor().editor_view_id);
+                keep_caret(text).style(|s| s.size(200.0, 100.0))
+            };
+            Stack::vertical().children((text(), text(), press_button().style(|s| s.size(200.0, 100.0))))
+        };
+        let mut window = HeadlessHarness::open(column, (200.0, 300.0));
+        for (index, view) in views.borrow().iter().enumerate() {
+            window.click(100.0, 50.0 + 100.0 * index as f64);
+            window.click(100.0, 250.0);
+            assert!(window.is_focused(view.get_untracked().unwrap()), "text {index}");
+        }
+    }
 }

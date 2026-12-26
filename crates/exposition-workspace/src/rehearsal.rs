@@ -23,6 +23,8 @@ pub enum Hold {
     Edits,
     /// The file is written; the record does not say so yet.
     Written,
+    /// Lean answered a question of Lemma's; the desktop did not pass it on yet.
+    Inspection,
 }
 
 impl Hold {
@@ -31,6 +33,7 @@ impl Hold {
             Self::Accepted => "hold-accepted",
             Self::Edits => "hold-edits",
             Self::Written => "hold-written",
+            Self::Inspection => "hold-inspection",
         })
     }
 

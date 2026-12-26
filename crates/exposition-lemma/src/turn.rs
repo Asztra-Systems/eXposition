@@ -64,6 +64,7 @@ impl Turn<'_> {
             Reply::Answer(paragraphs) => {
                 return Ok(End::Answered(paragraphs.into_iter().map(str::to_owned).collect()));
             }
+            Reply::Inspect(declaration) => return self.inspect(&declaration),
             Reply::Edits { intent, done, proposal } => (intent.to_owned(), done.to_owned(), proposal),
         };
         let plan = Plan { intent, done, document: ask.document.clone(), proposal };
@@ -82,6 +83,18 @@ impl Turn<'_> {
         };
         self.update(|run| run.check = Some(check));
         Ok(End::Corrected)
+    }
+
+    /// Have the window look up a goal. It holds the text as the researcher has
+    /// it and the conversation with Lean, so without a window there is nothing
+    /// to ask.
+    fn inspect(&self, declaration: &str) -> Result<End, End> {
+        let result = self.runtime.inspect_in_window(&self.paper, self.id, declaration);
+        self.go_on()?;
+        let found = result.ok_or(End::Interrupted(Cause::WindowLeft))?.map_err(End::Failed)?;
+        let said = script::inspected(&found);
+        self.update(|run| run.inspection = Some(found));
+        Ok(End::Answered(vec![said]))
     }
 
     /// Write a change of the run down, then tell the windows.

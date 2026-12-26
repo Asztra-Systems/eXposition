@@ -104,9 +104,10 @@ fn choose_folder(shell: &Rc<Shell>) {
 fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> impl IntoView {
     let Row { entry, depth, open: expanded } = row;
     let is_paper = entry.path.extension().is_some_and(|extension| extension == "tex");
+    let is_lean = entry.path.extension().is_some_and(|extension| extension == "lean");
     let path = entry.path.clone();
-    let active = shell.active;
-    let is_active = Memo::new(move |_| active.with(|active| active.as_ref() == Some(&path)));
+    let (active, front) = (shell.active, shell.lean.front);
+    let is_active = Memo::new(move |_| front.get().or_else(|| active.get()).as_ref() == Some(&path));
     let symbol = if entry.is_dir {
         Stack::horizontal()
             .children((
@@ -118,7 +119,7 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
     } else {
         Stack::new().children(file_icon(&entry.name)).style(|s| s.padding_left(18.0)).into_any()
     };
-    let usable = entry.is_dir || is_paper;
+    let usable = entry.is_dir || is_paper || is_lean;
     let label = entry.name.clone();
     Button::new()
         .children((symbol, Label::new(entry.name.clone()).style(|s| s.min_width(0.0).text_ellipsis())))
@@ -131,6 +132,8 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
                 });
             } else if is_paper {
                 shell.open_paper(&entry.path);
+            } else if is_lean {
+                shell.lean.open(&entry.path);
             }
         })
         .accessible_label(label)

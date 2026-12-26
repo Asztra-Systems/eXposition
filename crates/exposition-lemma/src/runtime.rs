@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use exposition_workspace::rehearsal::trace;
-use exposition_workspace::runs::{End, Plan, Run};
+use exposition_workspace::runs::{End, Inspection, Plan, Run};
 use exposition_workspace::state::{PaperId, State};
 use exposition_workspace::tex::CancelFlag;
 use exposition_workspace::wire::{Applied, Ask, Receiver, Sender, ToDesktop, ToLemma};
@@ -46,8 +46,13 @@ struct Window {
 struct Turn {
     run: String,
     cancel: CancelFlag,
-    /// What the window did with the edits it was given.
-    result: Option<Applied>,
+    /// What the window did with the last thing it was asked to do.
+    reply: Option<Reply>,
+}
+
+enum Reply {
+    Applied(Applied),
+    Inspected(Result<Inspection, String>),
 }
 
 /// What the tray shows.
@@ -123,7 +128,8 @@ impl Runtime {
             match message {
                 ToLemma::Attach { paper } => self.attach(connection, &paper, &to),
                 ToLemma::Ask(ask) => self.ask(*ask, &to),
-                ToLemma::Applied { run, result } => self.applied(&run, result),
+                ToLemma::Applied { run, result } => self.replied(&run, Reply::Applied(result)),
+                ToLemma::Inspected { run, result } => self.replied(&run, Reply::Inspected(result)),
                 ToLemma::Stop { run } => self.stop(&run),
                 ToLemma::Quit => self.quit(),
             }
@@ -171,7 +177,7 @@ impl Runtime {
         let known = match self.state.accept(&ask.run) {
             Ok(true) if now.turn.is_none() && !now.quitting => {
                 let cancel = CancelFlag::default();
-                now.turn = Some(Turn { run: id, cancel: cancel.clone(), result: None });
+                now.turn = Some(Turn { run: id, cancel: cancel.clone(), reply: None });
                 now.paper = Some(ask.run.paper.clone());
                 drop(now);
                 self.notify();
@@ -214,29 +220,53 @@ impl Runtime {
         self.notify();
     }
 
-    // Edits through a window
+    // Through a window
 
     /// Have the window that has the paper open make the edits. `None` when
     /// there is no such window, or it left without saying what it did.
     pub fn apply_in_window(&self, paper: &PaperId, run: &str, plan: &Plan) -> Option<Applied> {
+        // Not given up on a stop: the window may be writing the file.
+        match self.through_window(paper, &ToDesktop::Apply { run: run.to_owned(), plan: plan.clone() }, |_| false)? {
+            Reply::Applied(result) => Some(result),
+            Reply::Inspected(_) => None,
+        }
+    }
+
+    /// Have the window look up a goal. `None` when there is no window, it left,
+    /// or nobody waits for this any more.
+    pub fn inspect_in_window(
+        &self,
+        paper: &PaperId,
+        run: &str,
+        declaration: &str,
+    ) -> Option<Result<Inspection, String>> {
+        let request = ToDesktop::Inspect { run: run.to_owned(), declaration: declaration.to_owned() };
+        match self.through_window(paper, &request, |turn| turn.cancel.is_cancelled())? {
+            Reply::Inspected(result) => Some(result),
+            Reply::Applied(_) => None,
+        }
+    }
+
+    fn through_window(&self, paper: &PaperId, request: &ToDesktop, give_up: impl Fn(&Turn) -> bool) -> Option<Reply> {
         let mut now = self.now();
         let window = now.windows.iter().find(|window| window.paper == *paper)?;
         let connection = window.connection;
-        window.to.send(&ToDesktop::Apply { run: run.to_owned(), plan: plan.clone() }).ok()?;
+        window.to.send(request).ok()?;
         loop {
-            if let Some(result) = now.turn.as_mut().and_then(|turn| turn.result.take()) {
-                return Some(result);
+            if let Some(reply) = now.turn.as_mut().and_then(|turn| turn.reply.take()) {
+                return Some(reply);
             }
-            if !now.windows.iter().any(|window| window.connection == connection) {
+            let left = !now.windows.iter().any(|window| window.connection == connection);
+            if left || now.turn.as_ref().is_some_and(&give_up) {
                 return None;
             }
             now = self.changed.wait(now).unwrap_or_else(PoisonError::into_inner);
         }
     }
 
-    fn applied(&self, run: &str, result: Applied) {
+    fn replied(&self, run: &str, reply: Reply) {
         if let Some(turn) = self.now().turn.as_mut().filter(|turn| turn.run == run) {
-            turn.result = Some(result);
+            turn.reply = Some(reply);
         }
         self.notify();
     }

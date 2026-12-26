@@ -2,7 +2,7 @@
 //! view and its conversation.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,28 +12,40 @@ use exposition_workspace::state::State;
 use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
+use crate::file::OpenError;
+use crate::lean::Lean;
 use crate::manuscript::Viewer;
-use crate::paper::{OpenError, Paper};
+use crate::paper::Paper;
 use crate::source::SourceView;
+
+/// Which panes of the working area are shown.
+#[derive(Clone, Copy)]
+pub struct Panes {
+    /// The source, LaTeX or Lean.
+    pub source: RwSignal<bool>,
+    /// Lemma below a Lean file. Below the paper Lemma is always open.
+    pub dock: RwSignal<bool>,
+    /// The Lean file that is in front, or else the paper is.
+    pub front: RwSignal<Option<PathBuf>>,
+}
 
 pub struct Session {
     pub paper: Rc<Paper>,
     pub viewer: Rc<Viewer>,
     pub source: Rc<SourceView>,
     pub conversation: Rc<Conversation>,
-    /// Whether the source is shown above the conversation.
-    pub source_open: RwSignal<bool>,
+    pub panes: Panes,
     pub notice: RwSignal<Option<&'static str>>,
 }
 
 impl Session {
-    pub fn open(state: Arc<State>, path: &Path, source_open: RwSignal<bool>) -> Result<Rc<Self>, OpenError> {
+    pub fn open(state: Arc<State>, path: &Path, panes: Panes, lean: &Rc<Lean>) -> Result<Rc<Self>, OpenError> {
         let paper = Paper::open(state.clone(), path)?;
         let viewer = Viewer::new(paper.clone());
         let source = SourceView::new(paper.clone());
-        let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone());
+        let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone(), lean.clone());
         let notice = paper.scope.create_rw_signal(None);
-        Ok(Rc::new(Self { paper, viewer, source, conversation, source_open, notice }))
+        Ok(Rc::new(Self { paper, viewer, source, conversation, panes, notice }))
     }
 
     /// Say something over the pages for a few seconds.
@@ -65,8 +77,9 @@ impl Session {
     }
 
     fn show_source(&self, caret: usize, passage: Range<usize>) {
-        let was_open = self.source_open.get_untracked();
-        self.source_open.set(true);
+        let was_open = self.panes.source.get_untracked() && self.panes.front.with_untracked(Option::is_none);
+        self.panes.source.set(true);
+        self.panes.front.set(None);
         let source = self.source.clone();
         let show = move || source.reveal(caret, passage);
         if was_open {

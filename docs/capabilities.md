@@ -22,10 +22,47 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Place edits in text that has moved | Test, driven |
 | Withhold both edits when a target changed | Test, driven |
 | Undo one edit by keyboard and the rest from the response | Test, driven |
+| Type while Lemma's edits arrive, then undo and redo your words and each edit apart from one another | Test, driven |
+| Reverse a response, or what undo left of it, in one step that can itself be undone; keep your words and passages you edited since | Test, driven |
+| Keep the caret in the text when a button is clicked | Test, driven |
 | Keep the reading position after rebuild, zoom, hide and resize | Driven |
 | Zoom from 50% to 300% in any order without losing a page | Test, driven |
 | Scroll through a 90-page paper at 69% to 200% | Driven |
 | Run without LaTeX: editing and saving work, and the window says what to install | Driven, before Lemma became a program of its own |
+| One undo for what was typed in one place, also in the paper's source | Test, driven |
+| Keep caret and scroll position of an editor that is out of sight | Driven |
+
+### Lean
+
+Checked with Lean 4.35.0 and a Mathlib of the same version, in a small project with two files. "Server test" means `cargo test` runs that project's real language server without a window. It needs `EXPOSITION_LEAN_PROJECT`.
+
+| Capability | Checked by |
+|---|---|
+| Open a paper and browse its folder with no Lean running; start Lean with the first Lean file | Driven |
+| Show hypotheses and all open goals, the expected type, no goal, no goals remaining, checking, and Lean unavailable, each as what it is | Server test, driven |
+| Drop answers about an older text, another place or an ended session | Test, server test |
+| Mark an error at its place while typing, and clear it once it is fixed | Server test, driven |
+| Keep the warning of `sorry` in the text, in InfoView and in the status bar | Driven |
+| Right positions with CRLF, with 𝔽 on the line and in the file name, and with Windows paths | Test, server test |
+| Type symbols by abbreviation, and undo that | Test, driven |
+| Suggest names, take one with Enter or Tab, close the list with Escape | Server test, driven |
+| Show the type of a name under the pointer | Server test, driven |
+| Open a definition in Mathlib for reading, and return | Server test, driven |
+| Save, close and reopen a Lean file with the same text | Driven |
+| Leave the pages where they are while working in Lean, to the pixel | Driven |
+| Work without a paper, with InfoView on the right | Driven |
+| Lemma looks up a goal in the same file or in one that is not open, and nothing else in the window moves | Server test, process test, driven |
+| Wait for a goal that takes Lean 80 seconds, in a file that is in no tab | Driven |
+| Keep one file with the server for Lemma's questions, however many files they go through, and end a server that no file has needed for a minute | Driven |
+| Lemma's answer follows an unsaved edit, also one made while the question waits | Test, driven |
+| Show no goal when the theorem is gone, or when several have its name | Test, driven |
+| Two projects open at once, each with its own server: the goals of one are never shown for the other | Test, driven once |
+| Close the window, or end Lemma, while a question about a goal waits | Process test, driven |
+| End the language server or one of its files while typing: the text is saved, LaTeX goes on, and a retry continues with the current text | Driven |
+| End the language server while a theorem is being searched for: Lemma says why there is no goal | Driven |
+| Refuse a Lean file that is open in another window at once, and open it when it is free | Driven |
+| Missing Lean version, packages missing or not at a readable revision, or no project: say so, start and fetch nothing | Test, driven |
+| End Lean with the window and with **Quit eXposition**, and leave another Lean alone | Driven |
 
 ### Lemma as a program of its own
 
@@ -56,22 +93,58 @@ While the 90-page paper was rebuilt, the window answered a key press within 17 m
 
 Later that day the 90-page paper was timed again, seven rebuilds at a time and in turns: 0.58 and 0.59 s with the earlier version, 0.59 and 0.59 s with this one. The machine was slower than before. The change did not make a measurable difference. Opening the paper again without compiling took 0.41 s.
 
+Lean, on the same machine and day, with the project described above:
+
+| | Time |
+|---|---|
+| First goals after opening the first file | 7 to 9 s; 28 to 34 s when Mathlib had not been read since the computer started |
+| First goals in a second file | about 5 s |
+| Goals after moving the caret, once the file is checked | 1 to 30 ms for Lean's answer |
+| An error in a short proof, from typing to the mark | about 0.15 s |
+| Twenty keys in a file of 3,000 lines | 0.50 s, against 0.47 s in one of 14 lines; most of it is the script that types |
+
+Memory of Lean in the same project, whose files import parts of Mathlib:
+
+| | In memory | Of that, not shared | Reserved |
+|---|---|---|---|
+| Each file | 0.94 GB | 0.11 GB | 2.2 GB |
+| The server and Lake together | 1.6 GB | 1.2 GB | 2.1 GB |
+
+- Files share most of what they hold, the compiled Mathlib. One more file took about 0.14 GB of free memory.
+- "Reserved" is what Windows counts against its limit, the size of memory and page file together. Here the machine's total rose by 2.1 to 2.6 GB with each file. With a small page file, this limit comes first.
+- Six questions to Lemma about six files that were not open left one file with the server. The memory was free again a minute after the last answer.
+- Lean took 5.6 to 5.7 s to find the goal in a new file, 7.0 s when its server had to start again first, and 2 ms for a second question about the same file.
+
+The window held about 0.4 GB.
+
 - All three papers have no figures and few packages. No real long paper has been measured.
 - The first build after opening takes longer: 0.69 s for the 90 pages.
 - LaTeX runs up to four times when references change, and each run adds its full time.
 - Pages are processed on half of the logical processors, so a smaller machine takes longer.
-- Memory use has not been measured.
+- The memory that long papers need has not been measured.
 
 ## Limitations
 
 **Lemma**
-- Both answers are scripted. No model, provider or network is involved.
+- What it says is scripted. No model, provider or network is involved. The goals it shows come from Lean.
 - The correction is offered only for the theorem in the sample paper.
+- It looks up the goal before the last step of a proof by tactics, and no other place. It writes no proofs.
+- It finds a theorem by reading the text, not by asking Lean. Names made by macros or attributes are not found.
+- It needs the window for a goal, because Lean belongs to the window.
 - One request at a time, and one conversation for each paper. A conversation cannot be cleared from the window.
 - Text that was not saved before a crash is lost: at most what was typed since the last save, about two seconds.
 - If the window hangs without ending, Lemma waits for it. It does not edit the file behind it.
 - Lemma's icon may be hidden behind the **^** arrow of the taskbar. Windows decides that.
 - The connection between the two programs is open to your Windows account only. Another program that runs under your account could use it to send the two scripted prompts, stop a request or quit. It cannot make Lemma run a command or write text of its choice.
+
+**Lean**
+- Nothing is installed, fetched or built. A file that imports another file of the project sees that one as it was last built with `lake build`, not as it is in the editor.
+- About 460 abbreviations are known, fewer than the extension for VS Code has.
+- InfoView shows text. Interactive widgets, clickable types and pinned goals are not there.
+- No renaming, no search for uses, no code actions, no outline and no formatting.
+- Lean's own colouring of names is not used. Keywords, numbers, comments and strings are coloured by their form.
+- Without a paper there is no Lemma, although looking up a goal does not need one: requests, their record and the conversation all belong to a paper.
+- The memory of Lean is not limited, and every file open in a tab adds to it.
 
 **Papers**
 - One file at a time. A paper that uses `\input` compiles, but only the opened file can be edited and linked to the page.
@@ -83,12 +156,13 @@ Later that day the 90-page paper was timed again, seven rebuilds at a time and i
 - Pages cannot be searched, printed or exported.
 
 **Editor**
-- No search, completion or spelling check.
+- No search and no spelling check. Suggestions exist for Lean only.
 - Undo history is lost when the application closes.
 - Mathematics in Lemma's messages is set in one line. Fractions and displayed formulas are not supported.
 
 **Security**
 - Papers are compiled with your permissions and no sandbox. Shell escape is off. Open only papers you trust.
+- Lean runs code from the project and its packages with your permissions as soon as a file is opened. Open only projects you trust.
 
 **Interface**
 - One dark theme and no settings. Size and layout are not remembered.
@@ -98,7 +172,9 @@ Later that day the 90-page paper was timed again, seven rebuilds at a time and i
 - macOS and Linux.
 - Display scaling other than 100%, and several monitors.
 - Screen readers. Controls have names, but none has been tried with one.
-- Input methods for Chinese, Japanese or Korean.
+- Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr.
+- Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
+- More than two Lean projects at once, and long work in two.
 - Long papers, beyond building and scrolling one of 90 pages made of plain text.
 - The system's folder dialog, which opens from the explorer.
 - Release builds and installation.

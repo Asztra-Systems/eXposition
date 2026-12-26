@@ -1,8 +1,9 @@
 //! The connection between the desktop and Lemma: a named pipe that only this
 //! user can open, with one JSON message to a line.
 //!
-//! The desktop can ask, report an edit it was told to make, stop a run and
-//! quit. Nothing here runs a command or writes a file of the sender's choice.
+//! The desktop can ask, report an edit it was told to make or a goal it was told
+//! to look up, stop a run and quit. Nothing here runs a command or writes a file
+//! of the sender's choice.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::Range;
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::ContentHash;
 use crate::os;
-use crate::runs::{Plan, Run};
+use crate::runs::{Inspection, Plan, Run};
 use crate::state::State;
 
 /// Longer than any paper; a line beyond it is not one of ours.
@@ -36,6 +37,11 @@ pub enum ToLemma {
     Applied {
         run: String,
         result: Applied,
+    },
+    /// What Lean said about a declaration, or why there is no answer.
+    Inspected {
+        run: String,
+        result: Result<Inspection, String>,
     },
     Stop {
         run: String,
@@ -80,6 +86,12 @@ pub enum ToDesktop {
     Apply {
         run: String,
         plan: Plan,
+    },
+    /// Look up the goal at the last step of a proof. This changes nothing, in
+    /// the files or in the window.
+    Inspect {
+        run: String,
+        declaration: String,
     },
     /// The researcher quit from the tray.
     Quit,
