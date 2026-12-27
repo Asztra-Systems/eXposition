@@ -35,7 +35,8 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
     Stack::vertical().children((header(&session), content)).style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-/// Below a Lean file only Lemma's header is there until it is opened.
+/// Below a Lean file or a reference only Lemma's header is there until it is
+/// opened.
 pub fn is_folded(panes: Panes) -> bool {
     panes.source.get() && panes.front.with(Option::is_some) && !panes.dock.get()
 }

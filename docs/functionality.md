@@ -6,7 +6,9 @@ What the prototype does today. For limits and untested areas, see [capabilities.
 
 The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. In the work area the source sits above Lemma. When the source is hidden, Lemma fills the area. Every border between them can be dragged.
 
-The paper and every open Lean file have a tab above the source. With a Lean file in front, InfoView takes the space below it and Lemma folds to its header, from which it can be opened again. Back in the paper's source, that space returns to Lemma. The typeset pages do not move in either case.
+The paper, every open Lean file and every PDF opened for reading have a tab above the source. With a Lean file in front, InfoView takes the space below it and Lemma folds to its header, from which it can be opened again. Back in the paper's source, that space returns to Lemma. The typeset pages do not move in either case.
+
+A PDF opened without a paper gets the whole window. The list of files stays closed, and Lemma is not shown.
 
 A Lean file opened without a paper gets the whole window, with InfoView on the right. Lemma is not shown then, because a conversation belongs to a paper.
 
@@ -19,6 +21,7 @@ Hiding, switching or resizing anything keeps the document, the conversation, the
 | Ctrl+I | Show or hide InfoView |
 | Ctrl+J | Unfold or fold Lemma below a Lean file |
 | Ctrl+S | Save now |
+| Ctrl+O | Open a PDF to read |
 | Ctrl+Q | Quit eXposition and Lemma |
 | Ctrl+Z | Undo |
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
@@ -33,7 +36,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 ## Files
 
 - The explorer lists the open folder. LaTeX byproducts and hidden files are left out.
-- `.tex` and `.lean` files can be opened. Other files are listed but cannot be opened.
+- `.tex` and `.lean` files can be edited, and PDFs can be read. Other files are listed but cannot be opened.
 - Opening a folder opens its `main.tex`, or the only file in it that contains `\documentclass`.
 
 ## Saving
@@ -54,11 +57,49 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - If a build fails, the last good pages stay, marked as from an earlier revision, with the errors listed. Clicking an error goes to its line. The pages are also there when you open a paper that does not compile, but they lead to no source until it does.
 - A late result never replaces a newer one. Pages and their link to the source always change together.
 - After a rebuild the page stays where you were reading.
-- The page can be zoomed from 50% to 300%, or fitted to the width by clicking the percentage. Zooming keeps the line at the top and the middle of the view. A page wider than its pane scrolls sideways.
+- The pages are read like any other PDF. See the next section.
+
+## Reading
+
+The typeset paper and every other PDF are read in the same way. Each has its own place, zoom, layout, search and way back, and none of them moves another.
+
+A PDF that is not your paper is only read. Nothing is written to it or beside it. It opens in a tab next to the source, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
+
+| Key | Action |
+|---|---|
+| Wheel, touchpad, arrows | Scroll |
+| Space, Shift+Space, Page Down, Page Up | Scroll by most of the view, or turn the page |
+| Home, End | Go to the beginning or the end |
+| Ctrl+G | Type a page number |
+| Alt+Left, Alt+Right, or the side buttons of the mouse | Go back or forward |
+| Ctrl+wheel | Zoom at the pointer |
+| Ctrl++, Ctrl+- | Zoom in steps |
+| Ctrl+0, Ctrl+1, Ctrl+2 | Fit the page, actual size, fit the width |
+| Ctrl+F | Find |
+| Enter, Shift+Enter, or F3, Shift+F3 | Next match, match before |
+| Ctrl+Shift+O | Contents |
+| F11 | Full screen |
+| Ctrl+C | Copy the selected text |
+| Escape | Put away what is in front: a menu, the search, full screen, the selection |
+
+These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper in front. While you type in the source or to Lemma, all keys belong to the text.
+
+- **Links** inside the document are followed with a click, also on either page of a spread. The line they lead to lights up briefly. Dragging across a link selects its text. Links that lead out of the document, to websites, files or programs, do nothing.
+- **Back** returns to the exact place, zoom and layout from which you left. Links, bookmarks, page numbers, searches and long ways with Home and End can be taken back. Scrolling and zooming are not steps of their own. All matches of one search count as one step.
+- **Find** ignores capitals and accents, and finds words divided at the end of a line, ligatures, and formulas whatever their spacing. It starts from the page you are reading and goes round at the end. Pages without text are counted, and a scanned paper says that there is no text to search.
+- **Contents** shows the bookmarks of the document, with the one you are at marked. A document without bookmarks has no such button.
+- **Layouts:** continuous, single page, two pages, and two pages with the first one alone, as in a book. Zoom goes from 25% to 500%.
+- **Full screen** shows one paper on the whole monitor. Its controls appear at the top when the pointer goes there. Leaving it brings the panes back as they were, on the page you reached.
+- **Dragging** the margin or with the middle button moves the page. In a narrow pane, the buttons for contents and full screen go into the menu under the percentage.
+- **Your place** in each PDF is kept in your own data folder: page, zoom and layout. A PDF whose content has changed opens at its beginning, with the same zoom and layout.
+- A file that is damaged or protected by a password says so and can be tried again.
+
+In your own paper, the way back survives a rebuild: each place is carried to the new pages, and one whose text is gone is left out.
 
 ## Between the page and the source
 
 - Drag across text on the page to select it. The selection joins your next message to Lemma, with its file, its source lines and the revision the page was built from. The **×** beside it leaves it out.
+- Only passages of your own paper go to Lemma. A selection in another PDF stays there, and does not replace the one Lemma has.
 - Double-click a passage to show its source, highlighted for a moment. If you have edited since the build, the place is moved along with your edits.
 - If a place on the page has no certain source, nothing in the source moves.
 

@@ -1,4 +1,4 @@
-//! eXposition: a paper, its source, Lean and Lemma in one window.
+//! eXposition: a paper, its source, what it refers to, Lean and Lemma in one window.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -17,6 +17,7 @@ mod lemma;
 mod link;
 mod manuscript;
 mod paper;
+mod reader;
 mod session;
 mod shell;
 mod source;
@@ -32,9 +33,9 @@ use exposition_workspace::state::{FOLDER_VARIABLE, State};
 use floem::Application;
 use floem::window::{Icon, RgbaIcon, Theme, WindowConfig, WindowsCornerPreference};
 
-const USAGE: &str = "Usage: exposition [PAPER.tex | FILE.lean | FOLDER | --fresh-demo]
+const USAGE: &str = "Usage: exposition [PAPER.tex | PAPER.pdf | FILE.lean | FOLDER | --fresh-demo]
 
-Without an argument, the working copy of the sample paper is opened as it was
+A PDF is opened for reading and nothing else. Without an argument, the working copy of the sample paper is opened as it was
 left. --fresh-demo starts over with a new copy.";
 
 fn main() {

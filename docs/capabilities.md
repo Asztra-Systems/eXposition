@@ -26,11 +26,35 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Reverse a response, or what undo left of it, in one step that can itself be undone; keep your words and passages you edited since | Test, driven |
 | Keep the caret in the text when a button is clicked | Test, driven |
 | Keep the reading position after rebuild, zoom, hide and resize | Driven |
-| Zoom from 50% to 300% in any order without losing a page | Test, driven |
-| Scroll through a 90-page paper at 69% to 200% | Driven |
 | Run without LaTeX: editing and saving work, and the window says what to install | Driven, before Lemma became a program of its own |
 | One undo for what was typed in one place, also in the paper's source | Test, driven |
 | Keep caret and scroll position of an editor that is out of sight | Driven |
+
+### Reading
+
+Checked with a 90-page atlas of figures with links and bookmarks, a two-column paper with mathematics made by `pdflatex`, the pages of a manuscript that was being edited, and small PDFs without bookmarks, without text, and damaged. "To the pixel" means that pictures of the window before and after had no differing pixel, on a monitor at 100% scaling.
+
+| Capability | Checked by |
+|---|---|
+| Follow a link to a theorem, look around, and return to the same place at the same height, to the pixel, again and again | Test, driven |
+| Follow named places, citations, and links on the right page of a spread | Test, driven |
+| Links to websites, files, programs and scripts do nothing | Test |
+| Start a new way forward after going back and following another link | Test, driven |
+| Find in the whole document, forward and backward, going round at the end; one step back returns to where the search began | Test, driven |
+| Find ligatures, accents, divided words and formulas | Test |
+| Tell "no matches" from "no text to search" | Test, driven |
+| Go to a bookmark or a typed page and back | Test, driven |
+| Zoom at the pointer: a dot under it moved by less than one pixel in height from 100% to 261% and back | Test, driven |
+| Continuous, single pages, and both kinds of spread, keeping the page | Test, driven |
+| Full screen and back, also from a maximized window, with the other panes as they were, to the pixel | Test, driven |
+| Read two PDFs beside a manuscript, none moving another, to the pixel | Test, driven |
+| Open a PDF again where it was left | Test, driven |
+| Leave PDFs as they are: same content before and after all checks, nothing written beside them | Test, driven |
+| Keep the place in the manuscript through edits, a failed build and its repair, also when the paper grows by a page | Test, driven |
+| Drop pages, searches and selections that belong to an older version | Test |
+| Select over links and page breaks without following anything | Test, driven |
+| Open damaged, circular and absurdly large PDFs without hanging or closing the window | Test; damaged also driven |
+| Read a PDF with neither LaTeX, Lean nor Lemma running | Driven |
 
 ### Lean
 
@@ -93,7 +117,9 @@ While the 90-page paper was rebuilt, the window answered a key press within 17 m
 
 Later that day the 90-page paper was timed again, seven rebuilds at a time and in turns: 0.58 and 0.59 s with the earlier version, 0.59 and 0.59 s with this one. The machine was slower than before. The change did not make a measurable difference. Opening the paper again without compiling took 0.41 s.
 
-Lean, on the same machine and day, with the project described above:
+Reading, measured on 26 December 2026 with a development build on the same machine: while the wheel went through all 90 pages of the atlas as fast as it could, eight times in a row, the window never took longer than 30 ms to answer. The window then held about 0.8 GB, against 0.6 GB with only a small manuscript open, and did not grow after the third time.
+
+Lean, on the same machine as above and on 25 December, with the project described above:
 
 | | Time |
 |---|---|
@@ -153,7 +179,16 @@ The window held about 0.4 GB.
 - Builds stop after two minutes.
 - A passage is not linked to its source when its length on the page times its length in the source, in characters, exceeds 40 million. This has not been seen in practice.
 - Text produced by macros, and some symbols, may have no exact source. Double-clicking there may do nothing.
-- Pages cannot be searched, printed or exported.
+- Pages cannot be printed or exported.
+
+**Reading**
+- Nothing can be written on a PDF: no highlights, notes or forms.
+- A scanned page has no text to search or select. There is no text recognition.
+- PDFs with a password cannot be opened.
+- Links to other documents and to websites do nothing, on purpose.
+- Open PDFs are not opened again at the next start, but each remembers its place.
+- A PDF is held in memory as a whole while it is open.
+- Animation, sound, video and scripts in a PDF are ignored.
 
 **Editor**
 - No search and no spelling check. Suggestions exist for Lean only.
@@ -170,7 +205,10 @@ The window held about 0.4 GB.
 ## Not tested
 
 - macOS and Linux.
-- Display scaling other than 100%, and several monitors.
+- Display scaling other than 100%, and several monitors. The arithmetic for other scalings is tested, what it looks like is not.
+- A touchpad, and the side buttons of a mouse.
+- Copying from a page to the clipboard, by looking at what another program gets.
+- Real scanned books, papers with hundreds of pages, and PDFs from many different programs. In a few of many automated runs of the wheel, some of its steps never reached the window; the cause was not found, and it did not happen again.
 - Screen readers. Controls have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr.
 - Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.

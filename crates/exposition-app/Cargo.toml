@@ -20,8 +20,13 @@ exposition-workspace.workspace = true
 floem.workspace = true
 # For the image type of the renderer, which floem does not re-export.
 floem_renderer.workspace = true
+# Draws pages in parts and reads their links; the typesetting service has it too.
+hayro.workspace = true
 png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+unicode-normalization.workspace = true
 floem_mcp = { workspace = true, optional = true }
 
 [dev-dependencies]

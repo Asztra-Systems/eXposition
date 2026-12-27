@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use exposition_workspace::project::{self, Entry};
-use floem::FileDialog;
 use floem::prelude::*;
+use floem::{FileDialog, FileSpec};
 
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
@@ -92,7 +92,22 @@ pub fn folder_name(folder: &Path) -> String {
     folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string())
 }
 
-fn choose_folder(shell: &Rc<Shell>) {
+pub fn is_pdf(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+/// Ask for a PDF to read.
+pub fn choose_pdf(shell: &Rc<Shell>) {
+    let shell = shell.clone();
+    let kind = FileSpec { name: "PDF", extensions: &["pdf"] };
+    FileDialog::new().title("Open a PDF to read").allowed_types(vec![kind]).open(move |chosen| {
+        if let Some(path) = chosen.and_then(|chosen| chosen.paths().first().cloned()) {
+            shell.open_reference(&path);
+        }
+    });
+}
+
+pub fn choose_folder(shell: &Rc<Shell>) {
     let shell = shell.clone();
     FileDialog::new().select_directories().title("Open a paper's folder").open(move |chosen| {
         if let Some(folder) = chosen.and_then(|chosen| chosen.paths().first().cloned()) {
@@ -105,6 +120,7 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
     let Row { entry, depth, open: expanded } = row;
     let is_paper = entry.path.extension().is_some_and(|extension| extension == "tex");
     let is_lean = entry.path.extension().is_some_and(|extension| extension == "lean");
+    let is_reference = is_pdf(&entry.path);
     let path = entry.path.clone();
     let (active, front) = (shell.active, shell.lean.front);
     let is_active = Memo::new(move |_| front.get().or_else(|| active.get()).as_ref() == Some(&path));
@@ -119,7 +135,7 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
     } else {
         Stack::new().children(file_icon(&entry.name)).style(|s| s.padding_left(18.0)).into_any()
     };
-    let usable = entry.is_dir || is_paper || is_lean;
+    let usable = entry.is_dir || is_paper || is_lean || is_reference;
     let label = entry.name.clone();
     Button::new()
         .children((symbol, Label::new(entry.name.clone()).style(|s| s.min_width(0.0).text_ellipsis())))
@@ -134,6 +150,8 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
                 shell.open_paper(&entry.path);
             } else if is_lean {
                 shell.lean.open(&entry.path);
+            } else if is_reference {
+                shell.open_reference(&entry.path);
             }
         })
         .accessible_label(label)

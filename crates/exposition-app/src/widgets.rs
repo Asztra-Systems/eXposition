@@ -19,7 +19,9 @@ macro_rules! icons {
 
 icons! {
     ARROW_LEFT = "arrow-left",
+    ARROW_RIGHT = "arrow-right",
     ARROW_UP = "arrow-up",
+    BOOK_OPEN = "book-open",
     BOT = "bot",
     CHECK = "check",
     CHEVRON_DOWN = "chevron-down",
@@ -28,6 +30,7 @@ icons! {
     CIRCLE_CHECK = "circle-check",
     CIRCLE_X = "circle-x",
     CODE = "code-xml",
+    CONTENTS = "table-of-contents",
     COPY = "copy",
     FOLDER = "folder",
     FOLDER_OPEN = "folder-open",
@@ -35,6 +38,7 @@ icons! {
     INFO = "info",
     LOADER = "loader-circle",
     MAXIMIZE = "maximize-2",
+    MINIMIZE = "minimize-2",
     MINUS = "minus",
     PANEL_BOTTOM = "panel-bottom",
     PANEL_LEFT = "panel-left",
@@ -42,14 +46,14 @@ icons! {
     PAUSE = "pause",
     PENCIL = "pencil",
     PLAY = "play",
+    PLUS = "plus",
     REFRESH = "refresh-cw",
+    SEARCH = "search",
     SQUARE = "square",
     TEXT_SELECT = "text-select",
     UNDO = "undo-2",
     WARNING = "triangle-alert",
     X = "x",
-    ZOOM_IN = "zoom-in",
-    ZOOM_OUT = "zoom-out",
 }
 
 /// The icon of a file, in its own colours.
@@ -113,6 +117,11 @@ pub fn with_tip(control: impl IntoView + 'static, tip: &'static str) -> impl Int
 thread_local! {
     /// The text that has the caret.
     static CARET: Cell<Option<ViewId>> = const { Cell::new(None) };
+}
+
+/// Whether a text that is being written has the caret.
+pub fn has_caret() -> bool {
+    CARET.get().is_some()
 }
 
 /// Lets `press_button` give the caret back to this text.

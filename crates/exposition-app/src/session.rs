@@ -14,18 +14,20 @@ use floem::prelude::*;
 use crate::conversation::{Conversation, Passage};
 use crate::file::OpenError;
 use crate::lean::Lean;
-use crate::manuscript::Viewer;
+use crate::manuscript::{self, Viewer};
 use crate::paper::Paper;
+use crate::reader::Desk;
 use crate::source::SourceView;
 
 /// Which panes of the working area are shown.
 #[derive(Clone, Copy)]
 pub struct Panes {
-    /// The source, LaTeX or Lean.
+    /// The source, LaTeX or Lean, or what is read in its place.
     pub source: RwSignal<bool>,
-    /// Lemma below a Lean file. Below the paper Lemma is always open.
+    /// Lemma below a Lean file or a reference. Below the paper Lemma is always
+    /// open.
     pub dock: RwSignal<bool>,
-    /// The Lean file that is in front, or else the paper is.
+    /// The Lean file or the reference that is in front, or else the paper is.
     pub front: RwSignal<Option<PathBuf>>,
 }
 
@@ -39,13 +41,21 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(state: Arc<State>, path: &Path, panes: Panes, lean: &Rc<Lean>) -> Result<Rc<Self>, OpenError> {
+    pub fn open(
+        state: Arc<State>,
+        path: &Path,
+        panes: Panes,
+        desk: Desk,
+        lean: &Rc<Lean>,
+    ) -> Result<Rc<Self>, OpenError> {
         let paper = Paper::open(state.clone(), path)?;
-        let viewer = Viewer::new(paper.clone());
+        let viewer = Viewer::new(paper.clone(), desk);
         let source = SourceView::new(paper.clone());
         let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone(), lean.clone());
         let notice = paper.scope.create_rw_signal(None);
-        Ok(Rc::new(Self { paper, viewer, source, conversation, panes, notice }))
+        let session = Rc::new(Self { paper, viewer, source, conversation, panes, notice });
+        manuscript::follow(&session);
+        Ok(session)
     }
 
     /// Say something over the pages for a few seconds.

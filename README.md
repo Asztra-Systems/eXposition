@@ -1,10 +1,10 @@
 # eXposition Native
 
-A desktop application for writing mathematics with an assistant. The paper, its LaTeX source, your Lean files and a conversation with Lemma sit in one window. Lemma's edits go into the same document you type in, and each can be undone without losing your own work.
+A desktop application for reading and writing mathematics with an assistant. The paper, its LaTeX source, the papers you refer to, your Lean files and a conversation with Lemma sit in one window. Lemma's edits go into the same document you type in, and each can be undone without losing your own work.
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -30,6 +30,8 @@ The first build compiles Floem and takes a few minutes. Later builds take second
 | Open the sample paper as you left it | `target\debug\exposition.exe` |
 | Start over with a new copy of it | `target\debug\exposition.exe --fresh-demo` |
 | Open your own paper or its folder | `target\debug\exposition.exe C:\path\to\paper.tex` |
+| Read a PDF, with nothing else open | `target\debug\exposition.exe C:\path\to\article.pdf` |
+| Read a PDF beside your paper | Click it in the list of files, or press Ctrl+O and choose it from anywhere |
 | Open a Lean file without a paper | `target\debug\exposition.exe C:\path\to\project\File.lean` |
 | Close the window and let Lemma finish | Close it with **×**. While Lemma runs without a window, its icon is in the notification area, often behind the **^** arrow. |
 | Come back | Start `exposition.exe` again, or right-click the icon and choose **Open eXposition** |
@@ -37,7 +39,7 @@ The first build compiles Floem and takes a few minutes. Later builds take second
 
 Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
 
-Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits and the typeset pages are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders.
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages and the place where you left each PDF are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders.
 
 eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for `pdflatex`.
 
@@ -50,6 +52,18 @@ Start with `--fresh-demo`.
 3. Click **Release edits**. Both edits land on the shifted text.
 4. Hide the source again and double-click the theorem on the page. Its source opens, highlighted.
 5. Press Ctrl+Z: only the proof goes back. Click **Undo remaining changes**: only the statement goes back.
+
+### Read a paper
+
+Open any PDF with links, such as an article made with LaTeX and `hyperref`.
+
+1. Click a reference to a theorem or an equation. The line it leads to lights up for a moment. Look around there, then press Alt+Left: the page is back where it was, to the pixel. Alt+Right goes there again.
+2. Press Ctrl+F and type a phrase. Enter goes to the next match, Shift+Enter to the one before, Escape closes the search. Alt+Left returns to where you began.
+3. Hold Ctrl and turn the wheel to zoom at the pointer. Click the percentage for the layouts: one page after another, single pages, or two side by side.
+4. Press F11 for the whole screen. Its controls appear when the pointer is at the top. Escape leaves it, and you are on the page you reached.
+5. Close the window and open the PDF again. It is where you left it.
+
+All keys are in [What it does](docs/functionality.md#reading).
 
 ### Prove something
 
@@ -91,7 +105,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 
 | Crate | Contents |
 |---|---|
-| `exposition-app` | The window, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
+| `exposition-app` | The window, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
 | `exposition-workspace` | What both need: files, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the client of Lean's language server, which only the window uses. No interface code. |
 

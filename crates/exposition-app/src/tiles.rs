@@ -32,11 +32,6 @@ pub fn cut(rgba: &[u8], width: u32, height: u32) -> Vec<Vec<u8>> {
     tiles
 }
 
-/// How many tiles lie side by side in an image of this width.
-pub fn columns(width: u32) -> usize {
-    width.div_ceil(TILE) as usize
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,7 +102,7 @@ mod tests {
         let image: Vec<u8> =
             (0..width * height).flat_map(|i| [i as u8, (i >> 8) as u8, (i >> 16) as u8, 255]).collect();
         let tiles = cut(&image, width, height);
-        assert_eq!((columns(width), tiles.len()), (2, 4));
+        assert_eq!(tiles.len(), 4);
         let pixel = |bytes: &[u8], width: u32, x: u32, y: u32| {
             let at = ((y * width + x) * 4) as usize;
             <[u8; 4]>::try_from(&bytes[at..at + 4]).unwrap()

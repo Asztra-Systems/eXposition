@@ -147,6 +147,11 @@ impl PdfDocument {
         self.pdf.pages().len()
     }
 
+    /// The parsed file, for a reader that also follows links and bookmarks.
+    pub fn syntax(&self) -> &Pdf {
+        &self.pdf
+    }
+
     /// Page size in points (after crop box and rotation).
     pub fn page_size(&self, index: usize) -> Result<(f64, f64), PdfError> {
         let page = self.pdf.pages().get(index).ok_or(PdfError::NoSuchPage(index))?;
