@@ -20,6 +20,22 @@ pub fn logon_session() -> u32 {
     0
 }
 
+/// Whether the user turned the animations of Windows off.
+#[cfg(windows)]
+pub fn reduces_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut animates: i32 = 1;
+    // SAFETY: this query writes one BOOL, to a live local. On failure it keeps
+    // its value.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, std::ptr::from_mut(&mut animates).cast(), 0) };
+    animates == 0
+}
+
+#[cfg(not(windows))]
+pub fn reduces_motion() -> bool {
+    false
+}
+
 /// Processes that end together, with whatever they start: when this is dropped
 /// and also when this process ends, however it does.
 #[cfg(windows)]

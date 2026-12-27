@@ -113,6 +113,23 @@ Checked with Lean 4.35.0 and a Mathlib of the same version, in a small project w
 | Missing Lean version, packages missing or not at a readable revision, or no project: say so, start and fetch nothing | Test, driven |
 | End Lean with the window and with **Quit eXposition**, and leave another Lean alone | Driven |
 
+### The conversation
+
+| Capability | Checked by |
+|---|---|
+| Dots, then the answer in the same place, with one hop | Driven, recorded frame by frame |
+| No hop for an answer that was stopped or was there before | Driven. For one that failed, by reading the code |
+| The poses of the mark follow the design's table | Test |
+| Ask for no frames while nothing visible moves: at rest, scrolled away, hidden or minimized. Go on when it is seen again | Test for the mark, driven, by counting frames and waits |
+| Older messages leave no waits behind and cost nothing at rest | Counted with 219 prepared exchanges, and with 40 recorded ones before and after a restart |
+| Keep the reader's place when the window, the pane or the text size changes, and when an answer arrives while they read elsewhere | By hand, driven |
+| Keep the unsent message, the page and the source through all of it | Driven |
+| Progress, Stop, held edits, changes, undo, reconnect, try again and a goal from Lean, inside the bubbles | Driven |
+| Copy text with its mathematics | Test |
+| Stand still when Windows shows no animations, asked at the start and when the window gets the focus | Driven, both ways, with a stand-in for the answer of Windows. The answer itself was only read while animations were on |
+
+Only in the demonstration, which is not part of a build without debug assertions, such as a release build (checked in the program file): the displayed equation, the code and the figure of the roots of unity. The slider was dragged by hand and moved with keys, the figure was played, paused, enlarged and closed again.
+
 ### Lemma as a program of its own
 
 | Capability | Checked by |
@@ -145,6 +162,17 @@ Later that day the 90-page paper was timed again, seven rebuilds at a time and i
 Reading, measured on 26 December 2026 with a development build on the same machine: while the wheel went through all 90 pages of the atlas as fast as it could, eight times in a row, the window never took longer than 30 ms to answer. The window then held about 0.8 GB, against 0.6 GB with only a small manuscript open, and did not grow after the third time.
 
 Panes and typing, measured on 26 December with development builds of the version before and this one, by the processor time of the window: a key in the 8-page test paper took 2 to 17 ms in both, depending on when a build ran. A step of resizing the window took 47 to 50 ms before and 42 to 65 ms now.
+
+The conversation, on the same machine and on 26 December with a development build. The screen shows 164 frames in a second. Both columns are measured for the window's process alone: processor time as a share of one processor, and the time the graphics card (RTX 5070 Ti) worked for it, by the counters of Windows. The card runs at a low clock under so little load, so its share says little about other cards.
+
+| | Processor | Graphics card |
+|---|---|---|
+| Nothing moves, 3 to 219 exchanges | 1 to 2 % | 0.2 % |
+| Waiting for an answer, dots and mark in view | 5 to 8 % | 1.5 % |
+| The same, scrolled out of view, in a hidden pane or minimized | 1 to 3 % | 0.2 % |
+| The figure while it plays, for 4 seconds | 14 to 21 % | 4.5 % |
+
+Every frame paints the whole window. The dots are held to about 50 frames in a second for that reason. A hop and the figure are drawn at the full rate of the screen, a hop in about 90 frames. At rest the window paints twice in a second, for the caret. Memory grew by about half a megabyte for each exchange. Typing took 3 to 5 ms for a key and a step of resizing 50 to 55 ms, no more than before.
 
 Lean, on the same machine as above and on 25 December, with the project described above:
 
@@ -220,14 +248,15 @@ The window held about 0.4 GB.
 **Editor**
 - No search and no spelling check. Suggestions exist for Lean only.
 - Undo history is lost when the application closes.
-- Mathematics in Lemma's messages is set in one line. Fractions and displayed formulas are not supported.
+- Mathematics in Lemma's messages is set in one line, with simple superscripts and subscripts. Fractions and displayed formulas are not supported. The equation in the demonstration is a picture made beforehand.
+- Mathematics in your own messages is shown as you typed it.
 
 **Security**
 - Papers are compiled with your permissions and no sandbox. Shell escape is off. Open only papers you trust.
 - Lean runs code from the project and its packages with your permissions as soon as a file is opened. Open only projects you trust.
 
 **Interface**
-- Settings are the theme and the text size of the source. The theme does not follow Windows.
+- Settings are the theme and the text size. The theme does not follow Windows.
 - The files are always on the left and the typeset paper on the right. Parts cannot be moved elsewhere or into windows of their own.
 - Shortcuts cannot be changed.
 - Two windows share the preferences. What was changed last counts at the next start.
@@ -240,7 +269,7 @@ The window held about 0.4 GB.
 - Windows set to a display scaling other than 100%. The window was looked at with 125% and 150% set inside the application, which draws the same way, and a change of scaling is tested without a screen. Moving a window between two monitors of different scaling was not tried.
 - A touchpad, and the side buttons of a mouse.
 - Real scanned books, papers with hundreds of pages, and PDFs from many different programs. In a few of many automated runs of the wheel, some of its steps never reached the window; the cause was not found, and it did not happen again.
-- Screen readers. Controls have names, but none has been tried with one.
+- Screen readers. Controls and messages have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr.
 - Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
 - More than two Lean projects at once, and long work in two.

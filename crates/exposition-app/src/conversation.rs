@@ -44,9 +44,19 @@ pub struct Passage {
 
 #[derive(Clone)]
 pub enum Message {
-    Question { prompt: String, passage: Option<runs::Passage> },
+    Question {
+        prompt: String,
+        passage: Option<runs::Passage>,
+    },
     Response(Rc<Response>),
+    /// Of the demonstration. It is on no record and Lemma knows nothing of it.
+    #[cfg(debug_assertions)]
+    Staged(Rc<crate::staged::Reply>),
 }
+
+/// A part of an answer that takes the place of the conversation for a while.
+#[derive(Clone)]
+pub struct Enlarged(pub Rc<dyn Fn() -> floem::AnyView>);
 
 /// One answer of Lemma's, and the edits it made.
 pub struct Response {
@@ -86,6 +96,7 @@ pub struct Conversation {
     pub quit_asked: Trigger,
     /// Development only: keep prepared edits waiting until released.
     pub hold: RwSignal<bool>,
+    pub enlarged: RwSignal<Option<Enlarged>>,
 }
 
 impl Conversation {
@@ -123,6 +134,7 @@ impl Conversation {
                 busy: scope.create_rw_signal(false),
                 quitting: Cell::new(false),
                 quit_asked: scope.create_trigger(),
+                enlarged: scope.create_rw_signal(None),
             }
         });
         conversation.recall();
@@ -184,10 +196,20 @@ impl Conversation {
             response.changes.set(ChangeSet::restore(edit.changes, &self.paper.text()));
             self.paper.follow(response.changes);
         }
-        self.busy.set(self.messages.with_untracked(|messages| {
-            messages.iter().any(|(_, message)| matches!(message, Message::Response(r) if !r.is_settled()))
-        }));
+        self.count_open();
         self.hold.set(Hold::Edits.is_set(self.state.folder()));
+    }
+
+    /// See whether anything is still being answered.
+    pub fn count_open(&self) {
+        self.busy.set(self.messages.with_untracked(|messages| {
+            messages.iter().any(|(_, message)| match message {
+                Message::Question { .. } => false,
+                Message::Response(response) => !response.is_settled(),
+                #[cfg(debug_assertions)]
+                Message::Staged(reply) => !reply.is_settled(),
+            })
+        }));
     }
 
     fn add(&self, run: Run) -> Rc<Response> {
@@ -203,12 +225,23 @@ impl Conversation {
             changes: scope.create_rw_signal(ChangeSet::default()),
             stopping: scope.create_rw_signal(false),
         });
+        self.exchange(question, Message::Response(response.clone()));
+        response
+    }
+
+    /// Put a question and its answer at the end.
+    pub fn exchange(&self, question: Message, answer: Message) {
+        self.enlarged.set(None);
         self.messages.update(|messages| {
             let next = messages.len();
             messages.push((next, question));
-            messages.push((next + 1, Message::Response(response.clone())));
+            messages.push((next + 1, answer));
         });
-        response
+    }
+
+    /// Whether this is the last message.
+    pub fn is_newest(&self, id: usize) -> bool {
+        self.messages.with(|messages| messages.last().is_some_and(|(last, _)| *last == id))
     }
 
     // The composer
@@ -369,7 +402,7 @@ impl Conversation {
         let open = self.messages.with_untracked(|messages| {
             let runs = messages.iter().filter_map(|(_, message)| match message {
                 Message::Response(response) => Some(response.run.get_untracked()),
-                Message::Question { .. } => None,
+                _ => None,
             });
             runs.filter(|run| run.end.is_none()).collect::<Vec<_>>()
         });

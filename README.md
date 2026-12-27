@@ -53,11 +53,24 @@ Start with `--fresh-demo`.
 4. Press Ctrl+E. Lemma takes the place of the source. Double-click the theorem on the page: its source comes back, highlighted.
 5. Press Ctrl+Z: only the proof goes back. Click **Undo remaining changes**: only the statement goes back.
 
+### See a mathematical conversation
+
+This shows how longer answers will look. It is prepared, exists in development builds only, and asks nothing of Lemma.
+
+```
+target\debug\exposition.exe --conversation-demo
+```
+
+1. Type something to Lemma and do not send it. Then click **Long** in the row marked **Demo**.
+2. When the figure is there, drag **Terms** to 4 and click the button at its upper right. Press Escape: the figure still shows 4 terms, and what you typed is still there.
+3. Click **Replay**, then **TeX** beside the equation, then **Copy** above the code.
+4. Click Lemma's mark.
+
 ### Arrange the window
 
 1. Press Ctrl+B, Ctrl+J and Ctrl+M to put away the files, Lemma and the typeset paper. Only the source is left. The same keys, or the buttons at the top right, bring each one back as it was.
 2. Drag the borders between them. The arrangement belongs to this paper and is there again the next time you open it. **View**, then **Reset Layout**, returns to the usual one.
-3. Press Ctrl+, for Settings. Choose the light theme or a larger size for the source, then press Escape and go on typing where you were.
+3. Press Ctrl+, for Settings. Choose the light theme or a larger text size, then press Escape and go on typing where you were.
 4. F6 goes from one part of the window to the next, and Shift+F6 back.
 
 ### Read a paper

@@ -61,9 +61,9 @@ pub fn view(shell: &Rc<Shell>) -> (impl IntoView + use<>, ViewId) {
                     Stack::horizontal()
                         .children((
                             heading(
-                                "Editor text size",
+                                "Text size",
                                 format!(
-                                    "For LaTeX and Lean source, {} to {}. The usual size is {CODE_SIZE}.",
+                                    "For LaTeX, Lean and the conversation, {} to {}. Usually {CODE_SIZE}.",
                                     CODE_SIZES.0, CODE_SIZES.1
                                 ),
                             )

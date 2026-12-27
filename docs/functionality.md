@@ -53,7 +53,7 @@ All this is in `preferences.json` in your data folder. If a part of it cannot be
 ### Settings
 
 - **Theme:** dark or light. The typeset pages and other PDFs keep their own colours.
-- **Editor text size:** 10 to 24, for LaTeX and Lean. Zoom of the pages is separate.
+- **Text size:** 10 to 24, for LaTeX, Lean and the conversation with Lemma. Zoom of the pages is separate.
 
 A change shows at once and is kept without a button. The caret, the selection and the undo history stay.
 
@@ -161,6 +161,18 @@ If Lean gives up one file, as after a crash, the file says so, and the next edit
 
 Lemma is a program of its own, `lemma.exe`. The first message starts it. Opening, writing, saving and typesetting a paper never need it.
 
+### The conversation
+
+Your messages are on the right, Lemma's on the left beside its mark, a capital Xi with a face. A passage you asked about is quoted in your message.
+
+- **While Lemma works on an answer**, three dots stand where the answer will be, with what it is doing and **Stop** beside them. The mark hops now and then. When the answer begins, it takes the place of the dots and the mark hops once. An answer that was stopped or failed gets no hop, and older answers stand still.
+- **A click on a mark** makes that one hop. It does nothing else: the unsent message, the caret and the selection stay.
+- **The newest answer stays in view** while it grows, but its question never leaves the top. If you scrolled away, nothing moves you. Resizing, hiding the pane or another text size keeps the message you were reading in its place.
+- **Text can be selected and copied**, with its mathematics as `e^{2πi/n}` or `x_n`. The button under an answer copies all of it. It shows for the newest answer, and for others while the pointer is there.
+- **If Windows is set to show no animations**, the mark and the dots stand still.
+
+### What it answers
+
 Lemma recognises two prompts about the flawed theorem of the sample paper, and only about that:
 
 - **Is this true?** gives a counterexample. It changes nothing.
@@ -192,6 +204,24 @@ The two edits are separate undo steps. The response lists each one with its line
 While Lemma works, the response shows the step it is at and a **Stop** button. One request runs at a time. **Stop** ends it before its next step. If the edits were already saved, the response says so and offers to undo them.
 
 **Hold edits** keeps prepared edits waiting until you release them, so the demo can be rehearsed. It exists in development builds only.
+
+### The conversation demonstration (development builds only)
+
+`exposition.exe --conversation-demo` opens the sample paper with a prepared conversation and a row of controls above it. It shows how longer mathematical answers will look. Nothing in it comes from Lemma, is computed by a model, or is kept: it is gone when the window closes. What you type yourself still goes to the scripted Lemma, and no prompt of yours ever starts a prepared answer.
+
+| Control | What it does |
+|---|---|
+| Short, Long | A prepared question. The answer arrives by itself, part by part |
+| Rapid | Six exchanges in about a second, every second one interrupted |
+| Next part, Interrupt | Let the next part arrive now, or stop |
+| By hand | Parts wait for **Next part** |
+| Reduced motion | Stand still, whatever Windows is set to |
+
+The long answer has parts that no real answer has yet:
+
+- **An equation** that was typeset beforehand. **TeX** shows its source and **∑** the equation.
+- **Python** with colours, to fold and to copy. "Example output" was written down with it; nothing is run.
+- **A figure** of the seven roots of unity and their sum. **Terms** or the arrow keys choose how many are added, **Replay** adds them one by one, and the button beside it gives the figure the room of the conversation. Escape goes back, to the same place and the same number of terms.
 
 ## When the window or Lemma goes away
 

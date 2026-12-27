@@ -1,6 +1,8 @@
 //! The conversation with Lemma as it is shown: questions, responses with
 //! their edits, and the composer.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use exposition_workspace::changes::{AppliedChange, ChangeState};
@@ -14,24 +16,47 @@ use floem::views::editor::command::CommandExecuted;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::{SimpleStyling, WrapMethod};
 
-use crate::conversation::{Conversation, Message, Response};
+use crate::bubble::{LEAST, Side, bubble};
+use crate::conversation::{Conversation, Enlarged, Message, Response};
 use crate::link::Status;
+use crate::mascot::{self, Mascot};
+use crate::prose::{copied_text, prose};
+use crate::reply::Room;
 use crate::session::Session;
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt, Tone};
 use crate::widgets::{
     Emphasis, button, chip, file_icon, icon, icon_button, icon_button_of, icon_of, keep_caret, maybe, press_button,
-    prose, quiet_scroll, spacer, text, with_tip,
+    quiet_scroll, spacer, text, with_live_tip, with_tip,
 };
 
-const COLUMN: f64 = 760.0;
+/// The width of the conversation between its margins.
+const COLUMN: f64 = 705.0;
+/// The room above the first message.
+const TOP: f64 = 18.0;
 /// The pause control is for rehearsing the demo.
 const DEVELOPMENT: bool = cfg!(debug_assertions);
 
 pub fn view(shell: &Rc<Shell>, session: Rc<Session>) -> impl IntoView + use<> {
-    Stack::vertical()
-        .children((header(shell, &session), messages(&session), composer(&session)))
-        .style(|s| s.size_full().min_width(0.0).min_height(0.0))
+    let enlarged = session.conversation.enlarged;
+    let view = Stack::vertical().children(header(shell, &session));
+    #[cfg(debug_assertions)]
+    let view = view.children(maybe(crate::staged::controls(&session)));
+    let view = view.children((messages(&session), composer(&session)));
+    // Escape leads back to the conversation from wherever the keyboard is here,
+    // also from the composer.
+    view.on_event_with_config(
+        listener::KeyDown,
+        EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+        move |_, e| {
+            if e.event.key != Key::Named(NamedKey::Escape) || enlarged.with_untracked(Option::is_none) {
+                return EventPropagation::Continue;
+            }
+            enlarged.set(None);
+            EventPropagation::Stop
+        },
+    )
+    .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
 fn header(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
@@ -105,27 +130,95 @@ fn header(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
 
 fn messages(session: &Rc<Session>) -> impl IntoView + use<> {
     let conversation = session.conversation.clone();
-    let list = conversation.messages;
-    // The newest message stays in view until the researcher scrolls away.
-    let to_end = Trigger::new();
+    let (list, enlarged) = (conversation.messages, conversation.enlarged);
+    let room = Room::new();
+    // The newest answer stays in view as it grows, until its question is at the
+    // top or the researcher scrolls away. Its beginning is never scrolled out.
+    let to_answer = Trigger::new();
     let at_end = RwSignal::new(true);
     let (height, top) = (RwSignal::new(0.0), RwSignal::new(0.0));
+    // The last question and where it is among the messages, and where they are.
+    let asked = RwSignal::new((0, 0.0));
+    let messages_top = RwSignal::new(0.0);
+    // Where the reader is: a message, and how much of it is above the margin at
+    // the top of the view. This stays when text wraps anew, and while the pane
+    // is hidden, which looks like a pane without any size.
+    let rows: Rc<RefCell<BTreeMap<usize, (f64, f64)>>> = Rc::default();
+    let place = RwSignal::new((0, 0.0));
+    let to_place = Trigger::new();
+    let (is_hidden, is_moving) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    // The messages tell one after the other where they are now, so each does this.
+    let keep_place = {
+        let is_moving = is_moving.clone();
+        Rc::new(move |begins: bool| {
+            if begins && !is_moving.replace(true) {
+                let is_moving = is_moving.clone();
+                Timer::next_frame(move || is_moving.set(false));
+            }
+            if is_moving.get() {
+                if at_end.get_untracked() { to_answer.notify() } else { to_place.notify() }
+            }
+        })
+    };
+    Effect::new({
+        let keep_place = keep_place.clone();
+        move |was: Option<f32>| {
+            let size = theme::chat_size();
+            if was.is_some_and(|was| was != size) {
+                keep_place(true);
+            }
+            size
+        }
+    });
+    let target = move || messages_top.get_untracked() + asked.get_untracked().1 - TOP;
+    let follow = move || {
+        if at_end.get_untracked() && top.get_untracked() < target() {
+            to_answer.notify();
+        }
+    };
     Effect::new(move |_| {
         list.track();
         at_end.set(true);
-        to_end.notify();
+        to_answer.notify();
     });
     let shown = session.clone();
+    let (known, keep) = (rows.clone(), keep_place.clone());
     let column = Stack::vertical()
         .keyed_children(
             move || list.get(),
             |(id, _)| *id,
-            move |(_, message)| match message {
-                Message::Question { prompt, passage } => question(prompt, passage).into_any(),
-                Message::Response(response) => response_view(shown.clone(), response).into_any(),
+            move |(id, message)| {
+                let is_question = matches!(message, Message::Question { .. });
+                let (known, keep) = (known.clone(), keep.clone());
+                let row = match message {
+                    Message::Question { prompt, passage } => question(prompt, passage, room).into_any(),
+                    Message::Response(response) => response_view(shown.clone(), response, id, room).into_any(),
+                    #[cfg(debug_assertions)]
+                    Message::Staged(reply) => crate::staged::view(&shown, reply, room).into_any(),
+                };
+                Stack::vertical()
+                    .children(row)
+                    .on_event_cont(listener::LayoutChanged, move |_, e| {
+                        if e.new_box.height() == 0.0 {
+                            return;
+                        }
+                        known.borrow_mut().insert(id, (e.new_box.y0, e.new_box.height()));
+                        keep(false);
+                        if is_question && id >= asked.get_untracked().0 {
+                            asked.set((id, e.new_box.y0));
+                            follow();
+                        }
+                    })
+                    .style(|s| s.width_full().min_width(0.0))
             },
         )
-        .style(|s| s.width_full().max_width(COLUMN).gap(16.0));
+        .on_event_cont(listener::LayoutChanged, move |_, e| {
+            if e.new_box.height() > 0.0 {
+                messages_top.set(e.new_box.y0);
+                follow();
+            }
+        })
+        .style(|s| s.width_full().max_width(COLUMN).gap(18.0));
     let empty = {
         let session = session.clone();
         Stack::vertical()
@@ -143,27 +236,61 @@ fn messages(session: &Rc<Session>) -> impl IntoView + use<> {
     let content = Stack::vertical()
         .children((empty, column))
         .on_event_cont(listener::LayoutChanged, move |_, e| {
-            height.set(e.new_box.height());
-            if at_end.get_untracked() {
-                to_end.notify();
+            if e.new_box.width() == 0.0 {
+                return is_hidden.set(true);
             }
+            let is_first = height.get_untracked() == 0.0;
+            height.set(e.new_box.height());
+            if room.set(e.new_box.width()) | is_hidden.replace(false) && !is_first {
+                keep_place(true);
+            }
+            follow();
         })
-        .style(|s| s.width_full().items_center().padding_horiz(16.0).padding_top(12.0).padding_bottom(20.0));
-    quiet_scroll(Scroll::new(content))
+        // A mark that hops needs some room above it.
+        .style(move |s| s.width_full().items_center().padding_horiz(room.side()).padding_top(TOP).padding_bottom(26.0));
+    let placed = rows.clone();
+    let scroll = quiet_scroll(Scroll::new(content))
         .on_scroll(move |view| {
+            if view.height() == 0.0 {
+                return;
+            }
+            let seen = view.y0 + TOP - messages_top.get_untracked();
+            let rows = rows.borrow();
+            let at = rows.iter().rev().find(|(_, (y, _))| *y <= seen + 1.0).or(rows.iter().next());
+            if let Some((id, (y, height))) = at.filter(|_| !is_moving.get() || at_end.get_untracked()) {
+                place.set((*id, (seen - y) / height.max(1.0)));
+            }
             // Floem rounds the offset to whole pixels except at the end.
             if (view.y0 - top.get_untracked()).abs() > 1.0 {
                 top.set(view.y0);
-                at_end.set(view.y1 >= height.get_untracked() - 8.0);
-            } else if at_end.get_untracked() {
-                to_end.notify();
+                if !is_moving.get() {
+                    at_end.set(view.y1 >= height.get_untracked() - 8.0);
+                }
+            } else {
+                follow();
             }
         })
         .scroll_to(move || {
-            to_end.track();
-            list.with_untracked(|list| !list.is_empty()).then_some(floem::kurbo::Point::new(0.0, 1e7))
+            to_answer.track();
+            list.with_untracked(|list| !list.is_empty()).then(|| floem::kurbo::Point::new(0.0, target().max(0.0)))
         })
-        .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0))
+        .scroll_to(move || {
+            to_place.track();
+            let (id, part) = place.get_untracked();
+            let (y, height) = *placed.borrow().get(&id)?;
+            Some(floem::kurbo::Point::new(0.0, (messages_top.get_untracked() + y + part * height - TOP).max(0.0)))
+        })
+        // What is covered cannot be used.
+        .style(move |s| s.size_full().set_disabled(enlarged.with(Option::is_some)));
+    let cover =
+        Stack::vertical().children(move || maybe(enlarged.get().map(|Enlarged(view)| view()))).style(move |s| {
+            s.absolute()
+                .inset(0.0)
+                .size_full()
+                .background(theme::conversation())
+                .apply_if(enlarged.with(Option::is_none), |s| s.hide())
+        });
+    Stack::new().children((scroll, cover)).style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0))
 }
 
 /// A prompt of the script, which goes into the composer.
@@ -172,80 +299,149 @@ fn suggestion(session: &Rc<Session>, prompt: &'static str) -> impl IntoView + us
     button(Some(icon::PENCIL), move || prompt.into(), Emphasis::Plain, || true, move || conversation.suggest(prompt))
 }
 
-fn question(prompt: String, passage: Option<runs::Passage>) -> impl IntoView {
+fn question(prompt: String, passage: Option<runs::Passage>, room: Room) -> Stack {
     let quoted = passage.map(|passage| {
+        let soft = Color::WHITE.with_alpha(0.78);
         Stack::vertical()
             .children((
                 Label::new(passage.text)
-                    .style(|s| s.color(theme::muted()).font_size(13.0).line_height(1.45).text_wrap()),
-                Label::new(passage.place).style(|s| s.color(theme::subtle()).font_size(11.5)),
+                    .style(move |s| s.color(soft).font_size(theme::chat_size() - 1.5).line_height(1.4).text_wrap()),
+                Label::new(passage.place).style(move |s| s.color(soft).font_size(11.5)),
             ))
             .style(|s| {
                 s.gap(4.0)
                     .padding_left(10.0)
                     .border_left(2.0)
-                    .border_color(theme::accent_line().with_alpha(0.7))
+                    .border_color(Color::WHITE.with_alpha(0.45))
                     .min_width(0.0)
             })
     });
-    Stack::vertical()
-        .children((
-            Label::new("You").style(|s| s.color(theme::muted()).font_size(12.0).medium().margin_right(2.0)),
-            Stack::vertical()
-                .children(maybe(quoted))
-                .children(Label::new(prompt).style(|s| s.font_size(14.0).line_height(1.5).text_wrap().selectable(true)))
-                .style(|s| {
-                    s.gap(8.0)
-                        .max_width(82.pct())
-                        .min_width(0.0)
-                        .padding_horiz(14.0)
-                        .padding_vert(10.0)
-                        .border_radius(14.0)
-                        .background(theme::active())
-                }),
-        ))
-        .style(|s| s.width_full().items_end().gap(6.0))
+    let content = Stack::vertical()
+        .children(maybe(quoted))
+        .children(
+            Label::new(prompt)
+                .label_style(|s| s.selectable(true).selection_color(Color::WHITE.with_alpha(0.28)))
+                .style(|s| s.font_size(theme::chat_size()).line_height(20.0 / 14.5).text_wrap()),
+        )
+        .style(|s| s.gap(8.0).min_width(0.0).padding_horiz(13.0).padding_vert(9.0));
+    let bubble = bubble(Side::Researcher, content).style(move |s| s.max_width(room.text(465.0)));
+    Stack::horizontal().children(bubble).style(|s| s.width_full().justify_end())
 }
 
-fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView {
+/// A row that Lemma answers in: its mark, and one bubble that holds the dots
+/// first and then the answer. The row, the mark and the bubble's corner stay
+/// where they are. `aside` is shown beside the dots, `below` under the bubble.
+pub fn incoming(
+    mascot: Mascot,
+    room: Room,
+    is_waiting: Memo<bool>,
+    is_wide: Memo<bool>,
+    content: impl IntoView + 'static,
+    aside: impl IntoView + 'static,
+    below: Option<floem::AnyView>,
+) -> Stack {
+    Effect::new(move |was: Option<bool>| {
+        let waiting = is_waiting.get();
+        if was != Some(waiting) {
+            mascot.set_waiting(waiting);
+        }
+        waiting
+    });
+    let dots = Stack::new().children(mascot::dots()).style(move |s| s.apply_if(!is_waiting.get(), |s| s.hide()));
+    let content = Stack::vertical()
+        .children(content)
+        .style(move |s| s.width_full().min_width(0.0).apply_if(is_waiting.get(), |s| s.hide()));
+    let bubble =
+        bubble(Side::Lemma, Stack::vertical().children((dots, content)).style(|s| s.min_width(0.0))).style(move |s| {
+            let s = s.flex_shrink(1.0);
+            match (is_waiting.get(), is_wide.get()) {
+                (true, _) => s.flex_shrink(0.0),
+                (false, true) => s.flex_grow(1.0).flex_basis(0.0),
+                (false, false) => s.max_width(room.text(COLUMN)),
+            }
+        });
+    let aside = Stack::horizontal().children(aside).style(move |s| {
+        s.height(LEAST)
+            .flex_grow(1.0)
+            .flex_basis(0.0)
+            .min_width(0.0)
+            .items_center()
+            .padding_left(12.0)
+            .apply_if(!is_waiting.get(), |s| s.hide())
+    });
+    // The mark is 33 wide in a square of 38.
+    let mark = Stack::new()
+        .children(mascot::view(mascot))
+        .style(move |s| s.flex_shrink(0.0).margin_left(-2.5).margin_right(if room.is_narrow() { 7.5 } else { 11.5 }));
+    Stack::horizontal()
+        .children((mark, bubble, aside))
+        .children(maybe(below))
+        .style(|s| s.width_full().min_width(0.0).items_start())
+}
+
+/// Copies an answer. It lies in the gap below the bubble, and shows for the
+/// newest answer and while the pointer or the keyboard is at the row.
+fn copy_button(
+    is_ready: Memo<bool>,
+    is_shown: impl Fn() -> bool + 'static,
+    room: Room,
+    content: impl Fn() -> String + 'static,
+) -> impl IntoView {
+    let (copied, focused) = (RwSignal::new(false), RwSignal::new(false));
+    let is_shown = Memo::new(move |_| is_ready.get() && (is_shown() || focused.get() || copied.get()));
+    let color = move || if is_shown.get() { theme::subtle() } else { Color::TRANSPARENT };
+    let button = press_button()
+        .children(icon_of(move || if copied.get() { icon::CHECK } else { icon::COPY }, 13.0, color))
+        .on_click(move |_| {
+            let _ = Clipboard::set_contents(content());
+            copied.set(true);
+            Timer::after(std::time::Duration::from_secs(2), move || copied.set(false));
+        })
+        .on_event_cont(listener::FocusGained, move |_, _| focused.set(true))
+        .on_event_cont(listener::FocusLost, move |_, _| focused.set(false))
+        .semantics(move |node| node.set_label(if copied.get() { "Copied" } else { "Copy the answer" }))
+        .style(|s| {
+            s.size(24.0, 20.0)
+                .items_center()
+                .justify_center()
+                .border_radius(6.0)
+                .hover(|s| s.background(theme::hover()))
+                .focus_ring()
+        });
+    let tip = move || if copied.get() { "Copied" } else { "Copy" }.into();
+    Stack::new().children(with_live_tip(button, tip)).style(move |s| {
+        s.absolute()
+            .inset_left(if room.is_narrow() { 51.0 } else { 55.0 })
+            .inset_bottom(-21.0)
+            .apply_if(!is_ready.get(), |s| s.hide())
+    })
+}
+
+fn response_view(session: Rc<Session>, response: Rc<Response>, id: usize, room: Room) -> impl IntoView {
     let (run, changes_made) = (response.run, response.changes);
     // The ranges of the changes move with every edit; only whether there are
     // any matters here.
     let edited = Memo::new(move |_| changes_made.with(|set| !set.changes().is_empty()));
-    let copied = RwSignal::new(false);
-    let head = Stack::horizontal()
-        .children((
-            Label::new("Lemma").style(|s| s.color(theme::muted()).font_size(12.0).medium()),
-            spacer(),
-            button(
-                Some(icon::COPY),
-                move || if copied.get() { "Copied" } else { "Copy" }.into(),
-                Emphasis::Quiet,
-                move || run.with(|run| run.end.is_some()),
-                move || {
-                    let run = run.get_untracked();
-                    let mut text = paragraphs(&run, edited.get_untracked()).join("\n\n");
-                    if let Some(found) = &run.inspection {
-                        text = format!("{text}\n\n{}\n\n{}", where_found(found), goals_of(found));
-                    }
-                    let _ = Clipboard::set_contents(text.replace('$', ""));
-                    copied.set(true);
-                    Timer::after(std::time::Duration::from_secs(2), move || copied.set(false));
-                },
-            ),
-        ))
-        .style(|s| s.width_full().height(28.0).items_center());
-    let body = {
-        Stack::vertical()
-            .children(move || {
-                let text = paragraphs(&run.get(), edited.get());
-                text.into_iter().map(|p| prose(&p, 14.0, theme::text).into_any()).collect::<Vec<_>>()
-            })
-            .style(move |s| {
-                let empty = paragraphs(&run.get(), edited.get()).is_empty();
-                s.width_full().gap(10.0).apply_if(empty, |s| s.hide())
-            })
-    };
+    let is_open = Memo::new(move |_| run.with(|run| run.end.is_none()));
+    let said = Memo::new(move |_| paragraphs(&run.get(), edited.get()));
+    let is_waiting =
+        Memo::new(move |_| is_open.get() && said.with(Vec::is_empty) && run.with(|run| run.inspection.is_none()));
+    let mascot = Mascot::new();
+    // An answer that begins here is greeted. One that was stopped or failed is
+    // not, nor one that was there before.
+    Effect::new(move |was: Option<bool>| {
+        let waiting = is_waiting.get();
+        let answers = run.with_untracked(|run| matches!(run.end, None | Some(End::Answered(_) | End::Corrected)));
+        if was == Some(true) && !waiting && answers {
+            mascot.hop();
+        }
+        waiting
+    });
+    let body = Stack::vertical()
+        .children(move || {
+            said.get().into_iter().map(|p| prose(p, theme::chat_size, theme::reply_text).into_any()).collect::<Vec<_>>()
+        })
+        .style(move |s| s.width_full().gap(9.0).apply_if(said.with(Vec::is_empty), |s| s.hide()));
     let goal = Stack::vertical()
         .children(move || maybe(run.with(|run| run.inspection.clone()).map(|found| inspection(&found))))
         .style(move |s| s.width_full().apply_if(run.with(|run| run.inspection.is_none()), |s| s.hide()));
@@ -255,8 +451,22 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
             .children(move || maybe(edited.get().then(|| changes(&session, &response))))
             .style(move |s| s.width_full().apply_if(!edited.get(), |s| s.hide()))
     };
+    let has_state = {
+        let (conversation, response) = (session.conversation.clone(), response.clone());
+        Memo::new(move |_| {
+            run.with(|run| match &run.end {
+                None => true,
+                Some(End::Corrected) => run.check.is_some(),
+                Some(End::Interrupted(_) | End::Failed(_)) if !edited.get() => conversation.is_last(&response),
+                Some(End::Interrupted(_)) => {
+                    matches!(conversation.link_status.get(), Status::Lost | Status::Connecting)
+                }
+                _ => false,
+            })
+        })
+    };
     let state = {
-        let conversation = session.conversation.clone();
+        let (conversation, response) = (session.conversation.clone(), response.clone());
         Stack::vertical()
             .children(move || {
                 let run = run.get();
@@ -270,18 +480,35 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
                     _ => Vec::new(),
                 }
             })
-            .style(|s| s.width_full())
+            .style(move |s| s.width_full().apply_if(!has_state.get(), |s| s.hide()))
     };
-    Stack::vertical().children((head, body, goal, card, state)).style(|s| {
-        s.width_full()
-            .gap(6.0)
-            .padding_horiz(14.0)
-            .padding_top(6.0)
-            .padding_bottom(14.0)
-            .border_radius(10.0)
-            .background(theme::surface())
-            .ring(theme::border_subtle())
-    })
+    let content = Stack::vertical()
+        .children((body, goal, card, state))
+        .style(|s| s.width_full().min_width(0.0).gap(6.0).padding_horiz(13.0).padding_vert(9.0));
+    let aside = {
+        let (conversation, response) = (session.conversation.clone(), response.clone());
+        Stack::horizontal()
+            .children(move || maybe(is_waiting.get().then(|| progress_row(&conversation, &response, &run.get()))))
+            .style(|s| s.width_full().min_width(0.0))
+    };
+    let is_wide = Memo::new(move |_| edited.get() || is_open.get() || run.with(|run| run.inspection.is_some()));
+    let hovered = RwSignal::new(false);
+    let conversation = session.conversation.clone();
+    let copy = copy_button(
+        Memo::new(move |_| !is_open.get()),
+        move || hovered.get() || conversation.is_newest(id),
+        room,
+        move || {
+            let mut text = said.get_untracked().iter().map(|p| copied_text(p)).collect::<Vec<_>>().join("\n\n");
+            if let Some(found) = run.with_untracked(|run| run.inspection.clone()) {
+                text = format!("{text}\n\n{}\n\n{}", where_found(&found), goals_of(&found));
+            }
+            text
+        },
+    );
+    incoming(mascot, room, is_waiting, is_wide, content, aside, Some(copy.into_any()))
+        .on_event_cont(listener::PointerEnter, move |_, _| hovered.set(true))
+        .on_event_cont(listener::PointerLeave, move |_, _| hovered.set(false))
 }
 
 fn where_found(found: &Inspection) -> String {
@@ -298,18 +525,16 @@ fn goals_of(found: &Inspection) -> String {
 
 /// A goal as Lean reported it, with the place it was read at.
 fn inspection(found: &Inspection) -> impl IntoView + use<> {
-    let mono = |text: String, size: f32, color: Color| {
-        Label::new(text).style(move |s| {
-            s.width_full()
-                .min_width(0.0)
-                .text_wrap()
-                .selectable(true)
-                .font_family(theme::MONO.to_owned())
-                .font_size(size)
-                .line_height(1.55)
-                .color(color)
-        })
-    };
+    let goals = Label::new(goals_of(found)).style(|s| {
+        s.width_full()
+            .min_width(0.0)
+            .text_wrap()
+            .selectable(true)
+            .font_family(theme::MONO.to_owned())
+            .font_size(13.0 * theme::chat_scale() as f32)
+            .line_height(1.55)
+            .color(theme::text())
+    });
     let place = Stack::horizontal()
         .children((
             file_icon("a.lean"),
@@ -336,7 +561,7 @@ fn inspection(found: &Inspection) -> impl IntoView + use<> {
         .children((
             place,
             Stack::new()
-                .children(mono(goals_of(found), 13.0, theme::text()))
+                .children(goals)
                 .style(|s| s.width_full().min_width(0.0).padding_horiz(12.0).padding_vert(10.0)),
         ))
         .style(|s| s.width_full().margin_top(4.0).border_radius(10.0).background(theme::plane()).ring(theme::border()))
@@ -418,7 +643,7 @@ fn progress_row(conversation: &Rc<Conversation>, response: &Rc<Response>, run: &
     Stack::horizontal()
         .children((
             icon_of(move || if held() { icon::PAUSE } else { icon::LOADER }, 14.0, theme::subtle),
-            text(doing).style(|s| s.color(theme::muted()).font_size(13.0).min_width(0.0).text_ellipsis()),
+            text(doing).style(|s| s.color(theme::muted()).font_size(13.0).min_width(0.0).text_wrap()),
             spacer(),
         ))
         .children(move || {
@@ -748,8 +973,13 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     let busy = conversation.busy;
     let keys = KeypressMap::default();
     let send = session.clone();
-    let mut styling = SimpleStyling::builder();
-    styling.font_family(theme::families(theme::SANS)).font_size(14).line_height(1.5);
+    // As large as the messages, of which this will be one.
+    let size = Memo::new(|_| (14.0 * theme::chat_scale()).round());
+    let styling = move || {
+        let mut styling = SimpleStyling::builder();
+        styling.font_family(theme::families(theme::SANS)).font_size(size.get() as usize).line_height(1.5);
+        styling.build()
+    };
     let editor = TextEditor::with_key_handler("", move |editor, pressed: &KeypressKey| {
         if pressed.key == Key::Named(NamedKey::Enter) && !pressed.modifiers.shift() {
             send.send();
@@ -758,7 +988,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
         keys.handle_keypress(editor, pressed)
     })
     .use_doc(conversation.draft.clone())
-    .styling(styling.build())
+    .styling(Effect::untrack(styling))
     .placeholder("Ask Lemma…")
     .editor_style(|s| {
         s.hide_gutter(true)
@@ -771,6 +1001,13 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     });
     let ed = editor.editor().clone();
     conversation.composer.replace(Some(ed.clone()));
+    let styled = ed.clone();
+    Effect::new(move |was: Option<()>| {
+        let styling = styling();
+        if was.is_some() {
+            Effect::untrack(|| styled.update_styling(Rc::new(styling)));
+        }
+    });
     let draft = conversation.draft.clone();
     let rows = {
         use floem::views::editor::text::Document;
@@ -798,7 +1035,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
         })
         .style(move |s| {
             let rows = rows.get().clamp(if small.get() { 1 } else { 2 }, 7);
-            s.width_full().height(rows as f64 * 21.0).color(theme::text())
+            s.width_full().height(rows as f64 * (1.5 * size.get()).round()).color(theme::text())
         });
     let context = {
         let conversation = conversation.clone();
@@ -852,7 +1089,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
         ))
         .style(move |s| {
             s.width_full()
-                .max_width(COLUMN + 20.0)
+                .max_width(COLUMN + 40.0)
                 .gap(8.0)
                 .padding_horiz(12.0)
                 .padding_top(10.0)
@@ -872,7 +1109,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
                         .style(|s| s.color(theme::subtle()).font_size(11.5)),
                 ))
                 .style(move |s| {
-                    let s = s.width_full().max_width(COLUMN + 20.0).padding_horiz(4.0);
+                    let s = s.width_full().max_width(COLUMN + 40.0).padding_horiz(4.0);
                     s.apply_if(small.get(), |s| s.hide())
                 }),
         ))

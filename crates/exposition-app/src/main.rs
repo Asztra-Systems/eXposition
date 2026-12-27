@@ -1,7 +1,10 @@
 //! eXposition: a paper, its source, what it refers to, Lean and Lemma in one window.
 
+// Equations and code in an answer have only the demonstration to show them yet.
+#![cfg_attr(not(debug_assertions), allow(dead_code))]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bubble;
 mod conversation;
 mod demo;
 mod explorer;
@@ -18,13 +21,19 @@ mod lean_style;
 mod lemma;
 mod link;
 mod manuscript;
+mod mascot;
+mod motion;
 mod paper;
 mod preferences;
+mod prose;
 mod reader;
+mod reply;
 mod session;
 mod settings;
 mod shell;
 mod source;
+#[cfg(debug_assertions)]
+mod staged;
 mod theme;
 mod tiles;
 mod undo;
@@ -41,7 +50,8 @@ use floem::window::{Icon, RgbaIcon, WindowConfig, WindowsCornerPreference};
 const USAGE: &str = "Usage: exposition [PAPER.tex | PAPER.pdf | FILE.lean | FOLDER | --fresh-demo]
 
 A PDF is opened for reading and nothing else. Without an argument, the working copy of the sample paper is opened as it was
-left. --fresh-demo starts over with a new copy.";
+left. --fresh-demo starts over with a new copy. A build for development also takes --conversation-demo: the working copy
+with a prepared conversation to look at, which reaches neither Lemma nor the record.";
 
 fn main() {
     let argument = std::env::args_os().nth(1);
@@ -60,6 +70,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    #[cfg(debug_assertions)]
+    let argument = argument.filter(|a| {
+        let is_staged = a == "--conversation-demo";
+        if is_staged {
+            staged::turn_on();
+        }
+        !is_staged
+    });
     let fresh = argument.as_ref().is_some_and(|a| a == "--fresh-demo");
     let path = match argument.filter(|_| !fresh).map(PathBuf::from) {
         Some(path) => match std::path::absolute(&path) {
@@ -83,6 +101,7 @@ fn main() {
     let _server = serve_automation();
 
     theme::register_fonts();
+    motion::follow_system();
     let preferences = preferences::Preferences::in_folder(state.folder());
     let look = preferences.look();
     theme::set_appearance(look.appearance);

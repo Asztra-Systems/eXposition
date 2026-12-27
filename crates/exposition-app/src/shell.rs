@@ -796,7 +796,10 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             }
         })
         .on_event_cont(listener::LayoutChanged, move |_, e| size.set(e.new_box.size()))
-        .on_event_cont(listener::WindowGainedFocus, move |_, _| focused.files_changed.notify())
+        .on_event_cont(listener::WindowGainedFocus, move |_, _| {
+            focused.files_changed.notify();
+            crate::motion::follow_system();
+        })
         // On the way down, since Floem's editor keeps every key it is given.
         .on_event_with_config(
             listener::KeyDown,
@@ -1043,7 +1046,7 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
             )
             .style(|s| s.size_full().min_width(0.0).min_height(0.0));
         shell.region(Region::Lemma, conversations).style(move |s| {
-            let s = s.sheet(theme::plane()).border_color(edge()).width_full();
+            let s = s.sheet(theme::conversation()).border_color(edge()).width_full();
             let s = s.apply_if(!shell.lemma_shows(), |s| s.hide());
             if shell.tabs_show() {
                 s.height(shell.dock_height()).flex_shrink(0.0)

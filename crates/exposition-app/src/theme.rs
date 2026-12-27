@@ -50,7 +50,17 @@ pub fn code_row() -> f32 {
     (code_size() as f32 * 20.0 / 13.0).round()
 }
 
-const fn hex(rgb: u32) -> Color {
+/// The conversation is set larger with the source, in this proportion.
+pub fn chat_scale() -> f64 {
+    code_size() as f64 / CODE_SIZE as f64
+}
+
+/// The size of its text: 14.5 at the usual size.
+pub fn chat_size() -> f32 {
+    14.5 * chat_scale() as f32
+}
+
+pub const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
@@ -58,7 +68,8 @@ const fn clear(rgb: u32, alpha: u8) -> Color {
     Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha)
 }
 
-fn pick<T>(dark: T, light: T) -> T {
+/// The one for the theme in use.
+pub fn pick<T>(dark: T, light: T) -> T {
     match appearance() {
         Appearance::Dark => dark,
         Appearance::Light => light,
@@ -112,6 +123,22 @@ colours! {
     scrollbar: clear(0x969aa1, 77), clear(0x5b5e66, 82);
     shadow: clear(0x000000, 97), clear(0x10141c, 31);
     shadow_strong: clear(0x000000, 153), clear(0x10141c, 56);
+
+    // The conversation.
+    conversation: hex(0x1b1c1f), hex(0xfcfcfd);
+    request: hex(0x506e9f), hex(0x46669b);
+    reply: hex(0x303237), hex(0xe7e8ec);
+    reply_text: hex(0xf1f2f5), hex(0x1f2229);
+    reply_faint: hex(0xb5bac5), hex(0x555e6f);
+    reply_line: hex(0x45474e), hex(0xced2dc);
+    reply_hover: hex(0x41454d), hex(0xd7dbe4);
+    dots: hex(0xd3d6de), hex(0x5a6070);
+
+    code_plane: hex(0x222428), hex(0xf6f7fa);
+    code_word: hex(0xd2b4ff), hex(0x7047a7);
+    code_name: hex(0xaec9f6), hex(0x37547e);
+    code_number: hex(0xffc491), hex(0xa04412);
+    code_output: hex(0x93dcbb), hex(0x247154);
 }
 
 /// The base, a sheet on it, text and borders of a theme that need not be the one

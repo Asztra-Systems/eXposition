@@ -5,8 +5,7 @@ use std::rc::Rc;
 
 use floem::event::{EventPropagation, Phase};
 use floem::prelude::*;
-use floem::style::{CursorStyle, Style};
-use floem::text::{Attrs, AttrsList, FontStyle};
+use floem::style::CursorStyle;
 use floem::{AnyView, ViewId};
 
 use crate::theme::{self, StyleExt, Tone};
@@ -33,6 +32,7 @@ icons! {
     CIRCLE_X = "circle-x",
     CONTENTS = "table-of-contents",
     COPY = "copy",
+    EXPAND = "expand",
     FOLDER = "folder",
     FOLDER_OPEN = "folder-open",
     HISTORY = "history",
@@ -449,35 +449,6 @@ pub fn quiet_scroll(scroll: Scroll) -> Scroll {
                 .horizontal_bar_inset(2.0)
         })
         .style(|s| s.scrollbar_width(6.0))
-}
-
-/// Running text in which `$…$` marks mathematics: letters are set in italics,
-/// everything else upright.
-pub fn prose(marked: &str, size: f32, color: fn() -> Color) -> impl IntoView + use<> {
-    let (math, sans) = (theme::families(theme::MATH), theme::families(theme::SANS));
-    let mut text = String::new();
-    let mut letters = Vec::new();
-    for (index, part) in marked.split('$').enumerate() {
-        if index % 2 == 0 {
-            text.push_str(part);
-            continue;
-        }
-        for c in part.chars() {
-            let style = if c.is_ascii_alphabetic() { FontStyle::Italic } else { FontStyle::Normal };
-            letters.push((text.len()..text.len() + c.len_utf8(), style));
-            text.push(c);
-        }
-    }
-    let set = move || {
-        let plain = Attrs::new().family(&sans).font_size(size).color(color()).line_height(1.55.into());
-        let mut attrs = AttrsList::new(plain.clone());
-        for (range, style) in &letters {
-            let letter = plain.clone().family(&math).font_size(size + 1.0).font_style(*style);
-            attrs.add_span(range.clone(), letter);
-        }
-        (text.clone(), attrs)
-    };
-    RichText::new(set).style(|s: Style| s.width_full().min_width(0.0).text_wrap())
 }
 
 #[cfg(test)]
