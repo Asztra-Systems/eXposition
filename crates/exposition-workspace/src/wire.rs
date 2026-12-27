@@ -46,6 +46,9 @@ pub enum ToLemma {
     Stop {
         run: String,
     },
+    /// This window shows the paper no more. What is not finished goes on without
+    /// it.
+    Leave,
     /// Stop working, then end.
     Quit,
 }

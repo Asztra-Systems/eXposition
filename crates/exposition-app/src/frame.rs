@@ -6,18 +6,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use floem::ViewId;
-use floem::kurbo::Rect;
+use floem::kurbo::{Point, Rect};
 use floem::prelude::*;
 use floem::window::ResizeDirection;
 
 use crate::explorer;
+use crate::menu::{self, Popup};
 use crate::preferences::{Preferences, WindowPlace, reachable};
 use crate::reader::{self, Reader};
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    Emphasis, button, icon, icon_button, icon_of, maybe, menu_row, menu_rule, spacer, text, toggle_button,
-    with_live_tip, with_tip,
+    Emphasis, button, icon, icon_button, icon_of, maybe, press_button, spacer, text, toggle_button, with_live_tip,
+    with_tip,
 };
 
 /// The place of the window, and what of it is remembered.
@@ -31,8 +32,9 @@ pub struct Frame {
     saved: Cell<Option<WindowPlace>>,
     /// Tells a timer whether the window has moved on.
     turn: Cell<u64>,
-    pub is_menu_open: RwSignal<bool>,
-    rows: RefCell<Vec<ViewId>>,
+    /// The open menu, and its rows.
+    pub popup: RwSignal<Option<Popup>>,
+    pub rows: RefCell<Vec<ViewId>>,
 }
 
 impl Frame {
@@ -44,7 +46,7 @@ impl Frame {
             normal: Cell::default(),
             saved: Cell::default(),
             turn: Cell::default(),
-            is_menu_open: scope.create_rw_signal(false),
+            popup: scope.create_rw_signal(None),
             rows: RefCell::default(),
         })
     }
@@ -94,6 +96,13 @@ impl Frame {
         if let Some(place) = place.filter(|place| self.saved.replace(Some(*place)) != Some(*place)) {
             self.preferences.set_window(place);
         }
+    }
+
+    /// The upper left corner of the View menu, whose right edge is that of its
+    /// button.
+    pub fn below_view(width: f64) -> Point {
+        let beside = 2.0 + 28.0 + 6.0 + QUIT + 6.0 + 3.0 * CAPTION;
+        Point::new(width - beside - menu::WIDTH, theme::TITLE_BAR - 6.0)
     }
 
     /// Go to the next row of the open menu, or to the one before.
@@ -187,16 +196,44 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         Some(folder) => explorer::folder_name(&folder),
         None => named.reference().map_or_else(|| "eXposition".into(), |reference| reference.name.clone()),
     });
-    let name = name.style(|s| s.semibold().font_size(13.0).min_width(0.0).text_ellipsis());
-    let name = with_live_tip(name, move || match folder.get() {
-        Some(folder) => folder.display().to_string(),
-        None => placed.reference().map_or_else(String::new, |reference| reference.path.display().to_string()),
-    });
     let sign = icon_of(
         move || if folder.with(Option::is_some) { icon::FOLDER_OPEN } else { icon::BOOK_OPEN },
         15.0,
         theme::muted,
     );
+    let (starts, menu_of, no_folder) = (shell.clone(), shell.clone(), shell.clone());
+    let name = press_button()
+        .children((
+            sign,
+            name.style(|s| s.semibold().font_size(13.0).min_width(0.0).text_ellipsis()),
+            icon(icon::CHEVRON_DOWN, 13.0, theme::subtle),
+        ))
+        .accessible_label("Project");
+    let place = name.id();
+    let name = name
+        .on_click(move |_| {
+            let below = place.visual_rect();
+            menu_of.project_menu(Point::new(below.x0, below.y1 + 4.0));
+        })
+        .style(|s| {
+            s.height(30.0)
+                .gap(7.0)
+                .padding_horiz(8.0)
+                .items_center()
+                .border_radius(7.0)
+                .min_width(0.0)
+                .hover(|s| s.background(theme::hover()))
+                .focus_ring()
+        });
+    let name = with_live_tip(name, move || match folder.get() {
+        Some(folder) => folder.display().to_string(),
+        None => placed.reference().map_or_else(String::new, |reference| reference.path.display().to_string()),
+    })
+    .style(move |s| s.min_width(0.0).apply_if(starts.is_start(), |s| s.hide()));
+    // There is nothing to name yet.
+    let title = Label::new("eXposition").style(move |s| {
+        s.semibold().font_size(13.0).flex_shrink(0.0).padding_left(8.0).apply_if(!no_folder.is_start(), |s| s.hide())
+    });
     let layout = shell.panes.layout;
     let [choose, files, lemma, lemma_on, pages, papers, papers_too, settings, settings_on, menu, quit_shell] =
         std::array::from_fn(|_| shell.clone());
@@ -207,13 +244,15 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
     };
     let panes = Stack::horizontal()
         .children((
-            toggle_button(
-                icon::PANEL_LEFT,
-                "the files",
-                "Ctrl+B",
-                move || layout.with(|layout| layout.files),
-                move || files.toggle_files(),
-            ),
+            Stack::new()
+                .children(toggle_button(
+                    icon::PANEL_LEFT,
+                    "the files",
+                    "Ctrl+B",
+                    move || layout.with(|layout| layout.files),
+                    move || files.toggle_files(),
+                ))
+                .style(move |s| s.apply_if(folder.with(Option::is_none), |s| s.hide())),
             Stack::new()
                 .children(toggle_button(
                     icon::PANEL_BOTTOM,
@@ -249,9 +288,9 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
             Stack::horizontal()
                 .children((
                     Svg::new(include_str!("../assets/mark.svg"))
-                        .style(|s| s.size(23.0, 21.0).color(theme::subtle()).margin_right(14.0).flex_shrink(0.0)),
-                    sign,
-                    name.style(|s| s.min_width(0.0)),
+                        .style(|s| s.size(23.0, 21.0).color(theme::subtle()).margin_right(6.0).flex_shrink(0.0)),
+                    name,
+                    title,
                     spacer(),
                     icon_button(icon::BOOK_OPEN, "Open a PDF to read (Ctrl+O)", move || explorer::choose_pdf(&choose)),
                     panes,
@@ -306,72 +345,6 @@ fn caption_button(
                 .justify_center()
                 .hover(|s| s.background(if closes { theme::danger_solid() } else { theme::hover() }))
         })
-}
-
-/// The View menu, and the ground around it that a click closes it on.
-pub fn view_menu(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let open = shell.frame.is_menu_open;
-    let (shell, around) = (shell.clone(), shell.clone());
-    Stack::new()
-        .children(move || maybe(open.get().then(|| Effect::untrack(|| rows(&shell)))))
-        .on_event_stop(listener::PointerDown, move |_, _| _ = around.close_menu())
-        .style(move |s| s.absolute().inset(0.0).size_full().apply_if(!open.get(), |s| s.hide()))
-}
-
-fn rows(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let layout = shell.panes.layout.get();
-    let mut views = Vec::new();
-    let mut stops = Vec::new();
-    let mut row = |label: &'static str, keys: &'static str, chosen: bool, action: fn(&Rc<Shell>)| {
-        let shell = shell.clone();
-        let row = menu_row(
-            label,
-            keys,
-            move || chosen,
-            move || {
-                shell.close_menu();
-                action(&shell);
-            },
-        )
-        .into_view();
-        stops.push(row.id());
-        views.push(row.into_any());
-    };
-    row("Files", "Ctrl+B", layout.files, Shell::toggle_files);
-    if shell.has_paper() {
-        row("Manuscript", "Ctrl+M", layout.pages, Shell::toggle_pages);
-        row("Lemma", "Ctrl+J", shell.lemma_shows(), Shell::toggle_dock);
-    }
-    if shell.is_lean() && shell.tabs_show() {
-        row("InfoView", "Ctrl+I", layout.info, Shell::toggle_info);
-    }
-    let above = if shell.has_paper() {
-        row("Expand Lemma", "Ctrl+E", shell.panes.is_lemma_expanded(), Shell::toggle_lemma_expanded);
-        2
-    } else {
-        1
-    };
-    row("Reset Layout", "", false, Shell::reset_layout);
-    let last = views.len();
-    views.insert(last - above, menu_rule().into_any());
-    let first = stops.first().copied();
-    shell.frame.rows.replace(stops);
-    Timer::next_frame(move || {
-        if let Some(first) = first {
-            first.request_focus();
-        }
-    });
-    Stack::vertical().children(views).on_event_stop(listener::PointerDown, |_, _| {}).style(|s| {
-        s.absolute()
-            .inset_top(theme::TITLE_BAR - 6.0)
-            .inset_right(2.0 + 28.0 + 6.0 + QUIT + 6.0 + 3.0 * CAPTION)
-            .width(232.0)
-            .padding(5.0)
-            .background(theme::raised())
-            .border_radius(10.0)
-            .ring(theme::border())
-            .floating()
-    })
 }
 
 /// A window without the system's frame is resized by its own edges.

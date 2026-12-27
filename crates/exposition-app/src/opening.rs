@@ -1,0 +1,503 @@
+//! Opening a project and going from one to another.
+//!
+//! One project is open at a time. Before it is left, everything in it is saved
+//! and how it was is kept. What comes next is read first, so if that fails the
+//! researcher stays where they are. Only then is anything put away: the draft,
+//! the paper, its pages and its conversation never come along.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use exposition_workspace::arrange::PLACE_TO_WRITE;
+use exposition_workspace::lean::project::root_of;
+use exposition_workspace::project::{self, Kind, Main};
+use floem::prelude::*;
+
+use crate::demo;
+use crate::file::OpenError;
+use crate::over::Question;
+use crate::projects::{Project, Tab};
+use crate::reader::is_same;
+use crate::session::Session;
+use crate::shell::{Region, Shell};
+use crate::source::SourceView;
+use crate::sources::Sources;
+
+/// What to do in a folder once it is open.
+#[derive(Clone, Default)]
+pub struct Wanted {
+    /// The main document, if it is known already.
+    pub main: Option<PathBuf>,
+    /// What to bring to the front.
+    pub file: Option<PathBuf>,
+    /// Look for no main document. A Lean file needs none.
+    pub without_main: bool,
+    /// The paper is new, so writing can begin.
+    pub is_new: bool,
+}
+
+impl Shell {
+    // What to open
+
+    /// Open whatever this is: a project folder, a paper, one of its files, a PDF
+    /// or a Lean file.
+    pub fn open(self: &Rc<Self>, path: &Path) {
+        self.trouble.set(None);
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if path.is_dir() {
+            return self.enter(&path, Wanted::default());
+        }
+        let kind = Kind::of(&path);
+        let is_here = self
+            .folder
+            .with_untracked(|folder| folder.as_ref().is_some_and(|folder| project::is_within(folder, &path)));
+        let parent = path.parent().unwrap_or(&path).to_path_buf();
+        let file = Some(path.clone());
+        match kind {
+            _ if !path.is_file() => self.trouble.set(Some(format!("{} is no longer there.", path.display()))),
+            Kind::Pdf => {
+                let is_alone = Effect::untrack(|| self.is_start());
+                self.open_reference(&path);
+                if is_alone {
+                    self.show_alone();
+                }
+            }
+            _ if is_here => self.open_entry(&path, kind),
+            Kind::Lean => {
+                let folder = root_of(&path).unwrap_or(parent);
+                self.enter(&folder, Wanted { file, without_main: true, ..Wanted::default() });
+            }
+            Kind::Tex | Kind::Text => {
+                let around = self.projects.around(&path);
+                let is_its_main = |project: &Project| {
+                    let main = project.main.as_deref().and_then(|main| project.path(main));
+                    main.is_some_and(|main| is_same(&main, &path))
+                };
+                if kind == Kind::Tex && project::is_document(&path) {
+                    let folder = around.filter(is_its_main).map_or(parent, |project| project.folder);
+                    self.enter(&folder, Wanted { main: file.clone(), file, ..Wanted::default() });
+                } else {
+                    // A chapter is not a paper, so it opens in what it belongs to.
+                    let folder = around.map_or(parent, |project| project.folder);
+                    self.enter(&folder, Wanted { file, ..Wanted::default() });
+                }
+            }
+            Kind::Folder | Kind::Other | Kind::Link => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.trouble.set(Some(format!("eXposition cannot open {name}. It opens LaTeX, PDF, Lean and text.")));
+            }
+        }
+    }
+
+    /// Open something of the project, or bring it to the front.
+    pub fn open_entry(self: &Rc<Self>, path: &Path, kind: Kind) {
+        self.trouble.set(None);
+        self.note.set(None);
+        match kind {
+            Kind::Pdf => self.open_reference(path),
+            Kind::Lean => _ = self.lean.open(path),
+            Kind::Tex | Kind::Text => self.open_source(path),
+            Kind::Folder => {}
+            Kind::Other | Kind::Link => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let what = if kind == Kind::Link { "leads to another place" } else { "is not opened here" };
+                self.say(format!("{name} {what}. Right-click it to reveal it in File Explorer."));
+            }
+        }
+    }
+
+    fn open_source(self: &Rc<Self>, path: &Path) {
+        let source = match self.sources.find(path) {
+            Some(source) => source,
+            None => match self.sources.load(path, false) {
+                Ok(source) => {
+                    self.sources.add(&source);
+                    source
+                }
+                Err(error) => return self.trouble.set(Some(error.to_string())),
+            },
+        };
+        self.panes.show(self.front_of(&source));
+        self.focus(Region::Tabs);
+    }
+
+    fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
+        match self.session.get_untracked() {
+            Some(session) => session.front_of(source),
+            None => Some(source.file.path()),
+        }
+    }
+
+    /// Say something about the files for a while.
+    pub fn say(&self, note: String) {
+        let shown = self.note;
+        shown.set(Some(note.clone()));
+        Timer::after(Duration::from_secs(12), move || {
+            if shown.get_untracked().as_ref() == Some(&note) {
+                shown.set(None);
+            }
+        });
+    }
+
+    // Going from one project to another
+
+    /// Open a folder. The project that is open is left for it, unless it is the
+    /// same.
+    pub fn enter(self: &Rc<Self>, folder: &Path, wanted: Wanted) {
+        // Without a slash at the end, so that it is one folder however it was given.
+        let folder: PathBuf = folder.components().collect();
+        let is_here = self.folder.with_untracked(|known| known.as_ref().is_some_and(|known| is_same(known, &folder)));
+        if !is_here {
+            return self.leave_then(move |shell| shell.arrive(&folder, wanted.clone()));
+        }
+        match wanted.main {
+            Some(main) => self.set_main(&main),
+            None => {
+                if let Some(file) = wanted.file {
+                    self.open_entry(&file, Kind::of(&file));
+                }
+            }
+        }
+    }
+
+    pub fn close_project(self: &Rc<Self>) {
+        self.leave_then(|shell| {
+            Effect::batch(|| {
+                shell.put_away(None);
+                shell.folder.set(None);
+                shell.tree.show(None, BTreeSet::new());
+            });
+            shell.load_recents();
+        });
+    }
+
+    /// Go on with `next` once nothing is lost by leaving what is open. The
+    /// researcher may stay.
+    pub fn leave_then(self: &Rc<Self>, next: impl Fn(&Rc<Self>) + 'static) {
+        let next = Rc::new(next);
+        let has_draft = self.session.get_untracked().is_some_and(|session| session.has_draft());
+        if !has_draft {
+            return self.save_then(next);
+        }
+        let question = Question::new(
+            "Leave the message to Lemma unsent?",
+            "What you wrote to Lemma is not kept when you leave this project. Your files are saved.",
+            "Stay",
+        );
+        self.ask(question.or("Leave", move |shell| shell.save_then(next.clone())));
+    }
+
+    fn save_then(self: &Rc<Self>, next: Rc<impl Fn(&Rc<Self>) + 'static>) {
+        let unsaved = self.unsaved();
+        let Some(first) = unsaved.first() else { return next(self) };
+        let question = Question::new(
+            format!("{} is not saved", self.sources.name(&first.path())),
+            "Something keeps its last changes from being saved. If you leave now, they are lost.",
+            "Stay",
+        );
+        self.ask(question.or("Leave without saving", move |shell| next(shell)));
+    }
+
+    /// Close everything of the project except `kept`, after noting how it was.
+    fn put_away(self: &Rc<Self>, kept: Option<&Rc<SourceView>>) {
+        self.save_places();
+        self.record();
+        self.last_source.take();
+        self.unread.take();
+        Effect::batch(|| {
+            self.panes.settings.set(false);
+            self.panes.revealed.set(false);
+            self.panes.front.set(None);
+            if let Some(session) = self.session.get_untracked() {
+                self.session.set(None);
+                session.close();
+            }
+            self.sources.close_all_but(kept);
+            self.lean.close_all();
+            for reference in self.references.try_update(std::mem::take).unwrap_or_default() {
+                reference.close();
+            }
+            self.vanished.set(None);
+            self.candidates.set(Vec::new());
+            self.note.set(None);
+            self.trouble.set(None);
+        });
+    }
+
+    /// Open a project once what was open may be left.
+    pub fn arrive(self: &Rc<Self>, folder: &Path, wanted: Wanted) {
+        if let Err(error) = project::list(folder) {
+            return self.trouble.set(Some(format!("{} cannot be opened: {error}", folder.display())));
+        }
+        let known = self.projects.find(folder).unwrap_or_default();
+        let remembered = known.main.as_deref().and_then(|main| known.path(main));
+        let (mut vanished, mut candidates) = (None, Vec::new());
+        let main = match (wanted.main.clone(), remembered) {
+            (Some(main), _) => Some(main),
+            (None, Some(main)) if main.is_file() => Some(main),
+            (None, Some(main)) => {
+                vanished = Some(main);
+                None
+            }
+            (None, None) if wanted.without_main => None,
+            (None, None) => match project::main_document(folder) {
+                Main::One(main) => Some(main),
+                Main::Several(several) => {
+                    candidates = several;
+                    None
+                }
+                Main::None => None,
+            },
+        };
+        let (mut trouble, mut unread) = (None, None);
+        // One that is open here already comes along.
+        let source =
+            match main.as_deref().map(|main| self.sources.find(main).map_or_else(|| self.sources.load(main, true), Ok))
+            {
+                Some(Ok(source)) => Some(source),
+                Some(Err(error @ OpenError::InUse(_))) => return self.trouble.set(Some(error.to_string())),
+                Some(Err(error)) => {
+                    trouble = Some(error.to_string());
+                    unread = main.clone();
+                    None
+                }
+                None => None,
+            };
+        let open: BTreeSet<PathBuf> =
+            known.open.iter().filter_map(|path| known.path(path)).filter(|p| p.is_dir()).collect();
+        Effect::batch(|| {
+            self.put_away(source.as_ref());
+            self.unread.replace(unread);
+            self.folder.set(Some(folder.to_path_buf()));
+            self.tree.show(Some(folder), open);
+            self.vanished.set(vanished);
+            self.candidates.set(candidates);
+            self.trouble.set(trouble);
+            self.bring_back(&known, source.as_ref());
+            if let Some(source) = &source {
+                if wanted.is_new
+                    && let Some(at) = source.file.text().find(PLACE_TO_WRITE)
+                {
+                    source.start_with(at..at + PLACE_TO_WRITE.len());
+                }
+                self.begin(source);
+            }
+            let front = known.front.as_deref().and_then(|front| known.path(front));
+            let front = front.and_then(|front| self.sources.find(&front));
+            self.panes.front.set(front.and_then(|front| self.front_of(&front)));
+        });
+        if self.is_recorded(folder) {
+            self.projects.opened(folder);
+            self.record();
+        }
+        self.load_recents();
+        if let Some(file) = &wanted.file {
+            self.open_entry(file, Kind::of(file));
+        }
+        self.focus(self.main_region());
+    }
+
+    /// Open the sources that were open, as they were left. One that is gone, or
+    /// that another window has, is passed over.
+    fn bring_back(self: &Rc<Self>, known: &Project, main: Option<&Rc<SourceView>>) {
+        if let Some(main) = main {
+            self.sources.add(main);
+        }
+        for tab in &known.tabs {
+            let Some(path) = known.path(&tab.path) else { continue };
+            if let Some(main) = main.filter(|main| is_same(&main.file.path(), &path)) {
+                main.start_at(tab.left);
+            } else if path.is_file()
+                && Kind::of(&path).is_source()
+                && self.sources.check_place(&path).is_ok()
+                && self.sources.find(&path).is_none()
+                && let Ok(source) = self.sources.load(&path, false)
+            {
+                source.start_at(tab.left);
+                self.sources.add(&source);
+            }
+        }
+    }
+
+    /// Build the paper from this source from now on.
+    fn begin(self: &Rc<Self>, source: &Rc<SourceView>) {
+        let (state, sources) = (self.state.clone(), self.sources.clone());
+        let session = Session::open(state, source.clone(), sources, self.panes, self.desk.clone(), &self.lean);
+        let (shell, asked) = (self.clone(), session.conversation.quit_asked);
+        session.paper.scope.create_effect(move |before: Option<()>| {
+            asked.track();
+            if before.is_some() {
+                Effect::untrack(|| shell.quit());
+            }
+        });
+        self.vanished.set(None);
+        self.candidates.set(Vec::new());
+        self.session.set(Some(session));
+    }
+
+    // The main document
+
+    /// Build the paper from another file. What is open stays open.
+    pub fn set_main(self: &Rc<Self>, path: &Path) {
+        self.trouble.set(None);
+        let Some(session) = self.session.get_untracked() else { return self.change_main(path) };
+        if is_same(&session.paper.path(), path) {
+            return self.panes.show(None);
+        }
+        if session.conversation.busy.get_untracked() {
+            let name = &session.paper.name();
+            let reason = format!("Lemma is working on {name}. Choose another main document when it is done.");
+            return self.trouble.set(Some(reason));
+        }
+        if !session.has_draft() {
+            return self.change_main(path);
+        }
+        let question = Question::new(
+            "Leave the message to Lemma unsent?",
+            format!("Lemma works on the main document. What you wrote about {} is not kept.", session.paper.name()),
+            "Stay",
+        );
+        let path = path.to_path_buf();
+        self.ask(question.or("Change the main document", move |shell| shell.change_main(&path)));
+    }
+
+    fn change_main(self: &Rc<Self>, path: &Path) {
+        let source = match self.sources.find(path).map_or_else(|| self.sources.load(path, true), Ok) {
+            Ok(source) => source,
+            Err(error) => return self.trouble.set(Some(error.to_string())),
+        };
+        if !source.file.settle() {
+            let name = self.sources.name(path);
+            return self.trouble.set(Some(format!("{name} could not be saved, so it is not the main document yet.")));
+        }
+        self.save_places();
+        let before = Effect::untrack(|| self.front_path());
+        Effect::batch(|| {
+            if let Some(session) = self.session.get_untracked() {
+                self.session.set(None);
+                session.close();
+            }
+            self.sources.list.update(|list| {
+                list.retain(|one| !Rc::ptr_eq(one, &source));
+                list.insert(0, source.clone());
+            });
+            self.begin(&source);
+            self.panes.front.set(before.filter(|front| *front != source.file.path()));
+        });
+        self.record();
+        self.focus(self.main_region());
+    }
+
+    /// See what other programs changed: in the folders, and in what the pages are
+    /// made of.
+    pub fn look_again(self: &Rc<Self>) {
+        self.tree.refresh(self.scope);
+        for source in self.sources.list.get_untracked() {
+            source.file.look_at_disk();
+        }
+        if let Some(session) = self.session.get_untracked() {
+            session.paper.see_whether_current();
+        } else if let Some(main) = self.vanished.get_untracked().filter(|main| main.is_file()) {
+            // It is back, and it is still the one that was chosen.
+            self.change_main(&main);
+        }
+        if Effect::untrack(|| self.is_start()) {
+            self.load_recents();
+        }
+    }
+
+    /// Tell the paper of everything that is saved in the project.
+    pub fn hear_of_writes(self: &Rc<Self>) {
+        let shell = Rc::downgrade(self);
+        self.sources.on_written(move |file, revision, text, hash| {
+            let Some(shell) = shell.upgrade() else { return };
+            match shell.session.get_untracked() {
+                Some(session) if Rc::ptr_eq(&session.source.file, file) => {
+                    session.paper.main_written(revision, text, hash);
+                }
+                Some(session) => session.paper.other_written(Kind::of(&file.path())),
+                None => shell.see_whether_it_is_a_paper(&file.path()),
+            }
+        });
+    }
+
+    /// Where nothing was a paper yet, the first document at the top is one.
+    fn see_whether_it_is_a_paper(self: &Rc<Self>, path: &Path) {
+        let Some(folder) = self.folder.get_untracked() else { return };
+        let is_open_question = self.vanished.with_untracked(Option::is_none)
+            && self.candidates.with_untracked(Vec::is_empty)
+            && path.parent() == Some(&folder);
+        if is_open_question
+            && self.can_be_main(path)
+            && matches!(project::main_document(&folder), Main::One(main) if is_same(&main, path))
+        {
+            let (shell, path) = (self.clone(), path.to_path_buf());
+            Timer::next_frame(move || shell.change_main(&path));
+        }
+    }
+
+    // What is kept
+
+    /// The sample is no research of anyone's.
+    fn is_recorded(&self, folder: &Path) -> bool {
+        !demo::is_demo(folder)
+    }
+
+    /// Follow what is open, and keep it once nothing has changed for a moment.
+    pub fn record_changes(self: &Rc<Self>) {
+        let (front, session, open) = (self.panes.front, self.session, self.tree.open);
+        let sources: Rc<Sources> = self.sources.clone();
+        let shell = Rc::downgrade(self);
+        let (folder, seen) = (self.folder, shell.clone());
+        // Only another file in front moves the list. A folder that the
+        // researcher closes over it stays closed.
+        self.scope.create_effect(move |before| {
+            let now = (folder.get(), seen.upgrade().and_then(|shell| shell.front_path()));
+            if let (Some(shell), Some(path), true) = (seen.upgrade(), &now.1, before.as_ref() != Some(&now)) {
+                Effect::untrack(|| shell.tree.reveal(path));
+            }
+            now
+        });
+        self.scope.create_effect(move |_| {
+            session.track();
+            open.track();
+            sources.list.track();
+            front.track();
+            let Some(shell) = shell.upgrade() else { return };
+            Effect::untrack(|| {
+                if let Some(source) = shell.front_source() {
+                    shell.last_source.replace(Some(source.file.path()));
+                }
+            });
+            let count = shell.recording.get() + 1;
+            shell.recording.set(count);
+            Timer::after(Duration::from_millis(800), move || {
+                if shell.recording.get() == count {
+                    shell.record();
+                }
+            });
+        });
+    }
+
+    /// Keep how the project is now.
+    pub fn record(&self) {
+        let Some(folder) = self.folder.get_untracked().filter(|folder| self.is_recorded(folder)) else { return };
+        let name = |path: &Path| project::relative(&folder, path);
+        let main = self.session.get_untracked().map(|session| session.paper.path());
+        let last = self.last_source.borrow().clone();
+        let tabs = self.sources.list.get_untracked();
+        self.projects.keep(Project {
+            main: main
+                .clone()
+                .or_else(|| self.vanished.get_untracked())
+                .or_else(|| self.unread.borrow().clone())
+                .map(|main| name(&main)),
+            tabs: tabs.iter().map(|one| Tab { path: name(&one.file.path()), left: one.left() }).collect(),
+            front: last.filter(|last| main.as_ref() != Some(last)).map(|last| name(&last)),
+            open: self.tree.open_folders().iter().map(|path| name(path)).collect(),
+            folder,
+        });
+    }
+}

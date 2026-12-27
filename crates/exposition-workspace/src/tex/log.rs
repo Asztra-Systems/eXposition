@@ -145,6 +145,11 @@ pub fn parse_log(log: &str) -> Vec<LogMessage> {
         track_files(line, &mut stack);
         i += 1;
     }
+    // How a run ends says nothing about why.
+    let ends = |message: &str| message == "Emergency stop." || message.starts_with("==> Fatal error");
+    if messages.iter().any(|m| m.severity == Severity::Error && !ends(&m.message)) {
+        messages.retain(|m| m.severity != Severity::Error || !ends(&m.message));
+    }
     messages
 }
 
@@ -180,8 +185,38 @@ fn split_file_line_error(line: &str) -> Option<(&str, u32, &str)> {
     None
 }
 
+/// The file that the engine could not write, since its folder is missing.
+pub fn unwritable(log: &str) -> Option<String> {
+    let (_, rest) = log.split_once("I can't write on file `")?;
+    Some(rest.split_once('\'')?.0.to_owned())
+}
+
+/// The files that were looked for in vain, under each name they could have.
+pub fn missing_files(log: &str) -> Vec<String> {
+    const USUAL: [&str; 5] = ["tex", "pdf", "png", "jpg", "jpeg"];
+    let mut names: Vec<String> = Vec::new();
+    for line in log.lines() {
+        // `\input` and `\includegraphics`, and then `\include`.
+        let input = || Some(line.split_once("File `")?.1.split_once("' not found")?.0);
+        // `\input` without braces is TeX's own.
+        let plain = || Some(line.split_once("I can't find file `")?.1.split_once('\'')?.0);
+        let name = input().or_else(plain).or_else(|| line.strip_prefix("No file ")?.strip_suffix('.'));
+        let Some(name) = name else { continue };
+        names.push(name.to_owned());
+        if !name.rsplit(['/', '\\']).next().unwrap_or(name).contains('.') {
+            names.extend(USUAL.iter().map(|extension| format!("{name}.{extension}")));
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Names with spaces are told from words by how they begin.
 fn looks_like_path(text: &str) -> bool {
-    !text.contains(' ') && (text.contains('/') || text.contains('\\') || text.contains('.'))
+    let begins = text.starts_with("./") || text.starts_with("../") || text.starts_with('/');
+    let is_whole = text.as_bytes().get(1..3).is_some_and(|start| start == b":/" || start == b":\\");
+    begins || is_whole || (!text.contains(' ') && (text.contains('/') || text.contains('\\') || text.contains('.')))
 }
 
 fn error_context(lines: &[&str], from: usize) -> Vec<String> {
@@ -339,6 +374,16 @@ LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
 ";
 
     #[test]
+    fn the_end_of_a_run_is_no_error_beside_its_cause() {
+        let end =
+            "./main.tex:10: Emergency stop.\n./main.tex:10:  ==> Fatal error occurred, no output PDF file produced!\n";
+        let told = |log: &str| parse_log(log).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let missing = "./main.tex:10: LaTeX Error: File `chapters/open/proof.tex' not found.\n";
+        assert_eq!(told(&format!("{missing}{end}")), ["LaTeX Error: File `chapters/open/proof.tex' not found."]);
+        assert_eq!(told(end).len(), 2);
+    }
+
+    #[test]
     fn parses_errors_warnings_and_boxes_with_files() {
         let messages = parse_log(SAMPLE);
         let summary: Vec<_> =
@@ -387,7 +432,8 @@ LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
 
     #[test]
     fn windows_paths_with_drive_letters_split_correctly() {
-        assert_eq!(split_file_line_error("c:/proj/ch 1.tex:4: x"), None, "paths with spaces are not file-line errors");
+        assert_eq!(split_file_line_error("proj ch 1.tex:4: x"), None, "words with spaces are not a path");
+        assert_eq!(split_file_line_error("c:/proj/ch 1.tex:4: x"), Some(("c:/proj/ch 1.tex", 4, "x")));
         assert_eq!(
             split_file_line_error("C:/Users/a/proj/main.tex:12: Missing $ inserted."),
             Some(("C:/Users/a/proj/main.tex", 12, "Missing $ inserted."))

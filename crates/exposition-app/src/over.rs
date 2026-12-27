@@ -1,0 +1,184 @@
+//! What lies over the window and has to be answered or put away first: a
+//! question, the form of a new paper, and the list to find a file in.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use floem::prelude::*;
+use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
+use floem::{AnyView, ViewId};
+
+use crate::menu::Act;
+use crate::palette::{self, Palette};
+use crate::shell::Shell;
+use crate::start::{self, NewPaper};
+use crate::theme::{self, StyleExt};
+use crate::widgets::{Emphasis, button};
+
+#[derive(Clone)]
+pub enum Over {
+    Question(Rc<Question>),
+    NewPaper(Rc<NewPaper>),
+    Palette(Rc<Palette>),
+}
+
+pub struct Choice {
+    pub label: String,
+    pub emphasis: Emphasis,
+    pub action: Act,
+}
+
+/// The first choice is the safe one. It has the keyboard, and Escape means it.
+pub struct Question {
+    pub title: String,
+    pub text: String,
+    pub choices: Vec<Choice>,
+}
+
+impl Question {
+    pub fn new(title: impl Into<String>, text: impl Into<String>, safe: &str) -> Self {
+        let safe = Choice { label: safe.into(), emphasis: Emphasis::Plain, action: Rc::new(|_| {}) };
+        Self { title: title.into(), text: text.into(), choices: vec![safe] }
+    }
+
+    pub fn or(mut self, label: &str, action: impl Fn(&Rc<Shell>) + 'static) -> Self {
+        self.choices.push(Choice { label: label.into(), emphasis: Emphasis::Primary, action: Rc::new(action) });
+        self
+    }
+}
+
+/// The controls of what is shown, in the order of the Tab key.
+pub type Stops = Rc<RefCell<Vec<ViewId>>>;
+
+impl Shell {
+    pub fn ask(self: &Rc<Self>, question: Question) {
+        self.show_over(Over::Question(Rc::new(question)));
+    }
+
+    pub fn show_over(self: &Rc<Self>, over: Over) {
+        self.close_menu();
+        self.stops_over.take();
+        self.over.set(Some(over));
+    }
+
+    /// Put it away and give the keyboard back.
+    pub fn close_over(self: &Rc<Self>) {
+        if self.over.with_untracked(Option::is_some) {
+            self.over.set(None);
+            self.give_keyboard_back();
+        }
+    }
+
+    /// Keys while something lies over the window. Nothing below hears of any.
+    pub fn over_key(self: &Rc<Self>, over: &Over, focused: Option<ViewId>, pressed: &KeyboardEvent) -> bool {
+        match &pressed.key {
+            Key::Named(NamedKey::Escape) => self.close_over(),
+            Key::Named(NamedKey::Tab) => {
+                let stops = self.stops_over.borrow();
+                let count = stops.len().max(1);
+                let back = pressed.modifiers == Modifiers::SHIFT;
+                let at = stops.iter().position(|stop| Some(*stop) == focused);
+                let next = at.map_or(0, |at| if back { at + count - 1 } else { at + 1 } % count);
+                if let Some(stop) = stops.get(next) {
+                    stop.request_focus();
+                }
+            }
+            Key::Named(key) => {
+                return matches!(over, Over::Palette(palette) if palette.key(self, *key))
+                    || matches!(key, NamedKey::F6 | NamedKey::F2 | NamedKey::F3 | NamedKey::F11);
+            }
+            Key::Character(key) if pressed.modifiers == Modifiers::CONTROL => {
+                if key.eq_ignore_ascii_case("q") {
+                    self.quit();
+                }
+                // What a text field does with these is all they do.
+                return !matches!(key.to_lowercase().as_str(), "a" | "c" | "v" | "x" | "z" | "y");
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
+    let over = shell.over;
+    let (made, around) = (shell.clone(), shell.clone());
+    let is_light = Memo::new(move |_| over.with(|over| matches!(over, Some(Over::Palette(_)))));
+    Stack::new()
+        .children(move || {
+            let Some(over) = over.get() else { return Vec::new() };
+            let shell = made.clone();
+            vec![Effect::untrack(move || match over {
+                Over::Question(asked) => question(&shell, &asked).into_any(),
+                Over::NewPaper(form) => start::form(&shell, &form).into_any(),
+                Over::Palette(found) => palette::view(&shell, &found).into_any(),
+            })]
+        })
+        // A click beside a list puts it away. A question waits for its answer.
+        .on_event_stop(listener::PointerDown, move |_, _| {
+            if is_light.get_untracked() {
+                around.close_over();
+            }
+        })
+        .style(move |s| {
+            let shade = if is_light.get() { Color::TRANSPARENT } else { Color::BLACK.with_alpha(0.38) };
+            s.absolute()
+                .inset(0.0)
+                .size_full()
+                .justify_center()
+                .items_start()
+                .padding_top(if is_light.get() { 58.0 } else { 132.0 })
+                .background(shade)
+                .apply_if(over.with(Option::is_none), |s| s.hide())
+        })
+}
+
+/// The plane of something over the window.
+pub fn sheet(content: Vec<AnyView>, width: f64) -> impl IntoView {
+    Stack::vertical().children(content).on_event_stop(listener::PointerDown, |_, _| {}).style(move |s| {
+        s.width(width)
+            .max_width(92.pct())
+            .background(theme::raised())
+            .border_radius(12.0)
+            .ring(theme::border())
+            .floating()
+    })
+}
+
+fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
+    let mut stops = Vec::new();
+    let mut buttons = Vec::new();
+    for choice in &asked.choices {
+        let (shell, action) = (shell.clone(), choice.action.clone());
+        let label = choice.label.clone();
+        let act = move || {
+            shell.close_over();
+            action(&shell);
+        };
+        let (view, id) = stop_button(label, choice.emphasis, act);
+        stops.push(id);
+        buttons.push(view);
+    }
+    let first = stops.first().copied();
+    shell.stops_over.replace(stops);
+    Timer::next_frame(move || {
+        if let Some(first) = first {
+            first.request_focus();
+        }
+    });
+    let title = Label::new(asked.title.clone()).style(|s| s.semibold().font_size(15.0).line_height(1.35).text_wrap());
+    let text = Label::new(asked.text.clone())
+        .style(|s| s.color(theme::muted()).font_size(13.0).line_height(1.5).text_wrap().max_width_full());
+    let row = Stack::horizontal().children(buttons).style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
+    sheet(vec![title.into_any(), text.into_any(), row.into_any()], 440.0)
+        .accessible_role(floem::accesskit::Role::AlertDialog)
+        .accessible_label(asked.title.clone())
+        .style(|s| s.padding(20.0).gap(8.0))
+}
+
+/// A button with the view that gets the keyboard.
+pub fn stop_button(label: String, emphasis: Emphasis, action: impl Fn() + 'static) -> (AnyView, ViewId) {
+    let view = button(None, move || label.clone(), emphasis, || true, action).into_view();
+    let id = view.id();
+    (view.into_any(), id)
+}

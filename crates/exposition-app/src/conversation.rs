@@ -85,6 +85,8 @@ pub struct Conversation {
     pub composer: RefCell<Option<Editor>>,
     /// The passage the next question is about.
     pub attached: RwSignal<Option<Passage>>,
+    /// Why the passage that is selected is not one for Lemma.
+    pub refused: RwSignal<Option<String>>,
     /// The passage the last question was about.
     subject: RefCell<Option<(Range<usize>, u64)>>,
     /// Whether a request is open. There is one at a time.
@@ -92,6 +94,8 @@ pub struct Conversation {
     pub link_status: RwSignal<Status>,
     /// The application is ending, so nothing new begins.
     quitting: Cell<bool>,
+    /// The paper is shown no more, so nothing is heard or changed for it.
+    is_closed: Cell<bool>,
     /// The researcher quit from the tray.
     pub quit_asked: Trigger,
     /// Development only: keep prepared edits waiting until released.
@@ -112,7 +116,7 @@ impl Conversation {
         let scope = paper.scope;
         let conversation = Rc::new_cyclic(|this: &Weak<Self>| {
             let hear = this.clone();
-            let link = Link::new(state.clone(), &paper.path, scope, move |news| {
+            let link = Link::new(state.clone(), &paper.path(), scope, move |news| {
                 if let Some(conversation) = hear.upgrade() {
                     conversation.hear(news);
                 }
@@ -130,9 +134,11 @@ impl Conversation {
                 draft: scope.enter(|| Rc::new(TextDocument::new(scope, ""))),
                 composer: RefCell::default(),
                 attached: scope.create_rw_signal(None),
+                refused: scope.create_rw_signal(None),
                 subject: RefCell::default(),
                 busy: scope.create_rw_signal(false),
                 quitting: Cell::new(false),
+                is_closed: Cell::new(false),
                 quit_asked: scope.create_trigger(),
                 enlarged: scope.create_rw_signal(None),
             }
@@ -148,7 +154,7 @@ impl Conversation {
         if let Ok(Some(_ended)) = Lock::try_take(&self.state.lemma_lock()) {
             let _ = self.state.end_abandoned_runs();
         }
-        let id = PaperId::of(&self.paper.path);
+        let id = PaperId::of(&self.paper.path());
         for run in self.state.runs(&id).unwrap_or_default() {
             // Written down by a window that ended before Lemma confirmed it.
             let unsent = run.stage == Stage::Sent && run.end.is_none();
@@ -247,7 +253,33 @@ impl Conversation {
     // The composer
 
     pub fn attach(&self, passage: Passage) {
+        self.refused.set(None);
         self.attached.set(Some(passage));
+    }
+
+    /// Say why a passage that was selected is not handed over. The one before it
+    /// is not meant any more either.
+    pub fn refuse(&self, reason: String) {
+        self.attached.set(None);
+        // Something else was pointed at, so what is asked next is not about the
+        // earlier passage.
+        self.subject.take();
+        self.refused.set(Some(reason));
+    }
+
+    /// Leave the paper to Lemma, which goes on by itself.
+    pub fn close(&self) {
+        self.is_closed.set(true);
+        self.messages.with_untracked(|messages| {
+            for (_, message) in messages {
+                if let Message::Response(response) = message
+                    && !response.is_settled()
+                {
+                    self.lean.give_up(&response.run.with_untracked(|run| run.id.clone()));
+                }
+            }
+        });
+        self.link.leave();
     }
 
     pub fn draft_text(&self) -> String {
@@ -270,7 +302,9 @@ impl Conversation {
     }
 
     pub fn focus_composer(&self) {
-        if let Some(view) = self.composer.borrow().as_ref().and_then(|editor| editor.editor_view_id.get_untracked()) {
+        if let Some(view) =
+            self.composer.borrow().as_ref().and_then(|editor| editor.editor_view_id.try_get_untracked()?)
+        {
             view.request_focus();
         }
     }
@@ -300,6 +334,7 @@ impl Conversation {
         if let Some(passage) = &passage {
             self.subject.replace(passage.range.clone().map(|range| (range, passage.revision)));
         }
+        self.refused.set(None);
         let subject = self.subject.borrow().clone();
         let range = subject.map(|(range, revision)| self.paper.log().translate(range, revision));
         let passage = passage.map(|passage| runs::Passage {
@@ -328,7 +363,7 @@ impl Conversation {
     /// Send a request about `range` of the text as it is now. An error means
     /// that the passage changed.
     fn ask(&self, prompt: String, passage: Option<runs::Passage>, range: Result<Option<Range<usize>>, ()>) {
-        let mut run = Run::new(&self.paper.path, prompt, passage);
+        let mut run = Run::new(&self.paper.path(), prompt, passage);
         let changed = "That passage has changed since you selected it. Select it again on the current pages, then \
                        ask once more.";
         if range.is_err() {
@@ -368,6 +403,9 @@ impl Conversation {
     // News from Lemma
 
     fn hear(&self, news: News) {
+        if self.is_closed.get() {
+            return;
+        }
         match news {
             News::Connected(_) => {}
             News::NotConnected(None) => {}
@@ -454,7 +492,7 @@ impl Conversation {
         }
         // After a broken connection Lemma asks again. One answer is enough.
         self.lean.give_up(&run);
-        self.lean.inspect(&run, declaration, &self.paper.path, deliver);
+        self.lean.inspect(&run, declaration, &self.paper.path(), deliver);
     }
 
     pub fn undo_remaining(&self, response: &Response) {

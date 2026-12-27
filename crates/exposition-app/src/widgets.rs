@@ -33,10 +33,13 @@ icons! {
     CONTENTS = "table-of-contents",
     COPY = "copy",
     EXPAND = "expand",
+    FILE_PLUS = "file-plus",
     FOLDER = "folder",
     FOLDER_OPEN = "folder-open",
+    FOLDER_PLUS = "folder-plus",
     HISTORY = "history",
     INFO = "info",
+    LINK = "link",
     LOADER = "loader-circle",
     MAXIMIZE = "maximize-2",
     MINIMIZE = "minimize-2",
@@ -246,24 +249,41 @@ pub enum Emphasis {
     Quiet,
 }
 
-/// A row of a menu, with a check mark when it is chosen.
-pub fn menu_row(
-    label: &'static str,
+/// The items of a long list, of which only those in view get views.
+pub struct Rows<T>(pub Rc<Vec<T>>);
+
+impl<T: Clone + 'static> VirtualVector<T> for Rows<T> {
+    fn total_len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn slice(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = T> {
+        self.0[range].iter().cloned()
+    }
+}
+
+/// A row of a menu. Where something can be chosen, it has room for a check mark.
+pub fn menu_row<C: Fn() -> bool + 'static>(
+    label: impl Into<String>,
     keys: &'static str,
-    chosen: impl Fn() -> bool + 'static,
+    chosen: Option<C>,
     action: impl Fn() + 'static,
 ) -> impl IntoView {
-    let chosen = Memo::new(move |_| chosen());
+    let label = label.into();
+    let chosen = chosen.map(|chosen| Memo::new(move |_| chosen()));
+    let is_chosen = move || chosen.is_some_and(|chosen| chosen.get());
+    let check = chosen
+        .map(|_| icon(icon::CHECK, 14.0, move || if is_chosen() { theme::accent_text() } else { Color::TRANSPARENT }));
     press_button()
+        .children(maybe(check))
         .children((
-            icon(icon::CHECK, 14.0, move || if chosen.get() { theme::accent_text() } else { Color::TRANSPARENT }),
-            Label::new(label),
+            Label::new(label.clone()).style(|s| s.min_width(0.0).text_ellipsis()),
             spacer(),
-            Label::new(keys).style(|s| s.color(theme::subtle()).font_size(11.5)),
+            Label::new(keys).style(|s| s.color(theme::subtle()).font_size(11.5).flex_shrink(0.0)),
         ))
         .on_click(move |_| action())
         .semantics(move |node| {
-            node.set_label(if chosen.get() { format!("{label}, chosen") } else { label.to_owned() });
+            node.set_label(if is_chosen() { format!("{label}, chosen") } else { label.clone() });
         })
         .style(|s| {
             s.width_full()

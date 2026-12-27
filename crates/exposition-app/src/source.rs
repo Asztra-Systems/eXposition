@@ -1,9 +1,11 @@
-//! The LaTeX source in Floem's editor.
+//! A source in Floem's editor: LaTeX, or plain text.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
+use exposition_workspace::passage::floor_boundary;
+use exposition_workspace::project::Kind;
 use floem::kurbo::{Rect, Size, Vec2};
 use floem::prelude::*;
 use floem::views::editor::Editor;
@@ -17,12 +19,11 @@ use floem::views::editor::text::{Styling, WrapMethod};
 use floem::views::editor::text_document::TextDocument;
 use floem::views::editor::visual_line::VLine;
 use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
+use serde::{Deserialize, Serialize};
 
 use crate::file::{OpenFile, SaveState};
 use crate::glow::Glow;
 use crate::latex_style::LatexStyle;
-use crate::paper::Paper;
-use crate::session::Session;
 use crate::theme;
 use crate::undo;
 use crate::widgets::{Emphasis, button, icon, keep_caret, maybe};
@@ -34,23 +35,86 @@ struct Mark {
     revision: u64,
 }
 
+/// Where an editor was left: its caret, where the first line in view starts, and
+/// how much of that line is above.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Left {
+    pub caret: usize,
+    pub top: usize,
+    pub above: f64,
+}
+
+/// An editor goes with its view, and Floem lets go of all that it holds. What
+/// waits for a moment has to ask whether it is still there.
+pub fn is_there(editor: &Editor) -> bool {
+    editor.viewport.try_get_untracked().is_some()
+}
+
+/// An open file with its one editor.
 pub struct SourceView {
-    paper: Rc<Paper>,
+    pub file: Rc<OpenFile>,
+    /// Its new name can make LaTeX of a note.
+    pub kind: RwSignal<Kind>,
     editor: RefCell<Option<Editor>>,
     place: Rc<Place>,
+    /// What the editor begins with, once there is one.
+    start: Cell<Option<Left>>,
+    /// Text to be replaced by what is typed first.
+    placeholder: RefCell<Option<Range<usize>>>,
     pointed_out: Glow<Mark>,
 }
 
 impl SourceView {
-    pub fn new(paper: Rc<Paper>) -> Rc<Self> {
-        let pointed_out = Glow::new(paper.scope);
-        Rc::new(Self { paper, editor: RefCell::default(), place: Rc::default(), pointed_out })
+    pub fn new(file: Rc<OpenFile>, kind: Kind) -> Rc<Self> {
+        let (pointed_out, kind) = (Glow::new(file.scope), file.scope.create_rw_signal(kind));
+        Rc::new(Self {
+            file,
+            kind,
+            editor: RefCell::default(),
+            place: Rc::default(),
+            start: Cell::default(),
+            placeholder: RefCell::default(),
+            pointed_out,
+        })
+    }
+
+    fn editor(&self) -> Option<Editor> {
+        self.editor.borrow().clone().filter(is_there)
+    }
+
+    /// Begin where the file was left. The text may be another by now.
+    pub fn start_at(&self, left: Left) {
+        self.start.set(Some(left));
+    }
+
+    /// Begin with a stretch of text selected.
+    pub fn start_with(&self, selected: Range<usize>) {
+        self.placeholder.replace(Some(selected));
+    }
+
+    pub fn left(&self) -> Left {
+        let Some(editor) = self.editor() else { return self.start.get().unwrap_or_default() };
+        let (top, above) = self.place.top.get().unwrap_or_default();
+        Left { caret: editor.cursor.with_untracked(|cursor| cursor.offset()), top, above }
+    }
+
+    /// Put the caret and the view where they start.
+    fn begin(&self, editor: &Editor) {
+        let text = self.file.text();
+        let caret = |selection| Cursor::new(CursorMode::Insert(selection), None, None);
+        if let Some(range) = self.placeholder.take().filter(|range| range.end <= text.len()) {
+            editor.cursor.set(caret(Selection::region(range.start, range.end, CursorAffinity::Backward)));
+        } else if let Some(left) = self.start.take() {
+            editor.cursor.set(caret(Selection::caret(floor_boundary(&text, left.caret), CursorAffinity::Forward)));
+            self.place.start_at(floor_boundary(&text, left.top), left.above.max(0.0));
+        }
     }
 
     /// Put the caret at an offset, bring the passage around it into view and
     /// point it out.
     pub fn reveal(&self, caret: usize, passage: Range<usize>) {
-        let Some(editor) = self.editor.borrow().clone() else { return };
+        let Some(editor) = self.editor() else { return };
         self.place.leave();
         let caret = Selection::caret(caret, CursorAffinity::Forward);
         editor.cursor.set(Cursor::new(CursorMode::Insert(caret), None, None));
@@ -78,13 +142,13 @@ impl SourceView {
     }
 
     pub fn focus(&self) {
-        if let Some(view) = self.editor.borrow().as_ref().and_then(|editor| editor.editor_view_id.get_untracked()) {
+        if let Some(view) = self.editor().and_then(|editor| editor.editor_view_id.get_untracked()) {
             view.request_focus();
         }
     }
 
     pub fn point_out(&self, ranges: Vec<Range<usize>>) {
-        let revision = self.paper.revision.get_untracked();
+        let revision = self.file.revision.get_untracked();
         self.pointed_out.show(ranges.into_iter().map(|range| Mark { range, revision }).collect());
     }
 
@@ -92,12 +156,11 @@ impl SourceView {
     fn paint_bands(&self, cx: &mut floem::context::PaintCx, size: Size) {
         let marks = self.pointed_out.marks();
         let strength = self.pointed_out.strength();
-        let editor = self.editor.borrow();
-        let (Some(editor), false) = (editor.as_ref(), marks.is_empty()) else { return };
-        self.paper.revision.track();
+        let (Some(editor), false) = (self.editor(), marks.is_empty()) else { return };
+        self.file.revision.track();
         let view = editor.viewport.get();
         for mark in marks {
-            let Ok(range) = self.paper.log().translate(mark.range, mark.revision) else { continue };
+            let Ok(range) = self.file.log().translate(mark.range, mark.revision) else { continue };
             let (first, last) = (editor.line_of_offset(range.start), editor.line_of_offset(range.end));
             editor.screen_lines.with(|lines| {
                 for line in lines.iter_line_info() {
@@ -121,10 +184,22 @@ impl SourceView {
 /// learns where lines wrap as it shows them, so the place is checked again in
 /// the next frames.
 pub fn bring_into_view(editor: Editor, passage: Range<usize>, checks: u32) {
+    bring_soon(editor, passage, checks, 20);
+}
+
+fn bring_soon(editor: Editor, passage: Range<usize>, checks: u32, patience: u32) {
+    if !is_there(&editor) {
+        return;
+    }
     let row = f64::from(editor.line_height(0));
     let top = |offset: usize| editor.vline_of_offset(offset, CursorAffinity::Forward).get() as f64 * row;
     let (start, end) = (top(passage.start), top(passage.end) + row);
     let view = editor.viewport.get_untracked();
+    if view.is_zero_area() && patience > 0 {
+        // It was opened just now and has no size yet.
+        Timer::next_frame(move || bring_soon(editor, passage, checks, patience - 1));
+        return;
+    }
     let above = ((view.height() - (end - start)) / 3.0).max(row).round();
     let target = ((start - above) / row).floor().max(0.0) * row;
     let first = checks == 4;
@@ -134,7 +209,7 @@ pub fn bring_into_view(editor: Editor, passage: Range<usize>, checks: u32) {
         return;
     }
     if checks > 1 {
-        Timer::next_frame(move || bring_into_view(editor, passage, checks - 1));
+        Timer::next_frame(move || bring_soon(editor, passage, checks - 1, 0));
     }
 }
 
@@ -147,9 +222,18 @@ pub struct Place {
     /// Where the first line in view starts, and how much of it is above.
     top: Cell<Option<(usize, f64)>>,
     returning: Cell<bool>,
+    /// The place is from before there was an editor.
+    is_given: Cell<bool>,
 }
 
 impl Place {
+    fn start_at(&self, top: usize, above: f64) {
+        self.top.set(Some((top, above)));
+        self.is_given.set(true);
+        // Until then nothing else is noted.
+        self.returning.set(true);
+    }
+
     pub fn keep(self: &Rc<Self>, editor: Editor, document: &TextDocument, shown: Memo<bool>) {
         // Floem says so once it has scrolled to the caret, and before it paints.
         let (place, edited) = (self.clone(), editor.clone());
@@ -175,7 +259,8 @@ impl Place {
         let place = self.clone();
         Effect::new(move |before: Option<bool>| {
             let now = shown.get();
-            if now && before == Some(false) {
+            if now && (before == Some(false) || place.is_given.get()) {
+                place.is_given.set(false);
                 place.returning.set(true);
                 Effect::untrack(|| place.go_back(&editor, 8));
             }
@@ -200,7 +285,8 @@ impl Place {
     /// far as the caret needs.
     fn stay(self: &Rc<Self>, editor: &Editor, frames: u32) {
         const FAR: usize = 200;
-        let (Some((offset, above)), true) = (self.top.get(), self.returning.get()) else { return self.leave() };
+        let returning = self.returning.get() && is_there(editor);
+        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.leave() };
         let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
         let offset = offset.min(editor.text().len());
         let (first, last) = (editor.line_of_offset(offset), editor.line_of_offset(caret.offset()));
@@ -228,7 +314,8 @@ impl Place {
 
     /// The size comes back within a few frames, and the wrapping with it.
     fn go_back(self: &Rc<Self>, editor: &Editor, frames: u32) {
-        let (Some((offset, above)), true) = (self.top.get(), self.returning.get()) else { return self.leave() };
+        let returning = self.returning.get() && is_there(editor);
+        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.leave() };
         let view = editor.viewport.get_untracked();
         if view.width() > NARROW {
             let offset = offset.min(editor.text().len());
@@ -263,23 +350,24 @@ pub fn follow_settings(editor: &Editor, place: &Rc<Place>, style: impl Fn() -> R
 const NARROW: f64 = 40.0;
 
 /// `shown` tells whether the source is in sight.
-pub fn view(session: Rc<Session>, shown: Memo<bool>) -> impl IntoView {
-    let source = session.source.clone();
+pub fn view(source: Rc<SourceView>, shown: Memo<bool>) -> impl IntoView {
+    let painted = source.clone();
     Stack::vertical()
         .children((
-            conflict(&session.paper),
+            conflict(&source.file),
             Stack::new()
                 .children((
-                    Canvas::new(move |cx, size| source.paint_bands(cx, size)).style(|s| s.absolute().size_full()),
-                    editor(&session, shown),
+                    Canvas::new(move |cx, size| painted.paint_bands(cx, size)).style(|s| s.absolute().size_full()),
+                    editor(&source, shown),
                 ))
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_height(0.0).width_full()),
         ))
         .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-fn editor(session: &Rc<Session>, shown: Memo<bool>) -> impl IntoView + use<> {
-    let paper = session.paper.clone();
+fn editor(source: &Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
+    let (file, kind) = (source.file.clone(), source.kind);
+    let is_tex = kind.get_untracked() == Kind::Tex;
     let keys = KeypressMap::default();
     let editor = TextEditor::with_key_handler("", move |editor, pressed: &KeypressKey| {
         let control = pressed.modifiers.ctrl();
@@ -292,8 +380,8 @@ fn editor(session: &Rc<Session>, shown: Memo<bool>) -> impl IntoView + use<> {
             _ => keys.handle_keypress(editor, pressed),
         }
     })
-    .use_doc(paper.document())
-    .styling(LatexStyle::new(paper.document()))
+    .use_doc(file.document())
+    .styling(LatexStyle::new(file.document(), is_tex))
     .editor_style(|s| {
         s.gutter_dim_color(theme::subtle())
             .gutter_accent_color(theme::text())
@@ -308,12 +396,22 @@ fn editor(session: &Rc<Session>, shown: Memo<bool>) -> impl IntoView + use<> {
             .scroll_beyond_last_line(true)
             .smart_tab(true)
     });
-    session.source.editor.replace(Some(editor.editor().clone()));
-    let document = paper.document();
-    session.source.place.keep(editor.editor().clone(), &document, shown);
-    follow_settings(editor.editor(), &session.source.place, move || Rc::new(LatexStyle::new(document.clone())));
-    undo::by_place(editor.editor(), &paper.document());
-    keep_caret(editor).accessible_label("LaTeX source").style(|s| {
+    source.editor.replace(Some(editor.editor().clone()));
+    source.begin(editor.editor());
+    let document = file.document();
+    source.place.keep(editor.editor().clone(), &document, shown);
+    let styling = move || Rc::new(LatexStyle::new(document.clone(), kind.get_untracked() == Kind::Tex));
+    let (named, place, again) = (editor.editor().clone(), source.place.clone(), styling.clone());
+    Effect::new(move |before| {
+        let now = kind.get();
+        if before.is_some_and(|before| before != now) {
+            Effect::untrack(|| place.hold(&named, || named.update_styling(again())));
+        }
+        now
+    });
+    follow_settings(editor.editor(), &source.place, move || styling());
+    undo::by_place(editor.editor(), &file.document());
+    keep_caret(editor).accessible_label(if is_tex { "LaTeX source" } else { "Text" }).style(|s| {
         s.absolute()
             .size_full()
             .color(theme::text())
@@ -338,7 +436,7 @@ pub fn conflict(file: &Rc<OpenFile>) -> impl IntoView + use<> {
             let changed = trouble == SaveState::ChangedOnDisk;
             let message = match trouble {
                 SaveState::Failed(reason) => format!("Not saved. {reason}"),
-                _ => format!("{} changed on disk. Autosave is paused.", paper.name),
+                _ => format!("{} changed on disk. Autosave is paused.", paper.name()),
             };
             let (theirs, mine, again) = (paper.clone(), paper.clone(), paper.clone());
             vec![

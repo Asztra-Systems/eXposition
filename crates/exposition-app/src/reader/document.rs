@@ -46,7 +46,8 @@ pub struct Document {
 impl Document {
     pub fn of_build(build: Arc<Build>) -> Self {
         let sizes = build.pages.iter().map(|page| (page.width, page.height)).collect();
-        let fingerprint = ContentHash::of(build.source.as_bytes()).to_string();
+        let sources: Vec<String> = build.sources.iter().map(|source| source.hash.to_string()).collect();
+        let fingerprint = ContentHash::of(sources.join("\n").as_bytes()).to_string();
         Self::new(Source::Build(build), sizes, fingerprint)
     }
 

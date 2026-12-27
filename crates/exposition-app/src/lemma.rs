@@ -765,7 +765,7 @@ fn changes(session: &Rc<Session>, response: &Rc<Response>) -> impl IntoView + us
             })
     };
     let list = set.with_untracked(|set| set.changes().to_vec());
-    let title = format!("{} edits in {}", list.len(), session.paper.name);
+    let title = format!("{} edits in {}", list.len(), session.paper.name());
     let rows: Vec<_> = list
         .iter()
         .enumerate()
@@ -969,7 +969,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     // Below a Lean file the answer needs the room more.
     let panes = session.panes;
     let small = Memo::new(move |_| !panes.is_lemma_expanded() && panes.front.with(Option::is_some));
-    let attached = conversation.attached;
+    let (attached, refused) = (conversation.attached, conversation.refused);
     let busy = conversation.busy;
     let keys = KeypressMap::default();
     let send = session.clone();
@@ -1042,6 +1042,19 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
         let paper = session.paper.clone();
         Stack::horizontal()
             .children(move || {
+                if let Some(reason) = refused.get() {
+                    return vec![
+                        Stack::horizontal()
+                            .children((
+                                icon(icon::INFO, 14.0, theme::subtle),
+                                Label::new(reason).style(|s| s.color(theme::muted()).min_width(0.0).text_ellipsis()),
+                                icon_button(icon::X, "Dismiss", move || refused.set(None)),
+                            ))
+                            .style(|s| {
+                                s.gap(7.0).height(28.0).min_width(0.0).padding_left(8.0).items_center().font_size(12.5)
+                            }),
+                    ];
+                }
                 let Some(passage) = attached.get() else { return Vec::new() };
                 paper.revision.track();
                 let place = conversation.place(&passage);

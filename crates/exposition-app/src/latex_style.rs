@@ -15,11 +15,13 @@ use crate::theme;
 pub struct LatexStyle {
     document: Rc<dyn Document>,
     family: Vec<FamilyOwned>,
+    /// Plain text has the same font and no colours.
+    is_tex: bool,
 }
 
 impl LatexStyle {
-    pub fn new(document: Rc<dyn Document>) -> Self {
-        Self { document, family: theme::families(theme::MONO) }
+    pub fn new(document: Rc<dyn Document>, is_tex: bool) -> Self {
+        Self { document, family: theme::families(theme::MONO), is_tex }
     }
 }
 
@@ -47,7 +49,7 @@ impl Styling for LatexStyle {
     fn apply_attr_styles(&self, _: EditorId, _: &EditorStyle, line: usize, default: Attrs, attrs: &mut AttrsList) {
         attrs.clear_spans();
         let text = self.document.rope_text();
-        if line > text.last_line() {
+        if !self.is_tex || line > text.last_line() {
             return;
         }
         for (range, kind) in tokens(&text.line_content(line)) {

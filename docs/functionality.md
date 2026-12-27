@@ -2,9 +2,40 @@
 
 What the prototype does today. For limits and untested areas, see [capabilities.md](capabilities.md).
 
+## Projects
+
+A project is a folder. eXposition opens it in place and adds nothing to it. What it remembers about the project is in your own data folder.
+
+Started without a file or folder, the window begins with these:
+
+- **Resume** goes on with the project that was open last. The others are listed below it, each with the folder it is in. The cross takes a project off the list and leaves the folder alone. A project that is no longer where it was can be found with **Locate…**, or removed.
+- **New paper** asks for a name and a place. It makes one folder with a short `main.tex` that compiles, and selects the place to begin writing. If there is something of that name already, nothing is changed.
+- **Open folder** takes any folder: a paper, notes, or an empty one.
+- **Open file** takes a paper, a PDF or a Lean file. A paper is opened with its folder. A PDF is opened alone, for reading.
+
+Nothing is compiled, and neither Lean nor Lemma is started, before you choose. The menu at the project's name has the same choices, the last few projects and **Close project**. If you cancel or if something cannot be opened, the project you have stays open.
+
+Leaving a project saves its files first. If a file cannot be saved, or if there is a message to Lemma that you have not sent, you are asked and can stay. Nothing of one project goes along to the next: no selection, no message, no pages.
+
+### The main document
+
+A paper can consist of many files, and LaTeX is given one of them. The list of files marks it with **main**.
+
+- A file named when you start the application is the main document. So is the one you chose the last time.
+- Otherwise it is `main.tex` in the folder itself, or else the only file there that contains `\documentclass`.
+- If there are several, you are asked which one, and none is compiled until you answer. You can also go on without choosing.
+- A document in a folder below can be chosen with **Choose the main document…**, or with **Set as main document** in the menu of a file.
+- If it is gone, the window says so and offers to choose another. It never takes another by itself.
+
+Opening other files does not change the main document. LaTeX runs in the folder of the main document, so paths in `\input` count from there.
+
+### Coming back
+
+A project opens again with its main document, its source tabs in their order, the caret in each, the folders that were open in the list, the layout and the place on the pages. Files that are gone are left out. PDFs and Lean files are not opened again, and neither is what you had not sent to Lemma. The undo history is not kept.
+
 ## The window
 
-The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. The work area has a tab for the paper's source, for every open Lean file and for every PDF opened for reading. Lemma can be shown below the tabs, or in their place.
+The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. The work area has a tab for the main document, for every other source file you open, for every open Lean file and for every PDF opened for reading. Two files of the same name show the folder they are in. Lemma can be shown below the tabs, or in their place.
 
 Each of these can be put away and brought back with a key, with a button at the top right, or in the **View** menu. Something always stays: either the tabs or Lemma. Hiding, switching or resizing anything keeps the document, its undo history, the conversation, the unsent message, the caret and the reading position. It starts no build, no Lean and no request.
 
@@ -16,9 +47,12 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Ctrl+E | Give Lemma the place of the tabs, or go back |
 | Ctrl+I | Show or hide InfoView |
 | Ctrl+, | Open or close Settings |
+| Ctrl+P | Find a file of the project by name or path |
 | F6, Shift+F6 | Go to the next or the previous part of the window |
 | Up, Down, Enter | Choose and open a file, while the list of files has the keyboard |
-| Escape | Close the menu or Settings |
+| Right, Left | Open or close a folder there |
+| F2, Delete | Rename or delete what is chosen there |
+| Escape | Close the menu, the question, the search for a file or Settings, or give up a name |
 | Ctrl+S | Save now |
 | Ctrl+O | Open a PDF to read |
 | Ctrl+Q | Quit eXposition and Lemma |
@@ -44,11 +78,12 @@ Each of these can be put away and brought back with a key, with a button at the 
 
 - **For each paper:** which parts are shown, how large they are, and where InfoView is. Two papers with the same file name are kept apart. A new paper starts with the usual arrangement. Lean files without a paper share one.
 - **For the application:** the theme, the text size, and the window's place, size and whether it was maximized. It never opens minimized, in full screen or where no monitor can show it.
-- **Not remembered:** open tabs, PDFs and Lean files. What you name when you start the application decides what is open.
+- **For each project:** see [Coming back](#coming-back).
+- **Not remembered:** open PDFs and Lean files.
 
 **View**, then **Reset Layout**, gives the paper in front the usual arrangement and leaves everything else alone. **Restore appearance defaults** in Settings is for the theme and the text size.
 
-All this is in `preferences.json` in your data folder. If a part of it cannot be read, that part starts anew. If it cannot be written, everything else goes on.
+The layouts and settings are in `preferences.json` in your data folder, the projects in `projects.json`. If a part of it cannot be read, that part starts anew. If it cannot be written, everything else goes on.
 
 ### Settings
 
@@ -65,26 +100,40 @@ One undo takes back what was typed in one place without a pause of a second. An 
 
 ## Files
 
-- The explorer lists the open folder. LaTeX byproducts and hidden files are left out.
-- `.tex` and `.lean` files can be edited, and PDFs can be read. Other files are listed but cannot be opened.
-- Opening a folder opens its `main.tex`, or the only file in it that contains `\documentclass`.
+- The list shows the folder of the project, folders first. LaTeX byproducts, and files and folders whose name begins with a dot, are left out. That includes `.git` and `.lake`.
+- LaTeX and Lean files, `.md`, `.txt` and `.bib` can be edited, and PDFs can be read. Everything else is shown in grey. It is never read, but can be shown in File Explorer.
+- What another program changed in the folder appears when you come back to the window, or after **Refresh**.
+- Rest the pointer on a file or a tab for its path.
+- **Ctrl+P** finds files by parts of the name or path, such as `open pro` for `chapters/open/proof.tex`. Escape returns to where you were.
+
+### Arranging files
+
+**New file** and **New folder** put the new one into the chosen folder, or beside the chosen file. A name without an ending gets `.tex`. The other actions are in the menu that a right-click opens: **Rename**, **Move to…**, **Delete** and **Reveal in File Explorer**.
+
+- Nothing is ever overwritten. If the name is taken, or Windows does not allow it, the reason is shown and you can type another.
+- An open file is saved before it is renamed or moved. It stays open where it was, and Ctrl+Z still takes back what you did before. A Lean file, or one whose new name is not that of a text, has to be opened again, which begins a new undo history. You are asked before that happens.
+- **LaTeX files that refer to the old path are not changed.** The window says so. If the paper no longer compiles, the error leads to the line, and the last good pages stay until it is corrected.
+- **Delete** asks first and then uses the Recycle Bin of Windows. If it is not certain that you could restore it from there, nothing is deleted, and you can go to it in File Explorer. That is so without a bin, with one that is switched off, too small or too full, in network folders and on removable media. If something cannot be deleted, it stays open as it was.
+- The main document, and a folder that contains it, cannot be renamed, moved or deleted here while the paper is built from it. The window says so.
+- A file that is in use by another program or another window is left alone, with the reason.
+- Links to other folders are shown, but eXposition neither looks into them nor changes them.
 
 ## Saving
 
 - The text is saved 400 ms after you stop typing, and at least about every 2 seconds while you keep typing.
 - Saves run in the background. If you type during a save, the newer text is saved next.
 - A save replaces the file in one step, so another program never reads half a file. Line endings and a byte order mark are kept.
-- If another program changes the file, autosave stops and asks. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
+- If another program changes an open file, you are asked as soon as you come back to the window, and autosave stops for it. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
 - Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
-- A paper or Lean file can be open in one window at a time.
-- All of this holds for Lean files as well.
+- A file can be open in one window at a time.
+- All of this holds for chapters, notes and Lean files as well. Ctrl+S and Ctrl+Z belong to the file that has the keyboard.
 
 ## The paper
 
-- Every save starts a build with `pdflatex` in the background. Edits made during a build lead to one more build, of the newest text.
+- Saving the main document, or a file that it is made from, starts a build with `pdflatex` in the background. It always builds the main document: a chapter is never compiled alone. Edits made during a build lead to one more build, of the newest text. Saving a note that the paper does not use, or going to another tab, builds nothing.
 - Generated files go to `%LOCALAPPDATA%\eXposition Native`, or to the folder that `EXPOSITION_STATE` names, not beside your paper.
-- The same text is compiled once, whether the window or Lemma asks for it. Opening a paper again uses the last result. **Rebuild** and the arrow above the pages always compile.
-- If a build fails, the last good pages stay, marked as from an earlier revision, with the errors listed. Clicking an error goes to its line. The pages are also there when you open a paper that does not compile, but they lead to no source until it does.
+- The same text is compiled once, whether the window or Lemma asks for it. Opening a paper again uses the last result if every file it was made from is unchanged. **Rebuild** and the arrow above the pages always compile.
+- If a build fails, the last good pages stay, marked as from an earlier revision, with the errors listed. Clicking an error opens the file it is in, at its line. The pages are also there when you open a paper that does not compile, but they lead to no source until it does.
 - A late result never replaces a newer one. Pages and their link to the source always change together.
 - After a rebuild the page stays where you were reading.
 - The pages are read like any other PDF. See the next section.
@@ -130,8 +179,9 @@ In your own paper, the way back survives a rebuild: each place is carried to the
 
 - Drag across text on the page to select it. The selection joins your next message to Lemma, with its file, its source lines and the revision the page was built from. The **×** beside it leaves it out.
 - Only passages of your own paper go to Lemma. A selection in another PDF stays there, and does not replace the one Lemma has.
-- Double-click a passage to show its source, highlighted for a moment. If you have edited since the build, the place is moved along with your edits.
-- If a place on the page has no certain source, nothing in the source moves.
+- Double-click a passage to open the file it comes from and show its source, highlighted for a moment. If you have edited that file since the build, the place is moved along with your edits.
+- If a place on the page has no certain source, nothing in the source moves. The window says why: the text is generated, the file is outside the project, or the pages are older than the source.
+- Lemma works on the main document. If you ask it about a passage of a chapter, the window says that this is not possible yet, and keeps your message.
 
 ## Lean
 
@@ -227,7 +277,7 @@ The long answer has parts that no real answer has yet:
 
 Each request is written down before it is sent, and Lemma writes down that it accepted a request before it confirms it or acts on it. A request that arrives twice is carried out once.
 
-**The window closes or crashes.** Lemma goes on. It makes the edits in the saved file, after finding both passages in it again, and compiles the paper. When you open the paper again, the conversation is there with its one response. **Undo changes** works on it and keeps what you wrote since. Ctrl+Z does not reach back to before the window closed.
+**The window closes or crashes.** Lemma goes on. It makes the edits in the saved file, after finding both passages in it again, and compiles the paper. When you open the paper again, with **Resume** or from the icon, the conversation is there with its one response. **Undo changes** works on it and keeps what you wrote since. Ctrl+Z does not reach back to before the window closed.
 
 **The window is open but does not answer.** Lemma leaves the file alone and waits, because the window may hold text that is not saved.
 

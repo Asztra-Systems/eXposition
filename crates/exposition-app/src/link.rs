@@ -3,7 +3,7 @@
 //! Connecting, reading and starting Lemma happen on threads of their own. What
 //! comes of it arrives on the UI thread as [`News`], in order.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +50,7 @@ pub struct Link {
     to: RefCell<Option<Arc<Sender>>>,
     /// What waits for the connection.
     waiting: RefCell<Vec<ToLemma>>,
+    has_left: Cell<bool>,
     news: mpsc::Sender<News>,
 }
 
@@ -63,6 +64,7 @@ impl Link {
             status: scope.create_rw_signal(Status::Away),
             to: RefCell::default(),
             waiting: RefCell::default(),
+            has_left: Cell::new(false),
             news,
         });
         let this = link.clone();
@@ -81,6 +83,9 @@ impl Link {
 
     fn note(&self, news: &News) {
         match news {
+            // It was being made when the paper was closed.
+            News::Connected(to) if self.has_left.get() => _ = to.send(&ToLemma::Leave),
+            _ if self.has_left.get() => {}
             News::Connected(to) => {
                 for message in self.waiting.take() {
                     let _ = to.send(&message);
@@ -129,8 +134,21 @@ impl Link {
         });
     }
 
+    /// Tell Lemma that this window is done with the paper. Lemma ends the
+    /// connection, and nothing is made of what still arrives.
+    pub fn leave(&self) {
+        self.has_left.set(true);
+        self.waiting.take();
+        if let Some(to) = self.to.take() {
+            let _ = to.send(&ToLemma::Leave);
+        }
+    }
+
     /// Send now, or as soon as the connection being made is there.
     pub fn send(&self, message: ToLemma) {
+        if self.has_left.get() {
+            return;
+        }
         match &*self.to.borrow() {
             Some(to) => {
                 // If it is broken, the news of that is on its way.

@@ -15,7 +15,7 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Keep the last good pages when a build fails, and list the errors | Test, driven |
 | Show them also when a paper that does not compile is opened | Test, driven |
 | Compile the same text once, whoever asks first | Test, process test, driven |
-| Refuse a paper that is open in another window, and say so | Driven |
+| Refuse a paper that is open in another window, and say so | Test, driven |
 | Combine edits into one waiting build; drop late results | Test |
 | Select a theorem on the page and get its source | Test, driven |
 | Double-click a passage to show its source | Driven |
@@ -30,6 +30,43 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | One undo for what was typed in one place, also in the paper's source | Test, driven |
 | Keep caret and scroll position of an editor that is out of sight | Driven |
 | Leave the text of the source where it is while typing, however far down in a long paper | Test, driven |
+
+### Projects and files
+
+Checked with small manuscripts of three to five files, two of them with the same name, and with a generated project of 5,001 LaTeX files beside 20,000 excluded ones.
+
+| Capability | Checked by |
+|---|---|
+| Start without a project, compile nothing, and start neither Lean nor Lemma | Test, driven |
+| Make a paper in a folder of its own; change nothing if the name is taken or not allowed | Test, driven |
+| Open a folder with a paper, with notes only, or with nothing in it, and add nothing to it | Test, driven |
+| Ask for the main document when there are several, keep the choice, and never replace one that is gone or cannot be read | Test, driven |
+| Build the paper after an edit in a chapter, with `main.tex` unchanged to the byte: one build for one edit | Test, driven, by the record of what was started |
+| Build nothing for another tab, or for a note that the paper does not use | Test, driven |
+| Double-click the same sentence on two pages and get the right one of two `proof.tex` | Test, driven |
+| Follow a place through edits of its own file only, and say why when there is no certain place | Test, driven |
+| Never show or use again a build whose files changed while it ran, traded places, or came while they were missed | Test, with files changed while LaTeX was kept busy |
+| Lead from an error to the file and line | Test, driven |
+| The same after lines were put above it | Test |
+| Keep the last good pages through a broken chapter and a renamed folder, and show the new ones after the repair | Driven |
+| Rename and move files and folders, also with something open and unsaved in them, with nothing written to the old path later | Test, driven |
+| Refuse names that are taken, not allowed by Windows or outside the project | Test, driven |
+| Leave a file alone that another program or another window holds | Test, driven |
+| Delete to the Recycle Bin after a question, files and folders | Driven with the real bin, before the check of the result was added. Since then test and driven, with a stand-in |
+| Leave alone what cannot certainly be restored: no bin, a bin that is off, too small or too full, a network folder, a path that is too long, or anything that cannot be measured | Test of each decision, with results as Windows would give them. A network path without a bin: tried with Windows itself, for a file and a folder |
+| Call something deleted only if Windows names it in the bin; say so if it is gone and not there | Test |
+| Keep text, caret, undo and redo of an open file through a new name, another folder, or a deletion that is refused, and save to the new place | Test, driven |
+| Ask before the undo history of a file is lost by a rename or a move | Test, driven |
+| Bring the table of contents up to date in the same build that changes a heading or its page | Test, driven |
+| Lead from each of 168 sentences in a manuscript of 106 pages and 26 files to the right file, seven of them called `proof.tex`, and back | Test with that manuscript |
+| Show the final text of every chapter after twelve quick edits in three of them | Driven |
+| Open a project of several files again from the icon, with its tabs, page and conversation, and compile nothing | Driven |
+| Show links to other folders without entering or changing them | Test, driven |
+| Notice that another program changed an open file when the window is used again, and ask | Test, driven |
+| Find files by name and path | Test, driven |
+| Come back to the same tabs, caret, folders, layout and page, without compiling again | Test, driven |
+| Keep two projects apart; ask before a message to Lemma is left behind | Test, driven |
+| Find a project that was moved, or take it off the list | Driven |
 
 ### The window
 
@@ -135,6 +172,7 @@ Only in the demonstration, which is not part of a build without debug assertions
 | Capability | Checked by |
 |---|---|
 | Open, write, save, typeset and navigate with no Lemma running | Driven |
+| End Lemma after it wrote and before it said so: opening the sample again finds the change, sends nothing and copies nothing | Driven |
 | Crash the window before the request is confirmed: Lemma corrects and compiles once, and the paper opens with one response that can be undone | Driven |
 | Carry out a request once, however often it arrives | Test, process test |
 | Close the window during a request and return to it from the icon | Driven |
@@ -174,6 +212,26 @@ The conversation, on the same machine and on 26 December with a development buil
 
 Every frame paints the whole window. The dots are held to about 50 frames in a second for that reason. A hop and the figure are drawn at the full rate of the screen, a hop in about 90 frames. At rest the window paints twice in a second, for the caret. Memory grew by about half a megabyte for each exchange. Typing took 3 to 5 ms for a key and a step of resizing 50 to 55 ms, no more than before.
 
+Projects, measured on 27 December with development builds. The time from starting the program to starting LaTeX, four times each:
+
+| | Version before | This one |
+|---|---|---|
+| Two small files | 103 to 105 ms | 106 to 136 ms |
+| 5,001 files beside 20,000 excluded ones | 105 to 111 ms | 108 to 126 ms |
+
+In the large project, each letter typed into the search for a file, each step in the list and a refresh were answered within 21 ms, which is about a frame of the script's own waiting. Changing to it from another project took about 40 ms, and used the pages that were there. The version before had no search and could not change projects, so there is nothing to compare these with.
+
+A generated manuscript of 106 pages in 26 files, with 168 theorems and references between its chapters, on the same day:
+
+| | |
+|---|---|
+| First build, three runs of LaTeX | 2.0 s |
+| From a saved sentence in a chapter to the new pages, one run | 0.54 s |
+| The same with a new section, two runs | 1.04 s |
+| Opening the project again with unchanged files, no run | 0.26 to 0.31 s |
+| Double-click on a page in three chapters, until the window answered | 14, 24 and 28 ms |
+| Keys and changes of file while builds were running | at most 27 ms |
+
 Lean, on the same machine as above and on 25 December, with the project described above:
 
 | | Time |
@@ -211,6 +269,7 @@ The window held about 0.4 GB.
 - The correction is offered only for the theorem in the sample paper.
 - It looks up the goal before the last step of a proof by tactics, and no other place. It writes no proofs.
 - It finds a theorem by reading the text, not by asking Lean. Names made by macros or attributes are not found.
+- It works on the main document only. A passage of a chapter cannot be sent to it.
 - It needs the window for a goal, because Lean belongs to the window.
 - One request at a time, and one conversation for each paper. A conversation cannot be cleared from the window.
 - Text that was not saved before a crash is lost: at most what was typed since the last save, about two seconds.
@@ -228,7 +287,10 @@ The window held about 0.4 GB.
 - The memory of Lean is not limited, and every file open in a tab adds to it.
 
 **Papers**
-- One file at a time. A paper that uses `\input` compiles, but only the opened file can be edited and linked to the page.
+- References in LaTeX are never rewritten. After a file is renamed or moved, `\input` and the like are yours to change.
+- The main document cannot be renamed, moved or deleted from the list while the paper is built from it. Close the project and use File Explorer.
+- A file that LaTeX only asks about, as with `\InputIfFileExists`, and that is made later, is not noticed until the next build. **Rebuild** helps.
+- Files over 4 MB, such as figures, count as unchanged when their size and time are.
 - `pdflatex` only. BibTeX and Biber are not run, so citations stay unresolved unless the bibliography is in the file.
 - Files must be UTF-8.
 - Builds stop after two minutes.
@@ -241,13 +303,13 @@ The window held about 0.4 GB.
 - A scanned page has no text to search or select. There is no text recognition.
 - PDFs with a password cannot be opened.
 - Links to other documents and to websites do nothing, on purpose.
-- Open PDFs are not opened again at the next start, but each remembers its place.
+- Open PDFs are not opened again with a project, but each remembers its place.
 - A PDF is held in memory as a whole while it is open.
 - Animation, sound, video and scripts in a PDF are ignored.
 
 **Editor**
 - No search and no spelling check. Suggestions exist for Lean only.
-- Undo history is lost when the application closes.
+- Undo history is lost when the application or the project closes. It also is when an open Lean file is renamed or moved, or when a file gets a name that is not text; you are asked first.
 - Mathematics in Lemma's messages is set in one line, with simple superscripts and subscripts. Fractions and displayed formulas are not supported. The equation in the demonstration is a picture made beforehand.
 - Mathematics in your own messages is shown as you typed it.
 
@@ -257,6 +319,8 @@ The window held about 0.4 GB.
 
 **Interface**
 - Settings are the theme and the text size. The theme does not follow Windows.
+- Files are moved with the menu, not by dragging, and one at a time. There is no undo for it, but deleted files can be restored from the Recycle Bin.
+- After a project was moved and found again with **Locate…**, its tabs come back, but its layout and its place on the pages start anew.
 - The files are always on the left and the typeset paper on the right. Parts cannot be moved elsewhere or into windows of their own.
 - Shortcuts cannot be changed.
 - Two windows share the preferences. What was changed last counts at the next start.
@@ -274,7 +338,9 @@ The window held about 0.4 GB.
 - Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
 - More than two Lean projects at once, and long work in two.
 - Long papers, beyond building and scrolling one of 90 pages made of plain text.
-- The system's folder dialog, which opens from the explorer.
+- Manuscripts of many chapters by real authors. The long one here was generated, in English, and uses few packages. Projects on a slow disk.
+- Deleting something larger than the Recycle Bin, which could empty the one of whoever tries it. It is refused before Windows is asked.
+- Paths longer than 260 characters.
 - Release builds and installation.
 - Signing out or shutting down Windows during a request, and losing power.
 - Two Windows accounts signed in at once.

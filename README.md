@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -27,21 +27,34 @@ The first build compiles Floem and takes a few minutes. Later builds take second
 
 | To | Do this |
 |---|---|
-| Open the sample paper as you left it | `target\debug\exposition.exe` |
-| Start over with a new copy of it | `target\debug\exposition.exe --fresh-demo` |
-| Open your own paper or its folder | `target\debug\exposition.exe C:\path\to\paper.tex` |
+| Begin a paper, open a folder, or go on with one | `target\debug\exposition.exe` |
+| Open a folder at once | `target\debug\exposition.exe C:\path\to\folder` |
+| Open a paper, with this file as its main document | `target\debug\exposition.exe C:\path\to\paper.tex` |
+| Try the sample paper, in a new copy | `target\debug\exposition.exe --fresh-demo` |
+| Open that copy as you left it | `target\debug\exposition.exe --demo` |
 | Read a PDF, with nothing else open | `target\debug\exposition.exe C:\path\to\article.pdf` |
 | Read a PDF beside your paper | Click it in the list of files, or press Ctrl+O and choose it from anywhere |
 | Open a Lean file without a paper | `target\debug\exposition.exe C:\path\to\project\File.lean` |
 | Close the window and let Lemma finish | Close it with **×**. While Lemma runs without a window, its icon is in the notification area, often behind the **^** arrow. |
-| Come back | Start `exposition.exe` again, or right-click the icon and choose **Open eXposition** |
+| Come back | Start `exposition.exe` and press **Resume**, or right-click the icon and choose **Open eXposition** |
 | End both programs | **Quit eXposition** at the top right, Ctrl+Q, or the icon's menu |
 
 Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
 
-Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages, the place where you left each PDF, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder.
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder.
 
 eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for `pdflatex`.
+
+## Write a paper of several files
+
+1. Start `exposition.exe` and choose **New paper**. Give it a name. You get one folder with a `main.tex` in it, the place to write is selected, and the pages appear beside it.
+2. Click **New folder** above the list of files and call it `chapters`. With it chosen, click **New file** and call it `first`. It becomes `first.tex`. Write a paragraph in it.
+3. In `main.tex`, write `\input{chapters/first}` before `\end{document}`. The pages show the chapter.
+4. Go on writing in the chapter. The paper is built again each time, although `main.tex` stays as it is. Double-click a sentence on the page: it opens the file that the sentence is in.
+5. Press Ctrl+P and type part of a name to go to another file.
+6. Press Ctrl+Q. Start `exposition.exe` again and press **Resume**: the same tabs are open, with the caret, the open folders and the page where they were.
+
+A folder you already have is opened with **Open folder**. Nothing is added to it.
 
 ## Try the demo
 
@@ -116,7 +129,7 @@ Select the theorem and send **Add the missing hypothesis and correct the proof.*
 Stop-Process $app -Force
 Remove-Item $hold
 Start-Sleep 5
-Start-Process target\debug\exposition.exe
+Start-Process target\debug\exposition.exe --demo
 ```
 
 The paper is corrected and typeset, your sentence is in it, and the response offers **Undo changes**.
@@ -125,9 +138,9 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 
 | Crate | Contents |
 |---|---|
-| `exposition-app` | The window, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
+| `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
-| `exposition-workspace` | What both need: files, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the client of Lean's language server, which only the window uses. No interface code. |
+| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the client of Lean's language server, which only the window uses. No interface code. |
 
 ```
 cargo check --workspace --all-targets
@@ -144,6 +157,8 @@ cargo test -p exposition-workspace --test lean
 The `automation` feature of `exposition-app` serves the window to a local driver on a loopback port, for development only. It is off by default. Turning it on or off rebuilds Floem, which takes about a minute.
 
 Tests never use your own `%LOCALAPPDATA%\eXposition Native`. A desktop built with `automation` does not start unless `EXPOSITION_STATE` names a folder, and neither does `lemma.exe`, which gets the folder from the desktop. Only the normal desktop falls back to yours.
+
+Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. Everything in `cargo test` works in folders that it makes among the temporary files. The tests of the window and the unit tests of `exposition-workspace` cannot write elsewhere.
 
 ## Third-party material
 

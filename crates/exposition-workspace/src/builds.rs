@@ -8,7 +8,7 @@
 //! those of the newest one, so only that one can be used again.
 
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -18,10 +18,12 @@ use crate::rehearsal::trace;
 use crate::state::{PaperId, State, StateError};
 use crate::tex::Diagnostic;
 
-/// Orders builds: by the revision they compile, then by when they started.
+/// Orders builds: by the request they answer, then by when they started. Any
+/// saved file of the manuscript makes a request, so the revision of the main
+/// document says nothing about the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ticket {
-    pub revision: u64,
+    pub request: u64,
     run: u64,
 }
 
@@ -53,19 +55,20 @@ pub struct BuildQueue {
 }
 
 impl BuildQueue {
-    /// Ask for a build of `revision`. Returns the ticket to start now; when
-    /// there is none, a build is running and should be cancelled.
-    pub fn request(&mut self, revision: u64) -> Option<Ticket> {
+    /// Ask for a build of what is saved now. Requests are numbered as they are
+    /// made. Returns the ticket to start now; when there is none, a build is
+    /// running and should be cancelled.
+    pub fn request(&mut self, request: u64) -> Option<Ticket> {
         if self.running.is_some() {
-            self.waiting = Some(self.waiting.unwrap_or(0).max(revision));
+            self.waiting = Some(self.waiting.unwrap_or(0).max(request));
             return None;
         }
-        Some(self.start(revision))
+        Some(self.start(request))
     }
 
-    fn start(&mut self, revision: u64) -> Ticket {
+    fn start(&mut self, request: u64) -> Ticket {
         self.runs += 1;
-        let ticket = Ticket { revision, run: self.runs };
+        let ticket = Ticket { request, run: self.runs };
         self.running = Some(ticket);
         ticket
     }
@@ -90,7 +93,7 @@ impl BuildQueue {
         let mut next = None;
         if self.running == Some(ticket) {
             self.running = None;
-            next = self.waiting.take().map(|revision| self.start(revision));
+            next = self.waiting.take().map(|request| self.start(request));
         }
         (verdict, next)
     }
@@ -99,9 +102,9 @@ impl BuildQueue {
         self.running.is_some()
     }
 
-    /// The revision whose pages are shown.
-    pub fn shown_revision(&self) -> Option<u64> {
-        self.shown.map(|ticket| ticket.revision)
+    /// The request whose pages are shown.
+    pub fn shown_request(&self) -> Option<u64> {
+        self.shown.map(|ticket| ticket.request)
     }
 
     /// Whether the newest judged build failed.
@@ -118,21 +121,46 @@ pub enum BuildOutcome {
     Discarded,
 }
 
-/// A file besides the paper that a build read from the paper's folder.
+/// A file besides the main document that a build read, or looked for in vain.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     path: PathBuf,
     /// Its size and time of change, or nothing when it is not there.
     stamp: Option<(u64, u128)>,
+    /// Two files can have the same size and time, and trade places. Large ones,
+    /// such as figures, are only told apart by those.
+    #[serde(default)]
+    content: Option<ContentHash>,
 }
+
+const LARGE: u64 = 4 * 1024 * 1024;
 
 impl Input {
     pub fn of(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), stamp: stamp(path) }
+        let stamp = stamp(path);
+        let is_read = stamp.is_some_and(|(size, _)| size <= LARGE);
+        let content = is_read.then(|| std::fs::read(path).ok()).flatten().map(|bytes| ContentHash::of(&bytes));
+        Self { path: path.to_path_buf(), stamp, content }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.stamp.is_some()
+    }
+
+    /// Whether it was certainly last changed before `time`. The clock that files
+    /// are dated by is less exact than the one that is asked for the time.
+    pub fn is_older_than(&self, time: SystemTime) -> bool {
+        const INEXACT: Duration = Duration::from_millis(50);
+        let time = (time - INEXACT).duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+        self.stamp.is_some_and(|(_, changed)| changed < time)
     }
 }
 
-fn stamp(path: &Path) -> Option<(u64, u128)> {
+pub(crate) fn stamp(path: &Path) -> Option<(u64, u128)> {
     let data = std::fs::metadata(path).ok()?;
     Some((data.len(), data.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
 }
@@ -141,14 +169,14 @@ fn stamp(path: &Path) -> Option<(u64, u128)> {
 const KEPT: i64 = 500;
 
 impl State {
-    /// The outcome of the newest build, if it was of this source with this
-    /// engine and nothing it read has changed since.
+    /// The outcome of the newest build with what it read, if it was of this
+    /// source with this engine and nothing it read has changed since.
     pub(crate) fn known_build(
         &self,
         paper: &PaperId,
         source: ContentHash,
         engine: &str,
-    ) -> Result<Option<BuildOutcome>, StateError> {
+    ) -> Result<Option<(BuildOutcome, Vec<Input>)>, StateError> {
         let row = |row: &rusqlite::Row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -163,8 +191,9 @@ impl State {
         let inputs: Vec<Input> = serde_json::from_str(&inputs)?;
         let same = built == source.to_string()
             && with == engine
-            && inputs.iter().all(|input| stamp(&input.path) == input.stamp);
-        Ok(if same { Some(serde_json::from_str(&outcome)?) } else { None })
+            && inputs.iter().all(|input| Input::of(&input.path) == *input);
+        let outcome: BuildOutcome = serde_json::from_str(&outcome)?;
+        Ok((same && outcome != BuildOutcome::Discarded).then_some((outcome, inputs)))
     }
 
     /// Note that a build starts, which makes the files of the last one stale.
@@ -224,9 +253,9 @@ mod tests {
         let (verdict, next) = queue.finished(first, Finished::Built);
         assert_eq!(verdict, Verdict::Ignore, "superseded pages are dropped");
         let latest = next.unwrap();
-        assert_eq!(latest.revision, 4);
+        assert_eq!(latest.request, 4);
         assert_eq!(queue.finished(latest, Finished::Built), (Verdict::Show, None));
-        assert_eq!((queue.shown_revision(), queue.is_busy()), (Some(4), false));
+        assert_eq!((queue.shown_request(), queue.is_busy()), (Some(4), false));
     }
 
     #[test]
@@ -236,10 +265,10 @@ mod tests {
         queue.finished(good, Finished::Built);
         let broken = queue.request(2).unwrap();
         assert_eq!(queue.finished(broken, Finished::Failed), (Verdict::Report, None));
-        assert_eq!((queue.shown_revision(), queue.has_failed()), (Some(1), true));
+        assert_eq!((queue.shown_request(), queue.has_failed()), (Some(1), true));
         let fixed = queue.request(3).unwrap();
         assert_eq!(queue.finished(fixed, Finished::Built), (Verdict::Show, None));
-        assert_eq!((queue.shown_revision(), queue.has_failed()), (Some(3), false));
+        assert_eq!((queue.shown_request(), queue.has_failed()), (Some(3), false));
     }
 
     #[test]
@@ -253,7 +282,7 @@ mod tests {
         // The old run reports again after the newer pages are shown.
         assert_eq!(queue.finished(broken, Finished::Failed), (Verdict::Ignore, None));
         assert_eq!(queue.finished(broken, Finished::Built), (Verdict::Ignore, None));
-        assert_eq!((queue.shown_revision(), queue.has_failed()), (Some(6), false));
+        assert_eq!((queue.shown_request(), queue.has_failed()), (Some(6), false));
     }
 
     #[test]

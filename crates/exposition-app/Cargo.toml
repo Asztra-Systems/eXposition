@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 # Serves the window to local automation (a loopback port and a token), for
 # driving and photographing the running application during development.
-automation = ["dep:floem_mcp"]
+automation = ["dep:floem_mcp", "exposition-workspace/disposable"]
 
 [dependencies]
 exposition-workspace.workspace = true
@@ -30,6 +30,7 @@ unicode-normalization.workspace = true
 floem_mcp = { workspace = true, optional = true }
 
 [dev-dependencies]
+exposition-workspace = { workspace = true, features = ["disposable"] }
 # The packer of Floem's renderer, to test that page tiles always fit it.
 rect_packer = "0.2.1"
 tempfile.workspace = true

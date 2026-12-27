@@ -11,8 +11,8 @@ pub mod pdf;
 pub mod synctex;
 pub mod toolchain;
 
-pub use engine::{Build, CancelFlag, Diagnostic, Engine, Job, Outcome};
+pub use engine::{Build, CancelFlag, Diagnostic, Engine, Job, Outcome, Place, Source};
 pub use log::Severity;
-pub use page::{PagePoint, PageSpan, SourceSpan};
+pub use page::{Anchor, PagePoint, PageSpan, SourceSpan};
 pub use pdf::{PageRect, RenderedPage};
 pub use toolchain::Toolchain;

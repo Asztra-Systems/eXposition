@@ -124,6 +124,12 @@ pub struct BackwardHit {
     pub line: u32,
 }
 
+/// Text in an unknown encoding, one character for each byte. On Windows the
+/// engine writes file names in the code page of the system.
+pub fn bytes_as_text(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| char::from(*byte)).collect()
+}
+
 /// TeX points → PDF points.
 const TEX_PT_TO_BP: f64 = 72.0 / 72.27;
 
@@ -135,14 +141,18 @@ impl SyncTex {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SyncTexError> {
-        let text = if bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut decoded = String::new();
-            flate2::read::MultiGzDecoder::new(bytes).read_to_string(&mut decoded)?;
-            decoded
+        let mut unpacked = Vec::new();
+        let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
+            flate2::read::MultiGzDecoder::new(bytes).read_to_end(&mut unpacked)?;
+            &unpacked
         } else {
-            String::from_utf8_lossy(bytes).into_owned()
+            bytes
         };
-        Self::parse(&text)
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::parse(text),
+            // Only file names can be anything else. See [`bytes_as_text`].
+            Err(_) => Self::parse(&bytes_as_text(bytes)),
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, SyncTexError> {

@@ -14,6 +14,7 @@
 //! bodies) has no source characters here, so it stays unmapped on the page.
 
 use std::ops::Range;
+use std::path::Path;
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -104,6 +105,13 @@ struct Ctx {
     force_visible: bool,
     /// Units are discarded (invisible arguments).
     hidden: bool,
+}
+
+/// Whether a file holds LaTeX text of a document, rather than macros or
+/// something generated.
+pub fn is_document(path: &Path) -> bool {
+    let extension = path.extension().map(|extension| extension.to_string_lossy().to_lowercase());
+    matches!(extension.as_deref(), Some("tex" | "ltx"))
 }
 
 pub fn parse(source: &str) -> SourceModel {

@@ -364,6 +364,12 @@ impl Reader {
         let start = Place { spot: Spot { page: 0, x: middle, y: -MARGIN }, aimed: 0, ..self.place() };
         match self.desk.views.find(&self.path) {
             Some(left) if left.fingerprint == document.fingerprint && left.place.spot.page <= last => left.place,
+            // The paper being written goes on where it was read, though something in
+            // it has changed since. Another PDF of the same name begins at its start.
+            Some(left) if document.build().is_some() => {
+                let page = left.place.spot.page.min(last);
+                Place { spot: Spot { page, ..left.place.spot }, aimed: page, ..left.place }
+            }
             Some(left) => Place { fit: left.place.fit, layout: left.place.layout, ..start },
             None => start,
         }

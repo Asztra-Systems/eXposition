@@ -69,6 +69,7 @@ impl State {
     }
 
     pub fn open(folder: &Path) -> Result<Arc<Self>, StateError> {
+        crate::fence::check(folder)?;
         fs::create_dir_all(folder.join("papers"))?;
         // Every process must see the same name for it.
         let folder = std::path::absolute(folder)?;

@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code))]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arranging;
 mod bubble;
 mod conversation;
 mod demo;
@@ -22,9 +23,14 @@ mod lemma;
 mod link;
 mod manuscript;
 mod mascot;
+mod menu;
 mod motion;
+mod opening;
+mod over;
+mod palette;
 mod paper;
 mod preferences;
+mod projects;
 mod prose;
 mod reader;
 mod reply;
@@ -32,8 +38,10 @@ mod session;
 mod settings;
 mod shell;
 mod source;
+mod sources;
 #[cfg(debug_assertions)]
 mod staged;
+mod start;
 mod theme;
 mod tiles;
 mod undo;
@@ -42,16 +50,18 @@ mod widgets;
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use exposition_workspace::fence;
 use exposition_workspace::state::{FOLDER_VARIABLE, State};
 use floem::Application;
 use floem::kurbo::Point;
 use floem::window::{Icon, RgbaIcon, WindowConfig, WindowsCornerPreference};
 
-const USAGE: &str = "Usage: exposition [PAPER.tex | PAPER.pdf | FILE.lean | FOLDER | --fresh-demo]
+const USAGE: &str = "Usage: exposition [FOLDER | PAPER.tex | PAPER.pdf | FILE.lean | --demo | --fresh-demo]
 
-A PDF is opened for reading and nothing else. Without an argument, the working copy of the sample paper is opened as it was
-left. --fresh-demo starts over with a new copy. A build for development also takes --conversation-demo: the working copy
-with a prepared conversation to look at, which reaches neither Lemma nor the record.";
+Without an argument, the window begins with a new paper, a folder or a file to open, and the projects opened before. A PDF
+is opened for reading and nothing else. --demo opens the working copy of the sample paper as it was left, and --fresh-demo
+a new copy of it. A build for development also takes --conversation-demo: the working copy with a prepared conversation to
+look at, which reaches neither Lemma nor the record.";
 
 fn main() {
     let argument = std::env::args_os().nth(1);
@@ -63,6 +73,13 @@ fn main() {
         eprintln!("This build is for automated tests. Set {FOLDER_VARIABLE} to a folder of the test.");
         std::process::exit(2);
     };
+    if fence::IS_ON && fence::named_root().is_none() {
+        eprintln!(
+            "This build is for automated tests. Set {} to a folder that may be thrown away.",
+            fence::ROOT_VARIABLE
+        );
+        std::process::exit(2);
+    }
     let state = match State::open(&folder) {
         Ok(state) => state,
         Err(error) => {
@@ -70,32 +87,37 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let is = |name: &str| argument.as_ref().is_some_and(|argument| argument == name);
     #[cfg(debug_assertions)]
-    let argument = argument.filter(|a| {
-        let is_staged = a == "--conversation-demo";
-        if is_staged {
-            staged::turn_on();
-        }
-        !is_staged
-    });
-    let fresh = argument.as_ref().is_some_and(|a| a == "--fresh-demo");
-    let path = match argument.filter(|_| !fresh).map(PathBuf::from) {
-        Some(path) => match std::path::absolute(&path) {
-            Ok(path) if path.exists() => path,
-            _ => {
-                eprintln!("{} does not exist.\n\n{USAGE}", path.display());
-                std::process::exit(2);
-            }
-        },
-        None => match demo::working_copy(&state, fresh) {
-            Ok(path) => path,
+    let is_staged = is("--conversation-demo");
+    #[cfg(not(debug_assertions))]
+    let is_staged = false;
+    #[cfg(debug_assertions)]
+    if is_staged {
+        staged::turn_on();
+    }
+    let path = if is_staged || is("--demo") || is("--fresh-demo") {
+        match demo::working_copy(&state, is("--fresh-demo")) {
+            Ok(path) => Some(path),
             Err(error) => {
                 eprintln!("The sample paper could not be copied: {error}");
                 std::process::exit(1);
             }
-        },
+        }
+    } else if let Some(path) = argument.map(PathBuf::from) {
+        match std::path::absolute(&path) {
+            Ok(path) if path.exists() => Some(path),
+            _ => {
+                eprintln!("{} does not exist.\n\n{USAGE}", path.display());
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
     };
-    println!("Opening {}", path.display());
+    if let Some(path) = &path {
+        println!("Opening {}", path.display());
+    }
 
     #[cfg(feature = "automation")]
     let _server = serve_automation();
@@ -124,7 +146,9 @@ fn main() {
         .open_window(
             move |_| {
                 let shell = shell::Shell::new(state, preferences);
-                shell.open(&path);
+                if let Some(path) = &path {
+                    shell.open(path);
+                }
                 shell::view(shell)
             },
             Some(window),

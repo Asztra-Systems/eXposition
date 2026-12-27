@@ -5,8 +5,9 @@
 //! draws them, which for running text is reading order.
 
 use std::ops::Range;
+use std::path::Path;
 
-use super::engine::Build;
+use super::engine::{Build, Source};
 use super::mapping::{GlyphTarget, PageMapping, UnmappedReason};
 use super::normalize::display_text;
 use super::pdf::{PageGlyph, PageRect};
@@ -42,10 +43,22 @@ impl PageSpan {
     }
 }
 
-/// Where text on a page came from: byte ranges in the build's source.
+/// Where text on a page came from: a stretch of one of the build's sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpan {
+    /// Index of the file in the build's sources.
+    pub file: usize,
+    /// In bytes.
     pub range: Range<usize>,
+}
+
+/// A line on a page with the place in the source it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub file: usize,
+    pub offset: usize,
+    pub page: usize,
+    pub y: f64,
 }
 
 impl PageView {
@@ -85,7 +98,7 @@ impl PageView {
     /// The source of the glyph at a point, or of the nearest one that has a
     /// source on the same word or line. `None` when that is not certain enough
     /// to act on.
-    pub fn source_at(&self, x: f64, y: f64) -> Option<Range<usize>> {
+    pub fn source_at(&self, x: f64, y: f64) -> Option<SourceSpan> {
         if !self.is_on_text(x, y) {
             return None;
         }
@@ -98,9 +111,9 @@ impl PageView {
         after.chain(before).find_map(|i| self.source_of(i))
     }
 
-    fn source_of(&self, index: usize) -> Option<Range<usize>> {
+    fn source_of(&self, index: usize) -> Option<SourceSpan> {
         match &self.mapping.targets[index] {
-            GlyphTarget::Source { range, .. } => Some(range.clone()),
+            GlyphTarget::Source { file, range, .. } => Some(SourceSpan { file: *file, range: range.clone() }),
             GlyphTarget::Unmapped { .. } => None,
         }
     }
@@ -187,28 +200,49 @@ impl Build {
     }
 
     /// The source `span` was typeset from: from the first to the last of its
-    /// glyphs that have one. `None` when it holds generated text only.
+    /// glyphs that have one. `None` when it holds generated text only, and when
+    /// it goes from one file into another.
     pub fn span_source(&self, span: &PageSpan) -> Option<SourceSpan> {
-        let mut found: Option<Range<usize>> = None;
+        let mut found: Option<SourceSpan> = None;
         for (index, view) in self.pages.iter().enumerate().take(span.end.page + 1).skip(span.start.page) {
-            for range in view.slots(span, index).filter_map(|slot| view.source_of(slot)) {
+            for one in view.slots(span, index).filter_map(|slot| view.source_of(slot)) {
                 found = Some(match found {
-                    Some(all) => all.start.min(range.start)..all.end.max(range.end),
-                    None => range,
+                    Some(all) if all.file != one.file => return None,
+                    Some(all) => {
+                        let range = all.range.start.min(one.range.start)..all.range.end.max(one.range.end);
+                        SourceSpan { range, ..all }
+                    }
+                    None => one,
                 });
             }
         }
-        found.map(|range| SourceSpan { range })
+        found
     }
 
-    /// The text typeset from `range` of the source, from its first to its last
+    /// The files that `span` was typeset from.
+    pub fn files_of(&self, span: &PageSpan) -> Vec<usize> {
+        let mut files = Vec::new();
+        for (index, view) in self.pages.iter().enumerate().take(span.end.page + 1).skip(span.start.page) {
+            for source in view.slots(span, index).filter_map(|slot| view.source_of(slot)) {
+                if !files.contains(&source.file) {
+                    files.push(source.file);
+                }
+            }
+        }
+        files
+    }
+
+    /// The text typeset from a stretch of source, from its first to its last
     /// glyph.
-    pub fn span_of_source(&self, range: &Range<usize>) -> Option<PageSpan> {
+    pub fn span_of_source(&self, source: &SourceSpan) -> Option<PageSpan> {
         let mut first: Option<PagePoint> = None;
         let mut last: Option<PagePoint> = None;
+        let range = &source.range;
         for (page, view) in self.pages.iter().enumerate() {
             for slot in 0..view.glyphs().len() {
-                if view.source_of(slot).is_some_and(|s| s.start < range.end && s.end > range.start) {
+                let is_in =
+                    |s: SourceSpan| s.file == source.file && s.range.start < range.end && s.range.end > range.start;
+                if view.source_of(slot).is_some_and(is_in) {
                     first.get_or_insert(PagePoint { page, slot });
                     last = Some(PagePoint { page, slot: slot + 1 });
                 }
@@ -217,30 +251,55 @@ impl Build {
         Some(PageSpan { start: first?, end: last? })
     }
 
-    /// The first line at or below a height on a page that has a source: the
-    /// source offset and the line's height. Used to keep the reader's place.
-    pub fn anchor_below(&self, page: usize, y: f64) -> Option<(usize, usize, f64)> {
-        self.pages.iter().enumerate().skip(page).find_map(|(index, view)| {
+    /// The lines at or below a height on a page that have a source: the first of
+    /// each file, from the top. Used to keep the reader's place.
+    pub fn anchors_below(&self, page: usize, y: f64) -> Vec<Anchor> {
+        let mut anchors: Vec<Anchor> = Vec::new();
+        for (index, view) in self.pages.iter().enumerate().skip(page) {
             let from = if index == page { y } else { 0.0 };
-            let glyphs = view.glyphs().iter().enumerate();
-            glyphs
-                .filter(|(_, glyph)| glyph.bbox.y0 >= from)
-                .find_map(|(slot, glyph)| view.source_of(slot).map(|range| (range.start, index, glyph.bbox.y0)))
-        })
+            for (slot, glyph) in view.glyphs().iter().enumerate().filter(|(_, glyph)| glyph.bbox.y0 >= from) {
+                let Some(source) = view.source_of(slot) else { continue };
+                if anchors.iter().all(|anchor| anchor.file != source.file) {
+                    anchors.push(Anchor {
+                        file: source.file,
+                        offset: source.range.start,
+                        page: index,
+                        y: glyph.bbox.y0,
+                    });
+                }
+            }
+            if anchors.len() == self.sources.len() {
+                break;
+            }
+        }
+        anchors
     }
 
-    /// Where the text nearest to a source offset is: its page and height.
-    pub fn place_of(&self, offset: usize) -> Option<(usize, f64)> {
-        let mut best: Option<(usize, usize, f64)> = None;
+    /// Where the text nearest to an offset in a file is: its page and height. A
+    /// file that is included more than once is there more than once; then the
+    /// place nearest to page `near` counts.
+    pub fn place_of(&self, file: usize, offset: usize, near: usize) -> Option<(usize, f64)> {
+        let mut best: Option<((usize, usize), usize, f64)> = None;
         for (page, view) in self.pages.iter().enumerate() {
             for (slot, glyph) in view.glyphs().iter().enumerate() {
-                let Some(range) = view.source_of(slot) else { continue };
-                let distance = if range.contains(&offset) { 0 } else { range.start.abs_diff(offset) };
+                let Some(source) = view.source_of(slot).filter(|source| source.file == file) else { continue };
+                let apart = if source.range.contains(&offset) { 0 } else { source.range.start.abs_diff(offset) };
+                let distance = (apart, page.abs_diff(near));
                 if best.is_none_or(|(least, ..)| distance < least) {
                     best = Some((distance, page, glyph.bbox.y0));
                 }
             }
         }
         best.map(|(_, page, y)| (page, y))
+    }
+
+    /// The main document as it was compiled.
+    pub fn main(&self) -> Option<&Source> {
+        self.sources.first()
+    }
+
+    /// The index of a file among the sources.
+    pub fn file_of(&self, path: &Path) -> Option<usize> {
+        self.sources.iter().position(|source| source.path == path)
     }
 }

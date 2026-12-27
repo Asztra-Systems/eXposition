@@ -131,6 +131,7 @@ impl Runtime {
                 ToLemma::Applied { run, result } => self.replied(&run, Reply::Applied(result)),
                 ToLemma::Inspected { run, result } => self.replied(&run, Reply::Inspected(result)),
                 ToLemma::Stop { run } => self.stop(&run),
+                ToLemma::Leave => break,
                 ToLemma::Quit => self.quit(),
             }
         }

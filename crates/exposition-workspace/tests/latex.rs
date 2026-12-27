@@ -7,7 +7,7 @@ use std::sync::Arc;
 use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::passage;
 use exposition_workspace::state::{PaperId, State};
-use exposition_workspace::tex::{Build, CancelFlag, Engine, Job, Outcome, PagePoint, PageSpan, Toolchain};
+use exposition_workspace::tex::{Build, CancelFlag, Engine, Job, Outcome, PagePoint, PageSpan, Place, Toolchain};
 
 struct Paper {
     _dir: tempfile::TempDir,
@@ -70,30 +70,31 @@ fn find(build: &Build, needle: &str) -> PageSpan {
 fn a_selected_theorem_leads_to_its_source() {
     let Some(paper) = paper() else { return };
     let build = paper.build(1);
-    let source = &build.source;
+    let source = &build.sources[0].text;
     let span = find(&build, "Every continuous real-valued function on a nonempty metric space attains a maximum.");
     assert_eq!(
         build.span_text(&span),
         "Every continuous real-valued function on a nonempty metric space attains a maximum."
     );
-    let range = build.span_source(&span).unwrap().range;
+    let origin = build.span_source(&span).unwrap();
+    let range = origin.range.clone();
     assert_eq!(
         &source[range.clone()],
         "Every continuous real-valued function on a nonempty metric space\nattains a maximum."
     );
     // Back from the source to the same glyphs.
-    assert_eq!(build.span_of_source(&range), Some(span));
+    assert_eq!(build.span_of_source(&origin), Some(span));
 
     // A point on the generated heading stands for the theorem it introduces.
     let heading = find(&build, "Theorem 4");
     let rect = build.span_rects(&heading, heading.start.page)[0];
     let (x, y) = rect.center();
-    let at = build.pages[heading.start.page].source_at(x, y).unwrap();
+    let at = build.pages[heading.start.page].source_at(x, y).unwrap().range;
     let passage = &source[passage::paragraph_at(source, at.start)];
     assert!(passage.starts_with("\\begin{theorem}\\label{thm:maximum}"), "{heading:?} {at:?} {passage}");
 
     // The theorem is far enough into the paper that a jump to the top shows.
-    let (page, y) = build.place_of(range.start).unwrap();
+    let (page, y) = build.place_of(0, range.start, 0).unwrap();
     assert!(page > 0 || y > 500.0, "page {page}, y {y}");
 
     // Nearly everything on the pages is mapped, and mapped to the same text.
@@ -228,6 +229,208 @@ fn a_changed_input_makes_the_last_build_stale() {
     assert_eq!(count(), 2);
 }
 
+/// A manuscript in several files, two of which have the same name and hold the
+/// same sentence.
+fn chapters() -> Option<Paper> {
+    let paper = paper()?;
+    let folder = paper.path.parent().unwrap();
+    for (file, text) in [
+        (
+            "main.tex",
+            "\\documentclass{article}\n\\begin{document}\nOne.\\clearpage\n\\input{chapters/open/proof}\\clearpage\n\
+             \\input{chapters/closed/proof.tex}\n\\include{parts/afterword}\n\\end{document}\n",
+        ),
+        ("chapters/open/proof.tex", "\\section{Open}\nConsider the identity function.\n"),
+        ("chapters/closed/proof.tex", "\\section{Closed}\nConsider the identity function.\n"),
+        ("parts/afterword.tex", "\\section{After}\\label{after}\nBoth ranges, see \\ref{after}.\n"),
+    ] {
+        let path = folder.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    Some(paper)
+}
+
+impl Paper {
+    fn beside(&self, name: &str) -> PathBuf {
+        self.path.parent().unwrap().join(name)
+    }
+
+    fn builds(&self) -> (u32, u32) {
+        self.state.count_builds(&PaperId::of(&self.path), self.job(1).hash).unwrap()
+    }
+
+    /// Change a file so that its time of change is another one.
+    fn change(&self, name: &str, from: &str, to: &str) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let text = fs::read_to_string(self.beside(name)).unwrap();
+        assert!(text.contains(from));
+        fs::write(self.beside(name), text.replace(from, to)).unwrap();
+    }
+}
+
+/// The file and the text that the middle of a stretch of page text leads to.
+fn origin(build: &Build, span: &PageSpan) -> (String, String) {
+    let (x, y) = build.span_rects(span, span.start.page)[0].center();
+    let at = build.pages[span.start.page].source_at(x, y).unwrap();
+    let source = &build.sources[at.file];
+    let folder = source.path.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    (folder, source.text[passage::paragraph_at(&source.text, at.range.start)].to_owned())
+}
+
+#[test]
+fn each_page_leads_to_its_own_file() {
+    let Some(paper) = chapters() else { return };
+    let build = paper.build(1);
+    assert_eq!((build.pages.len(), build.sources.len()), (4, 4));
+    let sentence = "Consider the identity function.";
+    let page = |page: usize| {
+        let mut span = find(&build, "Consider the identity");
+        (span.start.page, span.end.page) = (page, page);
+        span
+    };
+    assert_eq!(origin(&build, &page(1)).0, "open");
+    assert_eq!(origin(&build, &page(2)).0, "closed");
+    assert!(origin(&build, &page(2)).1.contains(sentence));
+    assert_eq!(origin(&build, &find(&build, "Both ranges")).0, "parts");
+    assert_eq!(build.span_source(&find(&build, "One.")).unwrap().file, 0);
+    // Over the edge of a file there is no one place.
+    let across = PageSpan { start: page(1).start, end: page(2).end };
+    assert_eq!(build.span_source(&across), None);
+    // And back, to the page of the right one.
+    let closed = build.file_of(&paper.beside("chapters/closed/proof.tex")).unwrap();
+    let at = build.sources[closed].text.find(sentence).unwrap();
+    assert_eq!(build.place_of(closed, at, 0).unwrap().0, 2);
+    let anchors = build.anchors_below(1, 0.0);
+    assert_eq!(anchors[0].file, build.file_of(&paper.beside("chapters/open/proof.tex")).unwrap());
+    assert_eq!(anchors[1].file, closed);
+}
+
+#[test]
+fn a_changed_chapter_is_built_though_the_main_document_is_the_same() {
+    let Some(paper) = chapters() else { return };
+    paper.build(1);
+    paper.build(1);
+    assert_eq!(paper.builds().0, 1);
+    assert!(paper.engine.is_current(&paper.job(1)));
+    paper.change("chapters/closed/proof.tex", "identity", "constant");
+    assert!(!paper.engine.is_current(&paper.job(1)));
+    let build = paper.build(1);
+    assert_eq!(paper.builds().0, 2);
+    assert_eq!(find(&build, "constant function").start.page, 2);
+    assert_eq!(find(&build, "identity function").start.page, 1);
+    // A note that the paper does not read changes nothing.
+    fs::write(paper.beside("notes.md"), "Later.").unwrap();
+    fs::write(paper.beside("chapters/unused.tex"), "Later.").unwrap();
+    assert!(paper.engine.is_current(&paper.job(1)));
+}
+
+/// LaTeX reads the table before it writes it, and says nothing when the two
+/// differ.
+#[test]
+fn the_table_of_contents_has_what_the_chapters_have() {
+    let Some(paper) = chapters() else { return };
+    paper.change("main.tex", "One.\\clearpage", "\\tableofcontents\\clearpage");
+    paper.build(1);
+    paper.change("chapters/closed/proof.tex", "Consider", "\\subsection{A new one}\nConsider");
+    let build = paper.build(1);
+    assert_eq!(find(&build, "A new one").start.page, 0);
+    // A sentence more is one run more.
+    let runs = paper.builds().1;
+    paper.change("chapters/closed/proof.tex", "Consider", "Now consider");
+    paper.build(1);
+    assert_eq!(paper.builds().1, runs + 1);
+}
+
+/// The engine has read the chapter by the time that it changes.
+#[test]
+fn a_chapter_that_changes_during_a_build_is_not_taken_for_the_old_one() {
+    let Some(paper) = chapters() else { return };
+    let late = "\\newcount\\n\\loop\\advance\\n by 1 \\ifnum\\n<12000000 \\repeat\n";
+    fs::write(paper.beside("parts/afterword.tex"), format!("{late}The end.\n")).unwrap();
+    let paper = &paper;
+    for first in [true, false] {
+        // Known from an earlier build or not.
+        let (from, to) = if first { ("identity", "constant") } else { ("constant", "quadratic") };
+        let outcome = std::thread::scope(|scope| {
+            let again = Job { again: true, ..paper.job(1) };
+            let running = scope.spawn(move || match paper.engine.run(&again, &CancelFlag::default()) {
+                Outcome::Built(build) => build,
+                _ => panic!("it must be built"),
+            });
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            assert!(!running.is_finished(), "the chapter is to change while the engine runs");
+            paper.change("chapters/open/proof.tex", from, to);
+            running.join().unwrap()
+        });
+        assert_eq!(find(&outcome, &format!("{to} function")).start.page, 1);
+        let open = outcome.file_of(&paper.beside("chapters/open/proof.tex")).unwrap();
+        assert!(outcome.sources[open].text.contains(to));
+        assert!(paper.engine.is_current(&paper.job(1)));
+    }
+}
+
+#[test]
+fn an_error_in_a_chapter_names_the_chapter() {
+    let Some(paper) = chapters() else { return };
+    paper.build(1);
+    paper.change("chapters/closed/proof.tex", "Consider", "\\Consider");
+    let failed = |paper: &Paper| match paper.engine.run(&paper.job(1), &CancelFlag::default()) {
+        Outcome::Failed(errors) => errors,
+        _ => panic!("it must fail"),
+    };
+    let errors = failed(&paper);
+    assert_eq!(errors[0].file, Some(paper.beside("chapters/closed/proof.tex")));
+    assert_eq!((errors[0].line, errors[0].message.as_str()), (Some(2), "Undefined control sequence."));
+    let compiled = fs::read(paper.beside("chapters/closed/proof.tex")).unwrap();
+    let place = Place { hash: ContentHash::of(&compiled), offset: "\\section{Closed}\n".len() };
+    assert_eq!(errors[0].place, Some(place));
+    let kept = paper.engine.last_good(&paper.job(1), &CancelFlag::default()).unwrap();
+    assert_eq!(kept.pages.len(), 4);
+    assert!(paper.engine.is_current(&paper.job(1)), "a failure is known as well");
+    paper.change("chapters/closed/proof.tex", "\\Consider", "Consider");
+    let build = paper.build(1);
+    assert_eq!(build.pages.len(), 4);
+    find(&build, "see 3");
+
+    // A chapter that is gone, and comes back under its name.
+    let (there, away) = (paper.beside("chapters/open/proof.tex"), paper.beside("chapters/open/lost.tex"));
+    fs::rename(&there, &away).unwrap();
+    let errors = failed(&paper);
+    assert_eq!((errors[0].file.as_ref(), errors[0].line), (Some(&paper.path), Some(4)));
+    assert!(errors[0].message.contains("chapters/open/proof.tex"), "{errors:?}");
+    fs::rename(&away, &there).unwrap();
+    assert!(!paper.engine.is_current(&paper.job(1)));
+    assert_eq!(paper.build(1).pages.len(), 4);
+    // `\include` goes on without its file.
+    let (there, away) = (paper.beside("parts/afterword.tex"), paper.beside("parts/lost.tex"));
+    fs::rename(&there, &away).unwrap();
+    assert_eq!(paper.build(1).pages.len(), 3);
+    fs::rename(&away, &there).unwrap();
+    assert_eq!(paper.build(1).pages.len(), 4);
+}
+
+#[test]
+fn a_folder_with_spaces_and_accents_is_as_good_as_another() {
+    let Some(paper) = chapters() else { return };
+    let folder = paper.path.parent().unwrap().with_file_name("Étude des séries β");
+    fs::rename(paper.path.parent().unwrap(), &folder).unwrap();
+    let path = folder.join("Mon étude.tex");
+    fs::rename(folder.join("main.tex"), &path).unwrap();
+    fs::rename(folder.join("chapters"), folder.join("Les chapitres")).unwrap();
+    let text = fs::read_to_string(&path).unwrap().replace("chapters/", "Les chapitres/");
+    fs::write(&path, text.replace("parts/afterword", "Fin été/afterword")).unwrap();
+    fs::rename(folder.join("parts"), folder.join("Fin été")).unwrap();
+    let engine = Engine::new(Toolchain::discover().unwrap(), paper.state.clone(), &path);
+    let paper = Paper { path, engine, ..paper };
+    let build = paper.build(1);
+    assert_eq!((build.pages.len(), build.sources.len()), (4, 4));
+    assert_eq!(origin(&build, &find(&build, "Both ranges")).0, "Fin été");
+    paper.change("Les chapitres/closed/proof.tex", "Consider", "\\Consider");
+    let Outcome::Failed(errors) = paper.engine.run(&paper.job(1), &CancelFlag::default()) else { panic!() };
+    assert_eq!(errors[0].file, Some(paper.beside("Les chapitres/closed/proof.tex")), "{errors:?}");
+}
+
 #[test]
 fn pages_render_at_the_requested_scale() {
     let Some(paper) = paper() else { return };
@@ -237,4 +440,60 @@ fn pages_render_at_the_requested_scale() {
     assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
     assert_eq!(page.rgba[..4], [255, 255, 255, 255]);
     assert!(page.rgba.chunks(4).any(|pixel| pixel[0] < 64), "there is ink on the page");
+}
+
+#[test]
+fn a_file_that_comes_while_it_is_missed_is_read() {
+    let Some(paper) = paper() else { return };
+    let busy = "\\newcount\\n\\loop\\advance\\n by 1 \\ifnum\\n<12000000 \\repeat";
+    let text = format!("\\documentclass{{article}}\\begin{{document}}One.\\include{{late}}{busy}\\end{{document}}");
+    fs::write(&paper.path, text).unwrap();
+    let paper = &paper;
+    let build = std::thread::scope(|scope| {
+        let running = scope.spawn(move || paper.build(1));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!running.is_finished(), "the file is to come while the engine runs");
+        fs::write(paper.beside("late.tex"), "Two.").unwrap();
+        running.join().unwrap()
+    });
+    find(&build, "Two.");
+    assert!(paper.engine.is_current(&paper.job(1)));
+    paper.change("late.tex", "Two", "Three");
+    assert!(!paper.engine.is_current(&paper.job(1)));
+}
+
+#[test]
+fn a_file_that_is_missed_is_waited_for_however_it_is_named() {
+    let Some(paper) = paper() else { return };
+    let failed = || matches!(paper.engine.run(&paper.job(1), &CancelFlag::default()), Outcome::Failed(_));
+    for input in ["\\input part ", "\\input{part}"] {
+        fs::write(&paper.path, format!("\\documentclass{{article}}\\begin{{document}}{input}\\end{{document}}"))
+            .unwrap();
+        // This is not what is missed, and is there all the time.
+        fs::write(paper.beside("part.pdf"), "A figure.").unwrap();
+        assert!(failed() && paper.engine.is_current(&paper.job(1)), "{input}");
+        fs::write(paper.beside("part.tex"), "It is here.").unwrap();
+        assert!(!paper.engine.is_current(&paper.job(1)), "{input}");
+        find(&paper.build(1), "It is here.");
+        fs::remove_file(paper.beside("part.tex")).unwrap();
+    }
+}
+
+/// As after unpacking an archive, in which all files have one time.
+#[test]
+fn chapters_that_trade_places_are_not_mistaken_for_each_other() {
+    let Some(paper) = chapters() else { return };
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for (name, text) in [("open", "An open one."), ("closed", "A shut one..")] {
+        let path = paper.beside(&format!("chapters/{name}/proof.tex"));
+        fs::write(&path, text).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    }
+    paper.build(1);
+    let at = |name: &str| paper.beside(&format!("chapters/{name}"));
+    fs::rename(at("open"), at("other")).unwrap();
+    fs::rename(at("closed"), at("open")).unwrap();
+    fs::rename(at("other"), at("closed")).unwrap();
+    assert!(!paper.engine.is_current(&paper.job(1)));
+    assert_eq!(find(&paper.build(1), "A shut one").start.page, 1);
 }

@@ -1,0 +1,408 @@
+//! Making, renaming, moving and deleting files of the project from its list.
+//!
+//! What is open is saved before its file moves, and nothing is written until it
+//! has arrived, so nothing that is late can bring the old path back. What cannot
+//! be done leaves everything as it was, with the reason.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use exposition_workspace::arrange::{ArrangeError, Project};
+use exposition_workspace::os;
+use exposition_workspace::project::{self, Entry, Kind};
+use floem::prelude::*;
+
+use crate::explorer::{Naming, moved_path};
+use crate::file::OpenFile;
+use crate::lean::LeanFile;
+use crate::over::Question;
+use crate::palette::Purpose;
+use crate::reader::is_same;
+use crate::reader::reference::Reference;
+use crate::shell::{Region, Shell};
+use crate::source::{Left, SourceView};
+
+/// More than this many are not counted.
+const MANY: usize = 2000;
+
+/// What is open below a path.
+struct Open {
+    sources: Vec<Rc<SourceView>>,
+    lean: Vec<Rc<LeanFile>>,
+    references: Vec<Rc<Reference>>,
+}
+
+impl Open {
+    fn files(&self) -> impl Iterator<Item = &Rc<OpenFile>> {
+        self.sources.iter().map(|one| &one.file).chain(self.lean.iter().map(|one| &one.file))
+    }
+}
+
+/// What was open and has to be opened again.
+struct Closed {
+    files: Vec<(PathBuf, Option<Left>)>,
+    /// All sources, to put them back in their order.
+    order: Vec<PathBuf>,
+    front: Option<PathBuf>,
+}
+
+impl Shell {
+    pub fn new_file(self: &Rc<Self>) {
+        let Some(place) = self.tree.place() else { return };
+        if !self.panes.layout.with_untracked(|layout| layout.files) {
+            self.toggle_files();
+        }
+        self.tree.name(Naming::NewFile(place));
+    }
+
+    /// Take the name that was typed. A name that cannot be used stays there to be
+    /// corrected.
+    pub fn finish_naming(self: &Rc<Self>, name: &str) {
+        let (Some(root), Some(naming)) = (self.folder.get_untracked(), self.tree.naming.get_untracked()) else {
+            return;
+        };
+        self.trouble.set(None);
+        self.note.set(None);
+        let name = name.trim_matches(['\r', '\n']);
+        let project = Project { root: &root };
+        let made = match &naming {
+            Naming::Rename(path) => {
+                let folder = path.parent().unwrap_or(&root).to_path_buf();
+                return self.relocate(path, &folder, name);
+            }
+            // What is written here is LaTeX unless the name says otherwise.
+            Naming::NewFile(folder) if !name.contains('.') && !name.trim().is_empty() => {
+                project.new_file(folder, &format!("{name}.tex"))
+            }
+            Naming::NewFile(folder) => project.new_file(folder, name),
+            Naming::NewFolder(folder) => project.new_folder(folder, name),
+        };
+        let path = match made {
+            Ok(path) => path,
+            Err(error) => return self.trouble.set(Some(error.to_string())),
+        };
+        self.tree.naming.set(None);
+        self.tree.changed(&[path.parent().unwrap_or(&root)]);
+        self.tree.reveal(&path);
+        // A page may have been waiting for a file of this name.
+        self.look_at_pages();
+        match naming {
+            Naming::NewFile(_) => self.open_entry(&path, Kind::of(&path)),
+            _ => self.focus(Region::Files),
+        }
+    }
+
+    /// Leave the name as it was. `by_key` tells that the list keeps the keyboard.
+    pub fn stop_naming(self: &Rc<Self>, by_key: bool) {
+        if self.tree.naming.with_untracked(Option::is_none) {
+            return;
+        }
+        self.tree.naming.set(None);
+        self.trouble.set(None);
+        if by_key {
+            self.focus(Region::Files);
+        }
+    }
+
+    fn look_at_pages(&self) {
+        if let Some(session) = self.session.get_untracked() {
+            session.paper.see_whether_current();
+        }
+    }
+
+    /// Why the paper cannot do without this now.
+    fn is_needed(&self, path: &Path, act: &str) -> Option<String> {
+        let session = self.session.get_untracked()?;
+        let main = &session.paper.path();
+        if !is_same(main, path) && !project::is_within(path, main) {
+            return None;
+        }
+        let name = self.sources.name(main);
+        let what = if is_same(main, path) { "This is" } else { "This folder holds" };
+        Some(format!(
+            "{what} the main document, {name}. Choose another main document before you {act} it, or close the project and \
+             use File Explorer."
+        ))
+    }
+
+    /// Say why the paper cannot do without this, if it cannot.
+    fn is_refused(&self, path: &Path, act: &str) -> bool {
+        self.note.set(None);
+        self.trouble.set(self.is_needed(path, act));
+        self.trouble.with_untracked(Option::is_some)
+    }
+
+    /// Ask for another name.
+    pub fn begin_rename(&self, path: &Path) {
+        if !self.is_refused(path, "rename") {
+            self.tree.name(Naming::Rename(path.to_path_buf()));
+        }
+    }
+
+    /// Ask for another folder.
+    pub fn begin_move(self: &Rc<Self>, path: &Path) {
+        if !self.is_refused(path, "move") {
+            self.find_file(Purpose::MoveTo(path.to_path_buf()));
+        }
+    }
+
+    /// Give something another name or another folder. What is open and is text
+    /// stays open, with its history.
+    pub fn relocate(self: &Rc<Self>, path: &Path, folder: &Path, name: &str) {
+        self.relocate_knowing(path, folder, name, false);
+    }
+
+    /// `is_known` tells that the researcher agreed to lose what can be undone.
+    fn relocate_knowing(self: &Rc<Self>, path: &Path, folder: &Path, name: &str, is_known: bool) {
+        let Some(root) = self.folder.get_untracked() else { return };
+        self.trouble.set(None);
+        self.note.set(None);
+        let refuse = |reason: String| self.trouble.set(Some(reason));
+        let project = Project { root: &root };
+        let to = match project.plan(path, folder, name) {
+            Ok(to) => to,
+            Err(error) => return refuse(error.to_string()),
+        };
+        if to == path {
+            return self.stop_naming(true);
+        }
+        let act = if path.parent() == Some(folder) { "rename" } else { "move" };
+        if let Some(reason) = self.is_needed(path, act) {
+            return refuse(reason);
+        }
+        let open = self.open_below(path);
+        // Lean knows a file by its path, and what is no text any more has no
+        // editor. These are closed and opened again.
+        let becomes = |one: &SourceView| Kind::of(&moved_path(&one.file.path(), path, &to));
+        let (kept, others): (Vec<_>, Vec<_>) = open.sources.into_iter().partition(|one| becomes(one).is_source());
+        let open = Open { sources: others, ..open };
+        if let (Some(file), false) = (open.files().find(|file| file.has_history()), is_known) {
+            return self.warn_of_history(&file.name(), act, path, folder, name);
+        }
+        if let Err(reason) = self.settle(kept.iter().map(|one| &one.file).chain(open.files())) {
+            return refuse(reason);
+        }
+        // Their new paths, as they will be known once they are there.
+        let real = std::fs::canonicalize(folder).map_or_else(|_| to.clone(), |folder| folder.join(name));
+        let reserved: Result<Vec<_>, _> =
+            kept.iter().map(|one| one.file.reserve(&moved_path(&one.file.path(), path, &real))).collect();
+        let reserved = match reserved {
+            Ok(reserved) => reserved,
+            Err(error) => return refuse(error.to_string()),
+        };
+        let closed = self.close(&open);
+        let own: Vec<PathBuf> = kept.iter().map(|one| one.file.path()).collect();
+        kept.iter().for_each(|one| one.file.leave());
+        let done = project.reserve(&self.state, path, &own).and_then(|locks| {
+            let done = project.relocate(path, folder, name);
+            drop(locks);
+            done
+        });
+        let to = match done {
+            Ok(to) => to,
+            Err(error) => {
+                kept.iter().for_each(|one| one.file.stay());
+                self.open_again(closed, path, path);
+                return refuse(error.to_string());
+            }
+        };
+        let is_folder = to.is_dir();
+        Effect::batch(|| {
+            self.tree.naming.set(None);
+            for (one, reserved) in kept.iter().zip(reserved) {
+                let (old, new) = (one.file.path(), moved_path(&one.file.path(), path, &to));
+                one.file.arrived(&new, reserved);
+                one.kind.set(Kind::of(&new));
+                if self.panes.front.with_untracked(|front| front.as_ref() == Some(&old)) {
+                    self.panes.front.set(Some(new));
+                }
+            }
+            self.open_again(closed, path, &to);
+            self.tree.moved(path, &to);
+        });
+        self.record();
+        self.look_at_pages();
+        let old = self.sources.name(path);
+        self.say(match is_folder {
+            true => format!("Files that refer to something in {old} still use the old path. Update them where needed."),
+            false => format!("Files that refer to {old} still use the old path. Update them where needed."),
+        });
+        self.focus(Region::Files);
+    }
+
+    fn warn_of_history(self: &Rc<Self>, file: &str, act: &'static str, path: &Path, folder: &Path, name: &str) {
+        self.tree.naming.set(None);
+        let title = format!("Undo history of {file}");
+        let text = format!(
+            "To {act} this, {file} has to be closed and opened again. Its text is saved, but what you did in it so far \
+             can no longer be undone."
+        );
+        let (path, folder, name) = (path.to_path_buf(), folder.to_path_buf(), name.to_owned());
+        let go_on = if act == "rename" { "Rename" } else { "Move" };
+        self.ask(
+            Question::new(title, text, "Cancel")
+                .or(go_on, move |shell| shell.relocate_knowing(&path, &folder, &name, true)),
+        );
+    }
+
+    /// Everything that is open at this path or below it.
+    fn open_below(&self, path: &Path) -> Open {
+        let is_below = |one: &Path| is_same(one, path) || project::is_within(path, one);
+        let mut open = Open {
+            sources: self.sources.list.get_untracked(),
+            lean: self.lean.files.get_untracked(),
+            references: self.references.get_untracked(),
+        };
+        open.sources.retain(|one| is_below(&one.file.path()));
+        open.lean.retain(|one| is_below(&one.file.path()));
+        open.references.retain(|one| is_below(&one.path));
+        open
+    }
+
+    /// Save these. The reason if one of them cannot be.
+    fn settle<'a>(&self, mut files: impl Iterator<Item = &'a Rc<OpenFile>>) -> Result<(), String> {
+        let Some(file) = files.find(|file| !file.settle()) else { return Ok(()) };
+        file.save();
+        Err(format!("{} could not be saved, so nothing was changed.", self.sources.name(&file.path())))
+    }
+
+    /// Close these. All of them are saved.
+    fn close(self: &Rc<Self>, open: &Open) -> Closed {
+        let order = self.sources.list.with_untracked(|list| list.iter().map(|one| one.file.path()).collect());
+        let mut files = Vec::new();
+        files.extend(open.sources.iter().map(|one| (one.file.path(), Some(one.left()))));
+        files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
+        files.extend(open.references.iter().map(|one| (one.path.clone(), None)));
+        let front = self.panes.front.get_untracked().filter(|front| files.iter().any(|(path, _)| path == front));
+        Effect::batch(|| {
+            if front.is_some() {
+                self.panes.front.set(None);
+            }
+            open.sources.iter().for_each(|one| self.sources.close(one));
+            open.lean.iter().for_each(|one| self.lean.put_away(one));
+            open.references.iter().for_each(|one| self.close_reference(&one.path));
+        });
+        Closed { files, order, front }
+    }
+
+    /// Open what was closed, now that `from` is at `to`.
+    fn open_again(self: &Rc<Self>, closed: Closed, from: &Path, to: &Path) {
+        let before = self.panes.front.get_untracked();
+        Effect::batch(|| {
+            for (path, left) in &closed.files {
+                let path = moved_path(path, from, to);
+                match (Kind::of(&path), left) {
+                    (Kind::Lean, _) => _ = self.lean.open(&path),
+                    (Kind::Pdf, _) => self.open_reference(&path),
+                    (kind, Some(left)) if kind.is_source() => match self.sources.load(&path, false) {
+                        Ok(source) => {
+                            source.start_at(*left);
+                            self.sources.add(&source);
+                        }
+                        Err(error) => self.trouble.set(Some(error.to_string())),
+                    },
+                    // It has another ending now, and is no text any more.
+                    _ => {}
+                }
+            }
+            let order: Vec<PathBuf> = closed.order.iter().map(|path| moved_path(path, from, to)).collect();
+            self.sources.list.update(|list| {
+                list.sort_by_key(|one| order.iter().position(|path| *path == one.file.path()));
+            });
+            let front = closed.front.map(|front| moved_path(&front, from, to)).filter(|front| self.is_open(front));
+            self.panes.front.set(front.or(before));
+        });
+    }
+
+    fn is_open(&self, path: &Path) -> bool {
+        self.sources.find(path).is_some()
+            || self.lean.files.with_untracked(|all| all.iter().any(|one| one.file.path() == path))
+            || self.references.with_untracked(|all| all.iter().any(|one| one.path == path))
+    }
+
+    pub fn ask_to_delete(self: &Rc<Self>, entry: &Entry) {
+        if self.is_refused(&entry.path, "delete") {
+            return;
+        }
+        let name = self.sources.name(&entry.path);
+        let bin = "to the Recycle Bin. You can restore it from there.";
+        let text = if entry.is_folder() {
+            let count = project::walk(&entry.path, MANY, || false).len();
+            match count {
+                0 => format!("The folder goes {bin}"),
+                1 => format!("The folder and the item in it go {bin}"),
+                count if count >= MANY => format!("The folder and everything in it, over {MANY} items, go {bin}"),
+                count => format!("The folder and the {count} items in it go {bin}"),
+            }
+        } else {
+            format!("The file goes {bin}")
+        };
+        let path = entry.path.clone();
+        self.ask(
+            Question::new(format!("Delete {name}?"), text, "Cancel").or("Delete", move |shell| shell.delete(&path)),
+        );
+    }
+
+    fn delete(self: &Rc<Self>, path: &Path) {
+        let Some(root) = self.folder.get_untracked() else { return };
+        if self.is_deleting.get() {
+            return self.trouble.set(Some("Something else is still being deleted.".into()));
+        }
+        // All of it stays open until the file is gone, with its history.
+        let open = self.open_below(path);
+        if let Err(reason) = self.settle(open.files()) {
+            return self.trouble.set(Some(reason));
+        }
+        let own: Vec<PathBuf> = open.files().map(|file| file.path()).collect();
+        let locks = match (Project { root: &root }).reserve(&self.state, path, &own) {
+            Ok(locks) => locks,
+            Err(error) => return self.trouble.set(Some(error.to_string())),
+        };
+        open.files().for_each(|file| file.leave());
+        self.is_deleting.set(true);
+        let (shell, home, gone) = (self.clone(), root.clone(), path.to_path_buf());
+        let done = self.scope.create_sender(move |result: Result<(), ArrangeError>| {
+            shell.is_deleting.set(false);
+            shell.deleted(&home, &gone, &open, result);
+        });
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let result = Project { root: &root }.recycle(&path);
+            drop(locks);
+            done(result);
+        });
+        self.focus(Region::Files);
+    }
+
+    fn deleted(self: &Rc<Self>, root: &Path, path: &Path, open: &Open, result: Result<(), ArrangeError>) {
+        let is_here = self.folder.with_untracked(|folder| folder.as_deref() == Some(root));
+        let name = project::relative(root, path);
+        let is_gone = matches!(result, Ok(()) | Err(ArrangeError::Lost(_)));
+        if is_here && is_gone {
+            // Some of it may have been closed meanwhile.
+            self.close(&self.open_below(path));
+        } else {
+            open.files().for_each(|file| file.stay());
+        }
+        let Err(error) = result else {
+            if is_here {
+                self.tree.changed(&[path.parent().unwrap_or(root)]);
+                self.tree.cursor.set(path.parent().filter(|parent| *parent != root).map(Path::to_path_buf));
+                self.look_at_pages();
+                self.record();
+                self.say(format!("{name} is in the Recycle Bin."));
+            }
+            return;
+        };
+        if is_here {
+            // A folder can be left in part.
+            self.tree.changed(&[path.parent().unwrap_or(root)]);
+        }
+        if !matches!(error, ArrangeError::NoBin(_) | ArrangeError::Stopped(_)) {
+            return self.trouble.set(Some(error.to_string()));
+        }
+        let path = path.to_path_buf();
+        let question = Question::new(format!("{name} was not deleted"), error.to_string(), "Leave it");
+        self.ask(question.or("Reveal in File Explorer", move |_| _ = os::reveal(&path)));
+    }
+}

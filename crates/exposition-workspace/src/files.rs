@@ -94,6 +94,7 @@ pub fn load(path: &Path) -> Result<LoadedFile, FileError> {
 /// ones. The new contents are written beside the file and renamed over it, so
 /// a reader sees the old file or the new one, never part of one.
 pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result<ContentHash, FileError> {
+    crate::fence::check(path).map_err(io_error(path))?;
     let bytes = encode(text, bom);
 
     let on_disk = ContentHash::of(&retry(|| fs::read(path)).map_err(io_error(path))?);
@@ -130,7 +131,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// On Windows another process that has the file open for a moment (the
 /// typesetter, an indexer, a virus scanner) makes reads and renames fail.
-fn retry<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn retry<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut wait = Duration::from_millis(5);
     loop {
         match operation() {
@@ -155,6 +156,8 @@ pub struct SaveTracker {
     current: u64,
     saved: u64,
     writing: Option<u64>,
+    /// Something else took the place of what was saved.
+    is_replaced: bool,
 }
 
 impl SaveTracker {
@@ -162,8 +165,19 @@ impl SaveTracker {
         self.current = self.current.max(revision);
     }
 
+    /// This revision is on disk by another way than the save that may be running.
+    pub fn settled(&mut self, revision: u64) {
+        self.saved = self.saved.max(revision);
+        self.is_replaced = false;
+    }
+
+    /// The text is to be written once more, although nobody edited it.
+    pub fn replaced(&mut self) {
+        self.is_replaced = true;
+    }
+
     pub fn is_saved(&self) -> bool {
-        self.saved == self.current
+        self.saved == self.current && !self.is_replaced
     }
 
     pub fn saved_revision(&self) -> u64 {
@@ -184,7 +198,7 @@ impl SaveTracker {
     pub fn finished(&mut self, revision: u64, succeeded: bool) -> bool {
         self.writing = None;
         if succeeded {
-            self.saved = self.saved.max(revision);
+            self.settled(revision);
         }
         succeeded && !self.is_saved()
     }
@@ -216,6 +230,16 @@ mod tests {
         fs::write(&path, "theirs").unwrap();
         assert!(matches!(save(&path, "mine, edited", false, file.hash), Err(FileError::ChangedOnDisk(_))));
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn what_was_replaced_is_written_again_without_an_edit() {
+        let mut saves = SaveTracker::default();
+        saves.replaced();
+        assert!(!saves.is_saved());
+        assert_eq!(saves.begin(), Some(0));
+        assert!(!saves.finished(0, true));
+        assert!(saves.is_saved());
     }
 
     #[test]

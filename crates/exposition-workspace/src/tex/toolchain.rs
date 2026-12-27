@@ -36,6 +36,18 @@ impl Toolchain {
         let pdflatex = bin_dir.join(if cfg!(windows) { "pdflatex.exe" } else { "pdflatex" });
         (bin_dir.is_absolute() && pdflatex.is_file()).then(|| Self { bin_dir: bin_dir.to_path_buf(), pdflatex })
     }
+
+    /// Whether a file is part of a TeX distribution. Its trees have names that
+    /// authors do not give to their folders.
+    pub fn owns(&self, path: &Path) -> bool {
+        path.starts_with(&self.bin_dir)
+            || path.components().any(|part| {
+                let name = part.as_os_str().to_string_lossy().to_lowercase();
+                name.starts_with("texmf")
+                    || name.starts_with(".texlive")
+                    || matches!(name.as_str(), "miktex" | "texlive" | "tinytex")
+            })
+    }
 }
 
 fn well_known_bin_dirs() -> Vec<PathBuf> {

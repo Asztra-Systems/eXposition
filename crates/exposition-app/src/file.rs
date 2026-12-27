@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,12 +31,20 @@ const SAVE_AT_LEAST_EVERY: Duration = Duration::from_millis(1600);
 /// How long Lemma may take to finish a write before a file can be opened.
 pub const LAST_WRITE: Duration = Duration::from_secs(3);
 
+/// Many papers have a file of the same name.
+fn in_folder(path: &Path) -> String {
+    let folder = path.parent().and_then(Path::file_name);
+    folder.map_or_else(|| name_of(path), |folder| format!("{}/{}", folder.to_string_lossy(), name_of(path)))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error(transparent)]
     File(#[from] FileError),
     #[error("{0} is open in another eXposition window.")]
     InUse(String),
+    #[error("{0} is too large to be edited here.")]
+    TooLarge(String),
     #[error(transparent)]
     State(#[from] StateError),
 }
@@ -64,9 +73,19 @@ pub enum SaveState {
 type OnEdit = Box<dyn Fn(&[Splice], &str)>;
 type OnWritten = Box<dyn Fn(u64, Arc<str>, ContentHash)>;
 
+/// What this application last read from or wrote to a file. Whoever writes the
+/// file holds it.
+struct OnDisk {
+    path: PathBuf,
+    hash: ContentHash,
+    revision: u64,
+    /// The file is closed, or is just being moved or deleted. Its path may be
+    /// something else by now, so nothing is written.
+    is_away: bool,
+}
+
 pub struct OpenFile {
-    pub path: PathBuf,
-    pub name: String,
+    path: RefCell<PathBuf>,
     pub line_ending: &'static str,
     /// What the file owns lives as long as this scope, whichever views come
     /// and go.
@@ -83,15 +102,16 @@ pub struct OpenFile {
     log: RefCell<ChangeLog>,
     text: RefCell<Rope>,
     pub revision: RwSignal<u64>,
+    /// The texts that were on disk, with the revision each one was of. Pages know
+    /// the files they were made from by these.
+    versions: RefCell<Vec<(ContentHash, u64)>>,
     responses: RefCell<Vec<RwSignal<ChangeSet>>>,
     unrecorded: RefCell<Option<Unrecorded>>,
     on_edit: RefCell<Option<OnEdit>>,
     on_written: RefCell<Option<OnWritten>>,
 
     saves: RefCell<SaveTracker>,
-    /// What this application last read from or wrote to the file. Whoever
-    /// writes the file holds this.
-    on_disk: Arc<Mutex<ContentHash>>,
+    on_disk: Arc<Mutex<OnDisk>>,
     autosave: Cell<Option<(Timer, Instant)>>,
     pub save_state: RwSignal<SaveState>,
 }
@@ -103,7 +123,7 @@ impl OpenFile {
         let id = PaperId::of(path);
         let since = Instant::now();
         let lock = Lock::wait(&state.paper_lock(&id), || since.elapsed() > patience).map_err(StateError::from)?;
-        let lock = lock.ok_or_else(|| OpenError::InUse(name_of(path)))?;
+        let lock = lock.ok_or_else(|| OpenError::InUse(in_folder(path)))?;
         // Whoever was writing the file is gone or done. What came of it is
         // settled before the text is read, and so before it can be saved.
         state.settle_edits(&id, path)?;
@@ -121,11 +141,10 @@ impl OpenFile {
         let document = scope.enter(|| Rc::new(TextDocument::new(scope, file.text.as_str())));
         let text = document.text();
         let open = Rc::new(Self {
-            path: path.to_path_buf(),
-            name: name_of(path),
+            path: RefCell::new(path.to_path_buf()),
             line_ending: if file.text.contains("\r\n") { "\r\n" } else { "\n" },
             scope,
-            document_id: format!("{}-{}", std::process::id(), PaperId::of(path).key),
+            document_id: format!("{}-{}-{}", std::process::id(), PaperId::of(path).key, next_number()),
             document: document.clone(),
             bom: file.bom,
             state,
@@ -133,12 +152,18 @@ impl OpenFile {
             log: RefCell::default(),
             text: RefCell::new(text),
             revision: scope.create_rw_signal(0),
+            versions: RefCell::new(vec![(file.hash, 0)]),
             responses: RefCell::default(),
             unrecorded: RefCell::default(),
             on_edit: RefCell::default(),
             on_written: RefCell::default(),
             saves: RefCell::default(),
-            on_disk: Arc::new(Mutex::new(file.hash)),
+            on_disk: Arc::new(Mutex::new(OnDisk {
+                path: path.to_path_buf(),
+                hash: file.hash,
+                revision: 0,
+                is_away: false,
+            })),
             autosave: Cell::default(),
             save_state: scope.create_rw_signal(SaveState::Saved),
         });
@@ -163,17 +188,86 @@ impl OpenFile {
 
     /// What the file holds on disk, as far as this application knows.
     pub fn hash(&self) -> ContentHash {
-        *lock(&self.on_disk)
+        lock(&self.on_disk).hash
     }
 
-    /// Let others write the file again. The caller has saved it.
+    /// The revision that was on disk with this content. `None` when it was
+    /// never seen here.
+    pub fn revision_of(&self, hash: ContentHash) -> Option<u64> {
+        self.versions.borrow().iter().rev().find(|(known, _)| *known == hash).map(|(_, revision)| *revision)
+    }
+
+    /// Let others write the file again. The caller has saved it. After this
+    /// nothing here writes to its path, not even a save that has begun.
     pub fn close(&self) {
         if let Some((timer, _)) = self.autosave.take() {
             timer.cancel();
         }
         self.on_edit.take();
         self.on_written.take();
+        self.forget_responses();
+        lock(&self.on_disk).is_away = true;
         self.lock.take();
+    }
+
+    // Moving
+
+    pub fn path(&self) -> PathBuf {
+        self.path.borrow().clone()
+    }
+
+    pub fn name(&self) -> String {
+        name_of(&self.path.borrow())
+    }
+
+    /// Whether anything was edited since the file was opened, which can be undone
+    /// for as long as it stays open.
+    pub fn has_history(&self) -> bool {
+        self.revision.get_untracked() > 0
+    }
+
+    /// Get hold of the path that the file will have, so that no other window
+    /// opens it there meanwhile. Nothing if it is the same for the system.
+    pub fn reserve(&self, to: &Path) -> Result<Option<Lock>, OpenError> {
+        let id = PaperId::of(to);
+        if id == PaperId::of(&self.path.borrow()) {
+            return Ok(None);
+        }
+        let lock = Lock::try_take(&self.state.paper_lock(&id)).map_err(StateError::from)?;
+        lock.map(Some).ok_or_else(|| OpenError::InUse(in_folder(to)))
+    }
+
+    /// Write nothing until the file has `arrived` or `stays`. The caller has
+    /// saved it. This waits for a save that is running. Edits meanwhile are
+    /// saved later.
+    pub fn leave(&self) {
+        lock(&self.on_disk).is_away = true;
+    }
+
+    /// It is where it was. One that was closed meanwhile stays closed.
+    pub fn stay(&self) {
+        if !self.is_read_only() {
+            lock(&self.on_disk).is_away = false;
+        }
+    }
+
+    /// The file is at another path now. Text, caret, history and revisions go on.
+    pub fn arrived(&self, to: &Path, reserved: Option<Lock>) {
+        self.path.replace(to.to_path_buf());
+        if let Some(reserved) = reserved {
+            self.lock.replace(Some(reserved));
+            // As when a file is opened: whatever is on record for this path.
+            let _ = self.state.settle_edits(&PaperId::of(to), to);
+        }
+        let mut disk = lock(&self.on_disk);
+        disk.path = to.to_path_buf();
+        disk.is_away = false;
+    }
+
+    /// Follow no response any more. Their conversation is closed.
+    pub fn forget_responses(&self) {
+        self.responses.take();
+        self.unrecorded.take();
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -307,7 +401,7 @@ impl OpenFile {
         self.unrecorded.replace(Some(Unrecorded { run: run.to_owned(), changes, saved: Some(saved) }));
         self.save();
         if self.save_state.get_untracked() == SaveState::ChangedOnDisk {
-            self.report_edit(Err(format!("{} changed on disk, so it is not saved yet.", self.name)));
+            self.report_edit(Err(format!("{} changed on disk, so it is not saved yet.", self.name())));
         }
     }
 
@@ -338,7 +432,7 @@ impl OpenFile {
             timer.cancel();
         }
         let Some(revision) = self.saves.borrow_mut().begin() else { return };
-        let (path, text, bom) = (self.path.clone(), self.text.borrow().clone(), self.bom);
+        let (text, bom) = (self.text.borrow().clone(), self.bom);
         let on_disk = self.on_disk.clone();
         let (state, edit) = (self.state.clone(), self.edit_to_record());
         let recorded = edit.is_some();
@@ -346,56 +440,125 @@ impl OpenFile {
         let finished = self.scope.create_sender(move |result| file.saved(revision, recorded, result));
         std::thread::spawn(move || {
             let text: Arc<str> = Arc::from(String::from(&text));
-            let result = write(&state, &path, &text, bom, &mut lock(&on_disk), edit);
-            finished(result.map(|hash| (text, hash)));
+            let mut disk = lock(&on_disk);
+            let is_late = disk.is_away || disk.revision > revision;
+            let result = (!is_late).then(|| write(&state, &text, bom, &mut disk, revision, edit));
+            drop(disk);
+            finished(result.map(|result| result.map(|hash| (text, hash))));
         });
     }
 
-    fn saved(self: &Rc<Self>, revision: u64, recorded: bool, result: Result<(Arc<str>, ContentHash), FileError>) {
-        let more = self.saves.borrow_mut().finished(revision, result.is_ok());
-        match &result {
-            // Edits made while an older text was being saved wait for the next.
-            Ok(_) if recorded => self.report_edit(Ok(())),
-            Ok(_) => {}
-            Err(error) => self.report_edit(Err(error.to_string())),
-        }
+    /// A save ended. Without a result it came too late to write anything.
+    fn saved(
+        self: &Rc<Self>,
+        revision: u64,
+        recorded: bool,
+        result: Option<Result<(Arc<str>, ContentHash), FileError>>,
+    ) {
+        let more = self.saves.borrow_mut().finished(revision, matches!(result, Some(Ok(_))));
         match result {
-            Ok((source, hash)) => {
-                self.save_state.set(if more { SaveState::Unsaved } else { SaveState::Saved });
-                if let Some(written) = &*self.on_written.borrow() {
-                    written(revision, source, hash);
-                }
-                if more && self.unrecorded.borrow().is_some() {
-                    // Lemma waits for these.
-                    self.save();
-                } else if more && self.autosave.get().is_none() {
-                    self.schedule_save();
-                }
-            }
-            Err(FileError::ChangedOnDisk(_)) => self.save_state.set(SaveState::ChangedOnDisk),
-            Err(error) => self.save_state.set(SaveState::Failed(error.to_string())),
+            Some(Ok((text, hash))) => self.reached_disk(revision, text, hash, recorded),
+            Some(Err(error)) => return self.not_saved(&error),
+            None => {}
+        }
+        if more && self.unrecorded.borrow().is_some() {
+            // Lemma waits for these.
+            self.save();
+        } else if !self.saves.borrow().is_saved() && self.autosave.get().is_none() {
+            self.schedule_save();
         }
     }
 
-    /// Save what is not on disk yet before the window closes. Returns whether
-    /// everything is on disk.
-    pub fn save_before_closing(&self) -> bool {
+    fn reached_disk(&self, revision: u64, text: Arc<str>, hash: ContentHash, recorded: bool) {
+        self.versions.borrow_mut().push((hash, revision));
+        // Edits made while an older text was being saved wait for the next.
+        if recorded {
+            self.report_edit(Ok(()));
+        }
+        // Another save may have been faster to say so.
+        if revision < self.saves.borrow().saved_revision() {
+            return;
+        }
+        let is_saved = self.saves.borrow().is_saved();
+        self.save_state.set(if is_saved { SaveState::Saved } else { SaveState::Unsaved });
+        if let Some(written) = &*self.on_written.borrow() {
+            written(revision, text, hash);
+        }
+    }
+
+    fn not_saved(&self, error: &FileError) {
+        self.report_edit(Err(error.to_string()));
+        self.save_state.set(match error {
+            FileError::ChangedOnDisk(_) => SaveState::ChangedOnDisk,
+            error => SaveState::Failed(error.to_string()),
+        });
+    }
+
+    /// Save what is not on disk yet and wait for it, before the file is closed,
+    /// moved or handed over. Returns whether everything is on disk.
+    pub fn settle(&self) -> bool {
         if self.saves.borrow().is_saved() {
             return true;
         }
+        if self.save_state.get_untracked() == SaveState::ChangedOnDisk {
+            return false;
+        }
+        if let Some((timer, _)) = self.autosave.take() {
+            timer.cancel();
+        }
+        let (revision, text) = (self.revision.get_untracked(), self.text());
+        let edit = self.edit_to_record();
+        let recorded = edit.is_some();
         // Waits for a save that is running.
-        let mut on_disk = lock(&self.on_disk);
-        write(&self.state, &self.path, &self.text(), self.bom, &mut on_disk, self.edit_to_record()).is_ok()
+        let result = write(&self.state, &text, self.bom, &mut lock(&self.on_disk), revision, edit);
+        match result {
+            Ok(hash) => {
+                self.saves.borrow_mut().settled(revision);
+                self.reached_disk(revision, Arc::from(text), hash, recorded);
+                true
+            }
+            Err(error) => {
+                self.not_saved(&error);
+                false
+            }
+        }
+    }
+
+    /// See whether something else wrote the file, before the next save would find
+    /// out. One that is gone is no version to choose.
+    pub fn look_at_disk(self: &Rc<Self>) {
+        if self.is_read_only() || self.save_state.get_untracked() == SaveState::ChangedOnDisk {
+            return;
+        }
+        let file = self.clone();
+        let changed = self.scope.create_sender(move |known: ContentHash| {
+            if lock(&file.on_disk).hash == known {
+                file.save_state.set(SaveState::ChangedOnDisk);
+            }
+        });
+        let on_disk = self.on_disk.clone();
+        std::thread::spawn(move || {
+            // Held, so that no save of ours is taken for another's.
+            let disk = lock(&on_disk);
+            let known = disk.hash;
+            let is_other =
+                !disk.is_away && std::fs::read(&disk.path).is_ok_and(|bytes| ContentHash::of(&bytes) != known);
+            drop(disk);
+            if is_other {
+                changed(known);
+            }
+        });
     }
 
     /// Settle a change something else made to the file. Taking the version on
     /// disk is an ordinary edit, which can be undone.
     pub fn resolve_disk_change(self: &Rc<Self>, take_theirs: bool) {
-        let file = match files::load(&self.path) {
+        let file = match files::load(&self.path()) {
             Ok(file) => file,
             Err(error) => return self.save_state.set(SaveState::Failed(error.to_string())),
         };
-        *lock(&self.on_disk) = file.hash;
+        lock(&self.on_disk).hash = file.hash;
+        self.saves.borrow_mut().replaced();
         self.save_state.set(SaveState::Unsaved);
         if take_theirs {
             let len = self.text.borrow().len();
@@ -409,7 +572,13 @@ fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-fn lock(on_disk: &Mutex<ContentHash>) -> MutexGuard<'_, ContentHash> {
+/// Tells apart what is opened one after another.
+pub fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
+fn lock(on_disk: &Mutex<OnDisk>) -> MutexGuard<'_, OnDisk> {
     on_disk.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -417,28 +586,30 @@ fn lock(on_disk: &Mutex<ContentHash>) -> MutexGuard<'_, ContentHash> {
 /// and put the edit of Lemma's that it holds on record.
 fn write(
     state: &State,
-    path: &Path,
     text: &str,
     bom: bool,
-    on_disk: &mut ContentHash,
+    on_disk: &mut OnDisk,
+    revision: u64,
     edit: Option<(String, Vec<AppliedChange>)>,
 ) -> Result<ContentHash, FileError> {
-    let before = *on_disk;
-    let save = || files::save(path, text, bom, before);
+    let (path, before) = (on_disk.path.clone(), on_disk.hash);
+    let save = || files::save(&path, text, bom, before);
     let Some((run, changes)) = edit else {
-        *on_disk = save()?;
-        return Ok(*on_disk);
+        on_disk.hash = save()?;
+        on_disk.revision = revision;
+        return Ok(on_disk.hash);
     };
     let after = ContentHash::of(&files::encode(text, bom));
     let edit = Edit { run, standing: Standing::Writing, before, after, changes };
-    *on_disk = match state.save_edit(&edit, save) {
+    on_disk.hash = match state.save_edit(&edit, save) {
         Ok(hash) => hash,
         Err(EditError::File(error)) => return Err(error),
         // Without a record the text is saved all the same.
-        Err(EditError::State(_)) if files::load(path).is_ok_and(|file| file.hash == after) => after,
+        Err(EditError::State(_)) if files::load(&path).is_ok_and(|file| file.hash == after) => after,
         Err(EditError::State(_)) => save()?,
     };
-    Ok(*on_disk)
+    on_disk.revision = revision;
+    Ok(on_disk.hash)
 }
 
 /// The replacements of a delta, in the coordinates of the text before it.

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use exposition_workspace::tex::{Build, PageSpan};
+use exposition_workspace::tex::{Build, PageSpan, SourceSpan};
 use floem::prelude::*;
 
 use crate::paper::{BuildState, Paper};
@@ -21,7 +21,7 @@ use crate::widgets::{
     Emphasis, button, chip, file_icon, icon, icon_button, maybe, notice, press_button, spacer, text, with_live_tip,
 };
 
-/// Changed passages to point out once a build shows them.
+/// Changed passages of the main document to point out once a build shows them.
 struct News {
     revision: u64,
     ranges: Vec<Range<usize>>,
@@ -38,7 +38,7 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(paper: Rc<Paper>, desk: Desk) -> Rc<Self> {
-        let reader = Reader::new(paper.scope, desk, paper.path.clone());
+        let reader = Reader::new(paper.scope, desk, paper.path());
         Rc::new(Self { paper, reader, news: RefCell::default(), turn: Cell::new(0) })
     }
 
@@ -53,6 +53,12 @@ impl Viewer {
             }
         });
         std::thread::spawn(move || read(Arc::new(Document::of_build(build))));
+    }
+
+    /// Let go of the pages, and of what is still being prepared.
+    pub fn close(&self) {
+        self.turn.set(self.turn.get() + 1);
+        self.reader.close();
     }
 
     /// Point out passages in the next pages that show them.
@@ -83,7 +89,7 @@ impl Host for Manuscript {
         let Some(view) = build.pages.get(page).filter(|view| view.is_on_text(x, y)) else { return false };
         session.viewer.reader.leave_full();
         match view.source_at(x, y) {
-            Some(range) => session.reveal(range, build.revision),
+            Some(span) => session.reveal_source(build, span),
             None if build.detached => {
                 session.tell("These pages are older than the source. Try again once the paper compiles.");
             }
@@ -106,22 +112,24 @@ impl Host for Manuscript {
         if spot.page == 0 && spot.y <= 0.0 {
             return Some(spot);
         }
-        let (offset, page, y) = old.anchor_below(spot.page, spot.y)?;
-        let offset = self.0.paper.log().translate_offset(offset, old.revision, new.revision);
-        let (new_page, new_y) = new.place_of(offset)?;
+        // A file may be left out of the new pages. Then the next one tells.
+        let anchors = old.anchors_below(spot.page, spot.y);
+        let found = anchors.into_iter().find_map(|anchor| {
+            let (file, offset) = self.0.follow_offset(old, new, anchor.file, anchor.offset)?;
+            Some((anchor, new.place_of(file, offset, anchor.page)?))
+        });
+        let (anchor, (page, y)) = found?;
         // The line may be on the page after the one that the view begins on.
-        let begins_on = new_page.checked_sub(page - spot.page)?;
+        let begins_on = page.checked_sub(anchor.page - spot.page)?;
         let taller = new.pages[begins_on].height - old.pages[spot.page].height;
-        let moved = new_y - y + if page > spot.page { taller } else { 0.0 };
+        let moved = y - anchor.y + if anchor.page > spot.page { taller } else { 0.0 };
         Some(Spot { page: begins_on, y: spot.y + moved, ..spot })
     }
 
     /// The selection, if its text is unchanged.
     fn carry_span(&self, from: &Document, to: &Document, span: PageSpan) -> Option<PageSpan> {
         let (old, new) = (from.build()?, to.build()?);
-        let source = old.span_source(&span)?;
-        let range = self.0.paper.log().translate_between(source.range, old.revision, new.revision).ok()?;
-        new.span_of_source(&range)
+        new.span_of_source(&self.0.follow_span(old, new, old.span_source(&span)?)?)
     }
 
     fn shown(&self) {
@@ -132,7 +140,8 @@ impl Host for Manuscript {
         if let Some(news) = news {
             let log = self.0.paper.log();
             let now = |range| log.translate_between(range, news.revision, build.revision).ok();
-            let spans = news.ranges.into_iter().filter_map(now).filter_map(|range| build.span_of_source(&range));
+            let spans = news.ranges.into_iter().filter_map(now);
+            let spans = spans.filter_map(|range| build.span_of_source(&SourceSpan { file: 0, range }));
             viewer.reader.point_out(spans.collect());
         }
     }
@@ -160,7 +169,7 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
             .children((text(move || match paper.build_state.get() {
                 BuildState::NoToolchain => exposition_workspace::tex::toolchain::GUIDANCE.into(),
                 BuildState::Failed(_) => "No pages yet. They appear once the paper compiles.".into(),
-                _ => format!("Typesetting {}…", paper.name),
+                _ => format!("Typesetting {}…", paper.name()),
             })
             .style(|s| s.color(theme::muted()).max_width(420.0).line_height(1.5).text_wrap()),))
             .style(move |s| {
@@ -173,7 +182,7 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
     };
     // Such as why a double-click shows nothing.
     let message = session.notice;
-    let notice = notice(move || message.get().map(str::to_owned));
+    let notice = notice(move || message.get());
     Stack::vertical()
         .children((
             toolbar(&session),
@@ -228,7 +237,7 @@ fn toolbar(session: &Rc<Session>) -> impl IntoView + use<> {
         )
     };
     let (rebuild, keys, pages) = (paper.clone(), reader.clone(), reader.clone());
-    let pdf = format!("{}.pdf", paper.name.trim_end_matches(".tex"));
+    let pdf = format!("{}.pdf", paper.name().trim_end_matches(".tex"));
     let whole = pdf.clone();
     Stack::horizontal()
         .children((
@@ -334,12 +343,14 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
 }
 
 fn problem(session: &Rc<Session>, error: &exposition_workspace::tex::Diagnostic) -> impl IntoView + use<> {
+    let file = error.file.clone();
+    let name = session.sources.name(file.as_deref().unwrap_or(&session.paper.path()));
     let place = match error.line {
-        Some(line) => format!("{}:{line}", session.paper.name),
-        None => session.paper.name.clone(),
+        Some(line) => format!("{name}:{line}"),
+        None => name,
     };
     let context = error.context.clone().unwrap_or_default();
-    let line = error.line;
+    let (line, compiled) = (error.line, error.place.clone());
     let session = session.clone();
     let name = format!("{} {place}", error.message);
     press_button()
@@ -369,7 +380,7 @@ fn problem(session: &Rc<Session>, error: &exposition_workspace::tex::Diagnostic)
         ))
         .on_click(move |_| {
             if let Some(line) = line {
-                session.reveal_line(line);
+                session.reveal_line(file.as_deref(), line, compiled.as_ref());
             }
         })
         .accessible_label(name)

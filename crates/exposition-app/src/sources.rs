@@ -1,0 +1,132 @@
+//! The sources that are open in a project: the main document of its paper, the
+//! other files the paper is made of, and notes.
+//!
+//! There is one document for each file, however it was reached, so the tree, a
+//! tab and a passage on the page all lead to the same text, caret and history.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use exposition_workspace::arrange::Project;
+use exposition_workspace::files::ContentHash;
+use exposition_workspace::project::{self, Kind};
+use exposition_workspace::state::State;
+use floem::prelude::*;
+
+use crate::file::{LAST_WRITE, OpenError, OpenFile};
+use crate::reader::is_same;
+use crate::source::SourceView;
+
+/// What reached the disk: the file, its revision, its text and what that is on
+/// disk.
+type OnWritten = Rc<dyn Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash)>;
+
+/// No source that a person writes is as large as this.
+const LARGEST: u64 = 16 << 20;
+/// Something may still move in the views of a closed file.
+pub const PARTING: Duration = Duration::from_secs(5);
+
+pub const CHANGED: &str = "This passage changed after these pages were built. Try again once they are up to date.";
+
+pub struct Sources {
+    state: Arc<State>,
+    /// The project folder. Nothing outside it is opened from its pages.
+    pub folder: RwSignal<Option<PathBuf>>,
+    /// In the order of their tabs, the main document first.
+    pub list: RwSignal<Vec<Rc<SourceView>>>,
+    on_written: RefCell<Option<OnWritten>>,
+}
+
+impl Sources {
+    pub fn new(state: Arc<State>, scope: Scope) -> Rc<Self> {
+        Rc::new(Self {
+            state,
+            folder: scope.create_rw_signal(None),
+            list: scope.create_rw_signal(Vec::new()),
+            on_written: RefCell::default(),
+        })
+    }
+
+    pub fn on_written(&self, written: impl Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash) + 'static) {
+        self.on_written.replace(Some(Rc::new(written)));
+    }
+
+    /// A path as it is shown here.
+    pub fn name(&self, path: &Path) -> String {
+        self.folder.with_untracked(|folder| match folder {
+            Some(folder) => project::relative(folder, path),
+            None => path.display().to_string(),
+        })
+    }
+
+    pub fn find(&self, path: &Path) -> Option<Rc<SourceView>> {
+        self.list.with_untracked(|list| list.iter().find(|source| is_same(&source.file.path(), path)).cloned())
+    }
+
+    /// Open a file that is not in the list yet. The main document may be waited
+    /// for, since Lemma can be about to finish a write.
+    pub fn load(&self, path: &Path, is_main: bool) -> Result<Rc<SourceView>, OpenError> {
+        if std::fs::metadata(path).is_ok_and(|data| data.len() > LARGEST) {
+            return Err(OpenError::TooLarge(self.name(path)));
+        }
+        let patience = if is_main { LAST_WRITE } else { Duration::ZERO };
+        let file = OpenFile::open(self.state.clone(), path, patience)?;
+        let (this, written) = (Rc::downgrade(&file), self.on_written.borrow().clone());
+        file.on_written(move |revision, text, hash| {
+            if let (Some(file), Some(written)) = (this.upgrade(), &written) {
+                written(&file, revision, text, hash);
+            }
+        });
+        Ok(SourceView::new(file, Kind::of(path)))
+    }
+
+    pub fn add(&self, source: &Rc<SourceView>) {
+        self.list.update(|list| list.push(source.clone()));
+    }
+
+    /// Open a file that pages were made from, if it is what they were made from.
+    /// Otherwise the reason why not.
+    pub fn open_unchanged(&self, path: &Path, hash: ContentHash) -> Result<Rc<SourceView>, String> {
+        self.check_place(path)?;
+        let source = self.load(path, false).map_err(|error| error.to_string())?;
+        if source.file.hash() != hash {
+            let_go(&source);
+            return Err(CHANGED.into());
+        }
+        self.add(&source);
+        Ok(source)
+    }
+
+    /// Whether a file that LaTeX named may be opened from here.
+    pub fn check_place(&self, path: &Path) -> Result<(), String> {
+        let folder = self.folder.get_untracked();
+        let is_inside = folder.as_ref().is_some_and(|folder| project::is_within(folder, path));
+        match folder.filter(|_| is_inside) {
+            Some(folder) => Project { root: &folder }.check_plain(path).map_err(|error| error.to_string()),
+            None => Err(format!("This text comes from {}, which is outside this project.", path.display())),
+        }
+    }
+
+    /// Close a file, all of which is saved, and take it from the list.
+    pub fn close(&self, source: &Rc<SourceView>) {
+        let_go(source);
+        self.list.update(|list| list.retain(|one| !Rc::ptr_eq(one, source)));
+    }
+
+    /// Close everything but `kept`, which goes on in what is opened next.
+    pub fn close_all_but(&self, kept: Option<&Rc<SourceView>>) {
+        let list = self.list.try_update(std::mem::take).unwrap_or_default();
+        list.iter().filter(|one| kept.is_none_or(|kept| !Rc::ptr_eq(kept, one))).for_each(let_go);
+    }
+}
+
+/// Close a file, and free what it owned once nothing moves in its views any
+/// more.
+fn let_go(source: &Rc<SourceView>) {
+    source.file.close();
+    let scope = source.file.scope;
+    Timer::after(PARTING, move || scope.dispose());
+}

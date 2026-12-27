@@ -9,6 +9,8 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod projects;
+
 const PAPER: &str = "\\documentclass{article}\n\\begin{document}\nFirst passage.\n\nSecond passage.\n\\end{document}\n";
 
 struct Test {
@@ -27,20 +29,27 @@ fn open_with(text: &str) -> Test {
     let paper = folder.path().join("main.tex");
     fs::write(&paper, text).unwrap();
     let state = State::open(&folder.path().join("state")).unwrap();
+    window(folder, state, Some(paper))
+}
+
+/// A window, with this open if there is anything to open.
+fn window(folder: TempDir, state: Arc<State>, path: Option<PathBuf>) -> Test {
     let made: Rc<RefCell<Option<Rc<Shell>>>> = Rc::default();
-    let (keep, path) = (made.clone(), paper.clone());
+    let (keep, opened) = (made.clone(), path.clone());
     let window = HeadlessHarness::open(
         move |_| {
             let preferences = Preferences::in_folder(state.folder());
             let shell = Shell::new(state, preferences);
-            shell.open(&path);
+            if let Some(path) = &opened {
+                shell.open(path);
+            }
             *keep.borrow_mut() = Some(shell.clone());
             view(shell)
         },
         (1440.0, 900.0),
     );
     let shell = made.take().unwrap();
-    let mut test = Test { window, shell, paper, folder };
+    let mut test = Test { window, shell, paper: path.unwrap_or_default(), folder };
     test.settle();
     test
 }
@@ -55,7 +64,9 @@ impl Test {
     }
 
     fn press(&mut self, key: NamedKey) {
-        self.window.key_press(Key::Named(key), Code::Unidentified, Modifiers::empty());
+        // Floem tells by the code whether a button is pressed.
+        let code = if key == NamedKey::Enter { Code::Enter } else { Code::Unidentified };
+        self.window.key_press(Key::Named(key), code, Modifiers::empty());
         self.settle();
     }
 
@@ -190,7 +201,7 @@ fn a_reveal_or_settings_change_nothing_that_is_remembered() {
     let mut test = open();
     test.control("e");
     let before = test.shell.panes.layout.get_untracked();
-    test.session().reveal_line(3);
+    test.session().reveal_line(None, 3, None);
     test.settle();
     assert!(Effect::untrack(|| test.shell.tabs_show()));
     test.control(",");
@@ -224,7 +235,7 @@ fn the_view_menu_gives_the_keyboard_back_however_it_is_closed() {
         test.settle();
         assert!(!has_caret());
         close(&mut test);
-        assert!(!test.shell.frame.is_menu_open.get_untracked());
+        assert!(test.shell.frame.popup.with_untracked(Option::is_none));
         test.type_in(letter);
         typed += letter;
         assert_eq!(test.text(), format!("{typed}{PAPER}"));

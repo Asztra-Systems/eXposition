@@ -104,7 +104,7 @@ impl LeanFile {
     /// Take over what the session knows about this file.
     fn refresh(&self) {
         let known = self.workspace.session(|session| {
-            let file = session.file(&self.file.path)?;
+            let file = session.file(&self.file.path())?;
             Some((file.messages.clone(), file.checking.clone(), file.is_checking()))
         });
         let (messages, checking, is_checking) = known.flatten().unwrap_or_default();
@@ -182,11 +182,11 @@ impl Lean {
     /// The file in front.
     pub fn front_file(&self) -> Option<Rc<LeanFile>> {
         let front = self.front.get()?;
-        self.files.with(|files| files.iter().find(|file| file.file.path == front).cloned())
+        self.files.with(|files| files.iter().find(|file| file.file.path() == front).cloned())
     }
 
     fn tab(&self, path: &Path) -> Option<Rc<LeanFile>> {
-        self.files.with_untracked(|files| files.iter().find(|file| file.file.path == path).cloned())
+        self.files.with_untracked(|files| files.iter().find(|file| file.file.path() == path).cloned())
     }
 
     // Files
@@ -211,7 +211,7 @@ impl Lean {
                 }
             },
         };
-        self.panes.show(Some(file.file.path.clone()));
+        self.panes.show(Some(file.file.path()));
         file.view.focus();
         Some(file)
     }
@@ -250,7 +250,7 @@ impl Lean {
             }
         });
         self.files.update(|files| files.push(lean.clone()));
-        workspace.visits.borrow_mut().remove(&lean.file.path);
+        workspace.visits.borrow_mut().remove(&lean.file.path());
         match workspace.status.get_untracked() {
             Status::Off => self.start(workspace),
             _ => hand_over(&lean),
@@ -261,22 +261,39 @@ impl Lean {
     /// Close a tab. What cannot be saved stays open.
     pub fn close(self: &Rc<Self>, path: &Path) {
         let Some(lean) = self.tab(path) else { return };
-        if !lean.file.save_before_closing() {
+        if !lean.file.settle() {
             lean.file.save();
-            return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", lean.file.name)));
+            return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", lean.file.name())));
         }
+        self.put_away(&lean);
+    }
+
+    /// Close a tab whose text is saved, or whose file is gone.
+    pub fn put_away(self: &Rc<Self>, lean: &Rc<LeanFile>) {
+        let path = &lean.file.path();
         let next = self.files.with_untracked(|files| {
-            let at = files.iter().position(|file| file.file.path == path)?;
-            files.get(at + 1).or_else(|| files.get(at.checked_sub(1)?)).map(|file| file.file.path.clone())
+            let at = files.iter().position(|file| file.file.path() == *path)?;
+            files.get(at + 1).or_else(|| files.get(at.checked_sub(1)?)).map(|file| file.file.path())
         });
         lean.workspace.session(|session| session.close(path));
-        let_go(&lean);
+        let_go(lean);
         if self.front.get_untracked().as_deref() == Some(path) {
             self.front.set(next);
         }
-        self.files.update(|files| files.retain(|file| file.file.path != path));
+        self.files.update(|files| files.retain(|file| file.file.path() != *path));
         let (this, workspace) = (self.clone(), lean.workspace.clone());
         Timer::after(VISIT, move || this.end_unused(&workspace));
+    }
+
+    /// Close every tab, whatever is not saved.
+    pub fn close_all(self: &Rc<Self>) {
+        self.trail.update(Vec::clear);
+        for lean in self.files.try_update(std::mem::take).unwrap_or_default() {
+            lean.workspace.session(|session| session.close(&lean.file.path()));
+            let_go(&lean);
+            let (this, workspace) = (self.clone(), lean.workspace.clone());
+            Timer::after(VISIT, move || this.end_unused(&workspace));
+        }
     }
 
     // Finding one's way
@@ -284,11 +301,8 @@ impl Lean {
     /// Go to a place that Lean named, and remember this one.
     pub fn go(self: &Rc<Self>, place: &Place) {
         let Some(from) = Effect::untrack(|| self.front_file()) else { return };
-        let here = Spot {
-            path: from.file.path.clone(),
-            workspace: from.workspace.clone(),
-            offset: from.view.caret.get_untracked(),
-        };
+        let here =
+            Spot { path: from.file.path(), workspace: from.workspace.clone(), offset: from.view.caret.get_untracked() };
         if let Some(file) = self.show(&place.file, &from.workspace) {
             self.trail.update(|trail| trail.push(here));
             let offset = Lines::of(&file.file.text()).offset(place.position);
@@ -523,7 +537,7 @@ impl Lean {
         }
         let live = self.files.with_untracked(|files| {
             let own = files.iter().filter(|file| Rc::ptr_eq(&file.workspace, &workspace) && !file.is_foreign());
-            own.map(|file| (file.file.path.clone(), file.file.text())).collect::<Vec<_>>()
+            own.map(|file| (file.file.path(), file.file.text())).collect::<Vec<_>>()
         });
         let found = {
             let (lean, workspace, run, name) = (self.clone(), workspace.clone(), run.to_owned(), name.to_owned());
@@ -671,7 +685,7 @@ fn hand_over(lean: &LeanFile) {
         return;
     }
     let revision = lean.file.revision.get_untracked() as i64;
-    lean.workspace.session(|session| session.hold(&lean.file.path, &lean.file.text(), revision));
+    lean.workspace.session(|session| session.hold(&lean.file.path(), &lean.file.text(), revision));
     lean.refresh();
 }
 

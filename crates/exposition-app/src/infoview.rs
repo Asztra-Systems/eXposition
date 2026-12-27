@@ -151,7 +151,7 @@ fn look(lean: &Rc<Lean>, file: Option<Rc<LeanFile>>) {
         Status::Running => None,
     };
     file.workspace.forget(&Asker::InfoView);
-    let now = (file.file.path.clone(), file.file.revision.get_untracked());
+    let now = (file.file.path(), file.file.revision.get_untracked());
     let before = info.last.replace(Some(now.clone()));
     if let Some(still) = still {
         info.place.set(place(&file));
@@ -182,7 +182,7 @@ fn look(lean: &Rc<Lean>, file: Option<Rc<LeanFile>>) {
 
 fn ask(lean: &Rc<Lean>, file: &Rc<LeanFile>) {
     let caret = file.view.caret.get_untracked();
-    let path = file.file.path.clone();
+    let path = file.file.path();
     let ask = |query| {
         let id = file.workspace.ask(query, Asker::InfoView, &path, caret)?;
         Some(Part { id, reply: None })
@@ -240,10 +240,10 @@ fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
 
 /// The name of a file, or the path of one that belongs to a package.
 fn name(file: &LeanFile) -> String {
-    let path = file.file.path.to_string_lossy().replace('\\', "/");
+    let path = file.file.path().to_string_lossy().replace('\\', "/");
     match path.split_once("/packages/") {
         Some((_, path)) if file.is_foreign() => path.to_owned(),
-        _ => file.file.name.clone(),
+        _ => file.file.name(),
     }
 }
 
@@ -617,7 +617,7 @@ pub fn summary(lean: &Rc<Lean>) -> impl IntoView + use<> {
         let lean = lean.clone();
         Memo::new(move |_| {
             let Some(file) = lean.front_file() else { return (icon::LOADER, theme::neutral().text, String::new()) };
-            let name = &file.file.name;
+            let name = &file.file.name();
             let (errors, warnings) = (file.count(Severity::Error), file.count(Severity::Warning));
             let some = |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
             match file.workspace.status.get() {

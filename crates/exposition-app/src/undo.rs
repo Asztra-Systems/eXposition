@@ -15,6 +15,8 @@ use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 
+use crate::source::is_there;
+
 /// What is typed after such a rest is undone by itself.
 const REST: Duration = Duration::from_secs(1);
 
@@ -29,7 +31,7 @@ pub fn by_place(editor: &Editor, document: &Rc<TextDocument>) {
         if now.1 != before.1 {
             let (editor, document) = (editor.clone(), document.clone());
             Timer::after(REST, move || {
-                if revision.try_get_untracked() == Some(now.1) {
+                if is_there(&editor) && revision.try_get_untracked() == Some(now.1) {
                     end_step(&editor, &document);
                 }
             });

@@ -32,7 +32,7 @@ use crate::glow::Glow;
 use crate::hover;
 use crate::lean::{Lean, LeanFile};
 use crate::lean_style::LeanStyle;
-use crate::source::{self, Place, bring_into_view};
+use crate::source::{self, Place, bring_into_view, is_there};
 use crate::theme::{self, StyleExt};
 use crate::undo;
 use crate::widgets::keep_caret;
@@ -131,12 +131,12 @@ impl LeanView {
     }
 
     fn editor(&self) -> Option<Editor> {
-        self.editor.borrow().clone()
+        self.editor.borrow().clone().filter(is_there)
     }
 
     fn ask(&self, query: Query, offset: usize) -> Option<i64> {
         let file = self.file.upgrade().filter(|file| !file.is_foreign())?;
-        file.workspace.ask(query, Asker::Editor, &file.file.path, offset)
+        file.workspace.ask(query, Asker::Editor, &file.file.path(), offset)
     }
 
     /// Give this view the keyboard once it is on the screen.

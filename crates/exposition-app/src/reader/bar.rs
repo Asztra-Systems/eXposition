@@ -303,8 +303,8 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             reader.panel.set(None);
         })
     };
-    let is_fit = move |wanted: Fit| move || fit.get() == wanted;
-    let is_layout = move |wanted: Layout| move || layout.get() == wanted;
+    let is_fit = move |wanted: Fit| Some(move || fit.get() == wanted);
+    let is_layout = move |wanted: Layout| Some(move || layout.get() == wanted);
     let contents = on_pages(reader, |reader| reader.panel.set(Some(Panel::Contents)));
     let full = {
         let reader = reader.clone();
@@ -336,8 +336,8 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             menu_rule(),
         ))
         .children((
-            menu_row("Contents", "Ctrl+Shift+O", || false, contents),
-            menu_row("Full screen", "F11", || false, full),
+            menu_row("Contents", "Ctrl+Shift+O", Some(|| false), contents),
+            menu_row("Full screen", "F11", Some(|| false), full),
         ))
         .style(|s| s.width(236.0).padding(6.0).gap(1.0));
     floating(reader, rows, is_full, move || panel.get() == Some(Panel::Menu)).style(|s| s.inset_right(12.0))
