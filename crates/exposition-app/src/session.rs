@@ -13,22 +13,50 @@ use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
 use crate::file::OpenError;
+use crate::layout::Arrangement;
 use crate::lean::Lean;
 use crate::manuscript::{self, Viewer};
 use crate::paper::Paper;
 use crate::reader::Desk;
 use crate::source::SourceView;
 
-/// Which panes of the working area are shown.
+/// Which panes are shown, and what is in front in the working area.
 #[derive(Clone, Copy)]
 pub struct Panes {
-    /// The source, LaTeX or Lean, or what is read in its place.
-    pub source: RwSignal<bool>,
-    /// Lemma below a Lean file or a reference. Below the paper Lemma is always
-    /// open.
-    pub dock: RwSignal<bool>,
+    /// What the researcher arranged, and what is remembered.
+    pub layout: RwSignal<Arrangement>,
+    /// Something behind the expanded conversation was asked for. It shows until
+    /// the researcher goes back, and the arrangement stays as it is.
+    pub revealed: RwSignal<bool>,
+    /// Settings lie over what is in front.
+    pub settings: RwSignal<bool>,
     /// The Lean file or the reference that is in front, or else the paper is.
     pub front: RwSignal<Option<PathBuf>>,
+}
+
+impl Panes {
+    pub fn new(scope: Scope) -> Self {
+        Self {
+            layout: scope.create_rw_signal(Arrangement::default()),
+            revealed: scope.create_rw_signal(false),
+            settings: scope.create_rw_signal(false),
+            front: scope.create_rw_signal(None),
+        }
+    }
+
+    /// Bring a tab into sight.
+    pub fn show(&self, front: Option<PathBuf>) {
+        Effect::batch(|| {
+            self.settings.set(false);
+            self.revealed.set(true);
+            self.front.set(front);
+        });
+    }
+
+    /// Whether the conversation takes the place of the tabs.
+    pub fn is_lemma_expanded(&self) -> bool {
+        self.layout.with(|layout| layout.expanded) && !self.revealed.get() && !self.settings.get()
+    }
 }
 
 pub struct Session {
@@ -87,9 +115,11 @@ impl Session {
     }
 
     fn show_source(&self, caret: usize, passage: Range<usize>) {
-        let was_open = self.panes.source.get_untracked() && self.panes.front.with_untracked(Option::is_none);
-        self.panes.source.set(true);
-        self.panes.front.set(None);
+        let panes = self.panes;
+        let was_open = Effect::untrack(|| {
+            !panes.is_lemma_expanded() && !panes.settings.get() && panes.front.with(Option::is_none)
+        });
+        panes.show(None);
         let source = self.source.clone();
         let show = move || source.reveal(caret, passage);
         if was_open {

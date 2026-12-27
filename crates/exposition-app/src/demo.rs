@@ -1,10 +1,12 @@
 //! The working copy of the sample paper that the demo runs on.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use exposition_workspace::state::State;
+
+use crate::reader::is_same;
 
 const PAPER: &str = include_str!("../../../examples/first-manuscript/main.tex");
 /// Under this name the state remembers the copy in use.
@@ -22,6 +24,11 @@ pub fn working_copy(state: &State, fresh: bool) -> io::Result<PathBuf> {
             Ok(path)
         }
     }
+}
+
+/// Whether a paper is the copy in use.
+pub fn is_working_copy(state: &State, path: &Path) -> bool {
+    state.note(COPY).ok().flatten().is_some_and(|known| is_same(Path::new(&known), path))
 }
 
 fn new_copy() -> io::Result<PathBuf> {

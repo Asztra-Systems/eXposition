@@ -31,7 +31,7 @@ use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 use crate::glow::Glow;
 use crate::hover;
 use crate::lean::{Lean, LeanFile};
-use crate::lean_style::{LeanStyle, ROW};
+use crate::lean_style::LeanStyle;
 use crate::source::{self, Place, bring_into_view};
 use crate::theme::{self, StyleExt};
 use crate::undo;
@@ -378,7 +378,7 @@ impl LeanView {
         let text = editor.window_origin.get_untracked() - self.origin.get_untracked().to_vec2();
         let view = editor.viewport.get_untracked();
         let point = point - text.to_vec2();
-        let below = f64::from(editor.last_vline().get() as u32 + 1) * f64::from(ROW);
+        let below = f64::from(editor.last_vline().get() as u32 + 1) * f64::from(editor.line_height(0));
         let point = Point::new(point.x + view.x0, point.y + view.y0);
         if point.x < 0.0 || point.y > below {
             return None;
@@ -523,14 +523,14 @@ impl LeanView {
         let checking = file.checking.get();
         let messages = file.messages.get();
         let abbreviation = self.abbreviation.get();
-        let row = f64::from(ROW);
+        let row = f64::from(editor.line_height(0));
         editor.screen_lines.with(|lines| {
             for info in lines.iter_line_info() {
                 let (line, interval) = (info.vline_info.rvline.line, info.vline_info.interval);
                 let y = info.vline_y - view.y0;
                 if marked.contains(&line) {
                     let band = Rect::new(0.0, y, size.width, y + row);
-                    cx.fill(&band, theme::ACCENT_STRONG.with_alpha(strength), 0.0);
+                    cx.fill(&band, theme::accent_strong().with_alpha(strength), 0.0);
                 }
                 // Up to the last character of the row, not the line's ending.
                 let last = interval.end.min(editor.offset_of_line_col(line, editor.line_end_col(line, true)));
@@ -547,8 +547,8 @@ impl LeanView {
                 let mut worst = None;
                 for message in messages.iter().rev() {
                     let color = match message.severity {
-                        Severity::Error => theme::DANGER.text,
-                        Severity::Warning => theme::WARNING.text,
+                        Severity::Error => theme::danger().text,
+                        Severity::Warning => theme::warning().text,
                         Severity::Note => continue,
                     };
                     let Some((from, to)) = span(&message.range) else { continue };
@@ -556,13 +556,13 @@ impl LeanView {
                     cx.stroke(&wave(from, to, y + row - 2.5), color, &Stroke::new(1.0));
                 }
                 if let Some((from, to)) = abbreviation.as_ref().and_then(span) {
-                    cx.fill(&Rect::new(from, y + row - 2.0, to, y + row - 1.0), theme::ACCENT_LINE, 0.0);
+                    cx.fill(&Rect::new(from, y + row - 2.0, to, y + row - 1.0), theme::accent_line(), 0.0);
                 }
                 let busy = checking.iter().any(|lines| lines.contains(&(line as u32)));
                 let color = match worst {
-                    _ if busy => Some(theme::ACCENT_LINE.with_alpha(0.7)),
-                    Some(Severity::Error) => Some(theme::DANGER.text),
-                    Some(_) => Some(theme::WARNING.text),
+                    _ if busy => Some(theme::accent_line().with_alpha(0.7)),
+                    Some(Severity::Error) => Some(theme::danger().text),
+                    Some(_) => Some(theme::warning().text),
                     None => None,
                 };
                 if let Some(color) = color {
@@ -642,14 +642,14 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
     .use_doc(file.file.document())
     .styling(LeanStyle::new(file.file.document()))
     .editor_style(|s| {
-        s.gutter_dim_color(theme::DISABLED)
-            .gutter_accent_color(theme::TEXT)
+        s.gutter_dim_color(theme::subtle())
+            .gutter_accent_color(theme::text())
             .gutter_left_padding(12.0)
             .gutter_right_padding(16.0)
-            .cursor_color(theme::TEXT)
-            .selection_color(theme::SELECTION)
-            .current_line_color(Color::from_rgba8(255, 255, 255, 8))
-            .gutter_current_color(Color::from_rgba8(255, 255, 255, 8))
+            .cursor_color(theme::text())
+            .selection_color(theme::selection())
+            .current_line_color(theme::line())
+            .gutter_current_color(theme::line())
             .wrap_method(WrapMethod::EditorWidth)
             .cursor_surrounding_lines(1)
             .scroll_beyond_last_line(true)
@@ -658,7 +658,9 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
     let editor = if file.is_foreign() { editor.read_only() } else { editor };
     let text = editor.editor().clone();
     view.editor.replace(Some(text.clone()));
-    view.place.keep(text.clone(), shown);
+    let document = file.file.document();
+    view.place.keep(text.clone(), &document, shown);
+    source::follow_settings(&text, &view.place, move || Rc::new(LeanStyle::new(document.clone())));
     undo::by_place(&text, &file.file.document());
     let (revision, settled, scrolled) = (file.file.revision, view.clone(), view.clone());
     Effect::new(move |_| {
@@ -695,12 +697,12 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
         .style(|s| {
             s.absolute()
                 .size_full()
-                .color(theme::TEXT)
+                .color(theme::text())
                 // As in the LaTeX source: lines wrap, so nothing is beside them.
                 .class(ScrollClass, |s| {
                     s.scrollbar_width(6.0).custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0))
                 })
-                .class(ScrollHandleClass, |s| s.background(theme::SCROLLBAR).border_radius(3.0))
+                .class(ScrollHandleClass, |s| s.background(theme::scrollbar()).border_radius(3.0))
         })
 }
 
@@ -744,7 +746,7 @@ fn menu(view: &Rc<LeanView>) -> impl IntoView + use<> {
                 Stack::horizontal()
                     .children((
                         Label::new(item.label.clone()).style(move |s| {
-                            let color = if item.deprecated { theme::DISABLED } else { theme::TEXT };
+                            let color = if item.deprecated { theme::disabled() } else { theme::text() };
                             s.font_family(theme::MONO.to_owned())
                                 .font_size(12.5)
                                 .color(color)
@@ -753,7 +755,8 @@ fn menu(view: &Rc<LeanView>) -> impl IntoView + use<> {
                                 .min_width(0.0)
                                 .text_ellipsis()
                         }),
-                        Label::new(kind(item.kind)).style(|s| s.color(theme::SUBTLE).font_size(11.5).flex_shrink(0.0)),
+                        Label::new(kind(item.kind))
+                            .style(|s| s.color(theme::subtle()).font_size(11.5).flex_shrink(0.0)),
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| view.accept(index))
                     .style(move |s| {
@@ -763,8 +766,8 @@ fn menu(view: &Rc<LeanView>) -> impl IntoView + use<> {
                             .padding_horiz(8.0)
                             .items_center()
                             .border_radius(5.0)
-                            .apply_if(selected, |s| s.background(theme::ACCENT_STRONG))
-                            .apply_if(!selected, |s| s.hover(|s| s.background(theme::HOVER)))
+                            .apply_if(selected, |s| s.background(theme::accent_strong()))
+                            .apply_if(!selected, |s| s.hover(|s| s.background(theme::hover())))
                     })
             };
             shown.get().into_iter().map(row).collect::<Vec<_>>()
@@ -772,8 +775,8 @@ fn menu(view: &Rc<LeanView>) -> impl IntoView + use<> {
         .style(|s| s.width_full());
     let place = view.clone();
     Overlay::new().children(rows.style(move |s| {
-        let s = s.absolute().width(WIDTH).padding(4.0).border_radius(9.0).background(theme::RAISED);
-        let s = s.ring(theme::BORDER_STRONG.with_alpha(0.45)).floating().font_family(theme::SANS.to_owned());
+        let s = s.absolute().width(WIDTH).padding(4.0).border_radius(9.0).background(theme::raised());
+        let s = s.ring(theme::border_strong().with_alpha(0.45)).floating().font_family(theme::SANS.to_owned());
         let Some(start) = menu.with(|menu| menu.as_ref().map(|menu| menu.word.start)) else { return s.hide() };
         let height = shown.with(Vec::len) as f64 * MENU_ROW + 10.0;
         let at = place.beside(start, WIDTH, height);
@@ -802,7 +805,7 @@ fn card(view: &Rc<LeanView>) -> impl IntoView + use<> {
         })
         .style(move |s| {
             let s = s.absolute().width(hover::WIDTH).max_height(hover::HEIGHT).border_radius(9.0);
-            let s = s.background(theme::RAISED).ring(theme::BORDER_STRONG.with_alpha(0.45)).floating();
+            let s = s.background(theme::raised()).ring(theme::border_strong().with_alpha(0.45)).floating();
             let Some(about) = card.with(|card| card.as_ref().map(|card| card.about.start)) else { return s.hide() };
             let at = place.beside(about, hover::WIDTH, height.get().min(hover::HEIGHT));
             s.inset_left(at.x).inset_top(at.y)

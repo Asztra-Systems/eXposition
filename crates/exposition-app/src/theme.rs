@@ -1,10 +1,54 @@
-//! The colours, type and measures of the interface: eXposition's dark theme
-//! with the Slate Blue accent.
+//! The colours, type and measures of the interface: eXposition's dark and light
+//! themes with the Slate Blue accent, and the size of source text.
+//!
+//! A colour is read where it is used, inside a style or while painting. Then a
+//! change of theme reaches everything that is open without making it anew.
 
 use floem::prelude::*;
 use floem::style::{BoxShadow, Style};
 use floem::taffy::Overflow;
 use floem::text::{FONT_CONTEXT, FamilyOwned, FontWeight};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// The size of source text, and how far it can be changed.
+pub const CODE_SIZE: usize = 13;
+pub const CODE_SIZES: (usize, usize) = (10, 24);
+
+thread_local! {
+    // These belong to no view, so that they outlive every one.
+    static APPEARANCE: RwSignal<Appearance> = Scope::new().create_rw_signal(Appearance::default());
+    static CODE: RwSignal<usize> = Scope::new().create_rw_signal(CODE_SIZE);
+}
+
+pub fn appearance() -> Appearance {
+    APPEARANCE.with(|appearance| appearance.get())
+}
+
+pub fn set_appearance(appearance: Appearance) {
+    APPEARANCE.with(|now| now.set(appearance));
+}
+
+/// The size of the source of papers and Lean files.
+pub fn code_size() -> usize {
+    CODE.with(|size| size.get())
+}
+
+pub fn set_code_size(size: usize) {
+    CODE.with(|now| now.set(size.clamp(CODE_SIZES.0, CODE_SIZES.1)));
+}
+
+/// The height of a line of source: 20 at the usual size.
+pub fn code_row() -> f32 {
+    (code_size() as f32 * 20.0 / 13.0).round()
+}
 
 const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
@@ -14,34 +58,70 @@ const fn clear(rgb: u32, alpha: u8) -> Color {
     Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha)
 }
 
-// Planes, from the window up.
-pub const BASE: Color = hex(0x141516);
-pub const SUNKEN: Color = hex(0x1a1b1d);
-pub const PLANE: Color = hex(0x1b1c1f);
-pub const SURFACE: Color = hex(0x1f2022);
-pub const RAISED: Color = hex(0x27282b);
-pub const HOVER: Color = hex(0x2b2c2f);
-pub const ACTIVE: Color = hex(0x333438);
-pub const RING: Color = clear(0xffffff, 12);
+fn pick<T>(dark: T, light: T) -> T {
+    match appearance() {
+        Appearance::Dark => dark,
+        Appearance::Light => light,
+    }
+}
 
-pub const TEXT: Color = hex(0xe4e5e7);
-pub const MUTED: Color = hex(0xabaeb4);
-pub const SUBTLE: Color = hex(0x969aa1);
-pub const DISABLED: Color = hex(0x62656b);
+macro_rules! colours {
+    ($($name:ident: $dark:expr, $light:expr;)*) => {
+        $(pub fn $name() -> Color {
+            pick($dark, $light)
+        })*
+    };
+}
 
-pub const BORDER: Color = hex(0x2d2e31);
-pub const BORDER_SUBTLE: Color = hex(0x242527);
-pub const BORDER_STRONG: Color = hex(0x737780);
+// Each in the dark and in the light theme.
+colours! {
+    // Planes, from the window up.
+    base: hex(0x141516), hex(0xe8e9ea);
+    sunken: hex(0x1a1b1d), hex(0xf3f3f4);
+    plane: hex(0x1b1c1f), hex(0xf4f4f5);
+    surface: hex(0x1f2022), hex(0xffffff);
+    raised: hex(0x27282b), hex(0xffffff);
+    hover: hex(0x2b2c2f), hex(0xe7e8e9);
+    active: hex(0x333438), hex(0xdcdddf);
+    ring: clear(0xffffff, 12), clear(0x000000, 18);
+    line: clear(0xffffff, 8), clear(0x10141c, 12);
 
-pub const ACCENT: Color = hex(0x5974a0);
-pub const ACCENT_HOVER: Color = hex(0x536c95);
-pub const ACCENT_ACTIVE: Color = hex(0x435e86);
-pub const ACCENT_TEXT: Color = hex(0xa4bde1);
-pub const ACCENT_SUBTLE: Color = hex(0x222b38);
-pub const ACCENT_STRONG: Color = hex(0x2b3a4f);
-pub const ACCENT_LINE: Color = hex(0x7f9fcf);
-pub const FOCUS: Color = hex(0x7199d6);
-pub const SELECTION: Color = hex(0x2f4260);
+    text: hex(0xe4e5e7), hex(0x1c1d20);
+    strong: hex(0xffffff), hex(0x000000);
+    muted: hex(0xabaeb4), hex(0x484b52);
+    subtle: hex(0x969aa1), hex(0x5b5e66);
+    disabled: hex(0x62656b), hex(0xa2a5ab);
+
+    border: hex(0x2d2e31), hex(0xdadbde);
+    border_subtle: hex(0x242527), hex(0xe8e8ea);
+    border_strong: hex(0x737780), hex(0x7e828a);
+
+    accent: hex(0x5974a0), hex(0x46638f);
+    accent_hover: hex(0x536c95), hex(0x3f5a83);
+    accent_active: hex(0x435e86), hex(0x385077);
+    accent_text: hex(0xa4bde1), hex(0x3a5784);
+    accent_subtle: hex(0x222b38), hex(0xe8edf4);
+    accent_strong: hex(0x2b3a4f), hex(0xd6dfec);
+    accent_line: hex(0x7f9fcf), hex(0x46638f);
+    focus: hex(0x7199d6), hex(0x3d6fc4);
+    selection: hex(0x2f4260), hex(0xcfdbec);
+
+    danger_solid: hex(0xb42d31), hex(0xb03035);
+    tooltip: hex(0x3c3e42), hex(0x1c1e21);
+    tooltip_text: hex(0xf4f5f5), hex(0xf4f5f5);
+    scrollbar: clear(0x969aa1, 77), clear(0x5b5e66, 82);
+    shadow: clear(0x000000, 97), clear(0x10141c, 31);
+    shadow_strong: clear(0x000000, 153), clear(0x10141c, 56);
+}
+
+/// The base, a sheet on it, text and borders of a theme that need not be the one
+/// in use.
+pub fn swatch(appearance: Appearance) -> [Color; 4] {
+    match appearance {
+        Appearance::Dark => [hex(0x141516), hex(0x1f2022), hex(0x62656b), hex(0x2d2e31)],
+        Appearance::Light => [hex(0xe8e9ea), hex(0xffffff), hex(0xa2a5ab), hex(0xdadbde)],
+    }
+}
 
 /// The text, plane and border of a status.
 #[derive(Clone, Copy, PartialEq)]
@@ -51,18 +131,29 @@ pub struct Tone {
     pub border: Color,
 }
 
-pub const DANGER: Tone = Tone { text: hex(0xf09a9b), plane: hex(0x2c1c1c), border: hex(0x553435) };
-pub const WARNING: Tone = Tone { text: hex(0xe4cc8b), plane: hex(0x2c271c), border: hex(0x554d34) };
-pub const SUCCESS: Tone = Tone { text: hex(0xb3d495), plane: hex(0x222a1c), border: hex(0x3f5233) };
-pub const INFO: Tone = Tone { text: hex(0x97d2d8), plane: hex(0x1c2a2c), border: hex(0x345255) };
-pub const NEUTRAL: Tone = Tone { text: MUTED, plane: RAISED, border: BORDER };
-pub const DANGER_SOLID: Color = hex(0xb42d31);
+const fn tone(text: u32, plane: u32, border: u32) -> Tone {
+    Tone { text: hex(text), plane: hex(plane), border: hex(border) }
+}
 
-pub const TOOLTIP: Color = hex(0x3c3e42);
-pub const TOOLTIP_TEXT: Color = hex(0xf4f5f5);
-pub const SCROLLBAR: Color = clear(0x969aa1, 77);
-pub const SHADOW: Color = clear(0x000000, 97);
-pub const SHADOW_STRONG: Color = clear(0x000000, 153);
+pub fn danger() -> Tone {
+    pick(tone(0xf09a9b, 0x2c1c1c, 0x553435), tone(0x842a2d, 0xf8f2f2, 0xe2cbcc))
+}
+
+pub fn warning() -> Tone {
+    pick(tone(0xe4cc8b, 0x2c271c, 0x554d34), tone(0x725207, 0xf8f6f2, 0xe2dbcb))
+}
+
+pub fn success() -> Tone {
+    pick(tone(0xb3d495, 0x222a1c, 0x3f5233), tone(0x30631b, 0xf1f6ec, 0xcddfc0))
+}
+
+pub fn info() -> Tone {
+    pick(tone(0x97d2d8, 0x1c2a2c, 0x345255), tone(0x1a5f6d, 0xf2f7f8, 0xcbdee2))
+}
+
+pub fn neutral() -> Tone {
+    pick(tone(0xabaeb4, 0x27282b, 0x2d2e31), tone(0x484b52, 0xefeff0, 0xd9dadc))
+}
 
 // Measures.
 pub const TITLE_BAR: f64 = 46.0;
@@ -116,13 +207,13 @@ impl StyleExt for Style {
     }
 
     fn sheet(self, plane: Color) -> Self {
-        self.background(plane).border_radius(12.0).ring(RING).flex_col().min_width(0.0).min_height(0.0)
+        self.background(plane).border_radius(12.0).ring(ring()).flex_col().min_width(0.0).min_height(0.0)
     }
 
     fn floating(self) -> Self {
-        let near = BoxShadow::new().color(SHADOW).blur_radius(2.0).top_offset(1.0).bottom_offset(-1.0);
+        let near = BoxShadow::new().color(shadow()).blur_radius(2.0).top_offset(1.0).bottom_offset(-1.0);
         let far =
-            BoxShadow::new().color(SHADOW_STRONG).blur_radius(24.0).spread(-10.0).top_offset(8.0).bottom_offset(-8.0);
+            BoxShadow::new().color(shadow_strong()).blur_radius(24.0).spread(-10.0).top_offset(8.0).bottom_offset(-8.0);
         self.apply_box_shadows(vec![far, near])
     }
 
@@ -131,7 +222,7 @@ impl StyleExt for Style {
     }
 
     fn focus_ring(self) -> Self {
-        self.focus_visible(|s| s.outline(2.0).outline_color(FOCUS))
+        self.focus_visible(|s| s.outline(2.0).outline_color(focus()))
     }
 
     fn icon(self, size: f64) -> Self {

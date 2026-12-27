@@ -16,7 +16,8 @@ use super::placement::{Fit, Layout, Placement, Spot};
 use super::{LANDING, Panel, Reader, Shown};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    self, file_icon, icon, icon_button, icon_button_of, icon_of, press_button, quiet_scroll, spacer, text, with_tip,
+    self, file_icon, icon, icon_button, icon_button_of, icon_of, menu_row, menu_rule, press_button, quiet_scroll,
+    spacer, text, with_tip,
 };
 
 /// All headings are open at first when there are no more than these.
@@ -43,7 +44,7 @@ fn step_button(
 ) -> impl IntoView {
     let enabled = Memo::new(move |_| enabled());
     let button = press_button()
-        .children(icon(svg, 16.0, move || if enabled.get() { theme::MUTED } else { theme::DISABLED }))
+        .children(icon(svg, 16.0, move || if enabled.get() { theme::muted() } else { theme::disabled() }))
         .on_click(move |_| {
             if enabled.get_untracked() {
                 action();
@@ -61,7 +62,7 @@ fn step_button(
                 .items_center()
                 .justify_center()
                 .border_radius(7.0)
-                .apply_if(enabled.get(), |s| s.hover(|s| s.background(theme::HOVER)))
+                .apply_if(enabled.get(), |s| s.hover(|s| s.background(theme::hover())))
                 .focus_ring()
         });
     with_tip(button, name)
@@ -87,13 +88,13 @@ fn field(reader: &Rc<Reader>, buffer: RwSignal<String>, hint: &str, name: &'stat
                 .padding_horiz(7.0)
                 .items_center()
                 .border_radius(6.0)
-                .background(theme::BASE)
-                .ring(theme::BORDER)
-                .color(theme::TEXT)
+                .background(theme::base())
+                .ring(theme::border())
+                .color(theme::text())
                 .font_size(12.5)
                 .keyboard_navigable()
-                .focus(|s| s.border_color(theme::FOCUS))
-                .class(PlaceholderTextClass, |s| s.color(theme::SUBTLE))
+                .focus(|s| s.border_color(theme::focus()))
+                .class(PlaceholderTextClass, |s| s.color(theme::subtle()))
         })
 }
 
@@ -135,7 +136,7 @@ pub fn controls<W: Fn() -> f64 + Copy + 'static>(reader: &Rc<Reader>, width: W) 
         let (reader, now) = (reader.clone(), reader.desk.stage);
         icon_button_of(
             move || if now.with(Option::is_some) { icon::MINIMIZE } else { icon::MAXIMIZE },
-            "Full screen (F11)",
+            || "Full screen (F11)",
             move || reader.toggle_full(),
         )
     };
@@ -206,7 +207,7 @@ fn page_box(reader: &Rc<Reader>) -> impl IntoView + use<> {
     Stack::horizontal()
         .children((
             with_tip(input, "Go to a page (Ctrl+G)"),
-            of.style(|s| s.color(theme::MUTED).font_size(12.0).flex_shrink(0.0)),
+            of.style(|s| s.color(theme::muted()).font_size(12.0).flex_shrink(0.0)),
         ))
         .style(|s| s.gap(5.0).items_center().padding_horiz(4.0).flex_shrink(0.0))
 }
@@ -216,7 +217,7 @@ fn zoom_button(reader: &Rc<Reader>) -> impl IntoView + use<> {
     let percent = text(move || format!("{:.0}%", placement.with(|placement| placement.zoom()) * 100.0));
     let toggle = on_pages(reader, |reader| reader.toggle_panel(Panel::Menu));
     let button = press_button()
-        .children((percent, icon(icon::CHEVRON_DOWN, 12.0, || theme::SUBTLE)))
+        .children((percent, icon(icon::CHEVRON_DOWN, 12.0, theme::subtle)))
         .on_click(move |_| toggle())
         .accessible_label("Zoom and layout")
         .style(move |s| {
@@ -228,9 +229,9 @@ fn zoom_button(reader: &Rc<Reader>) -> impl IntoView + use<> {
                 .justify_center()
                 .border_radius(7.0)
                 .font_size(12.0)
-                .color(theme::MUTED)
-                .apply_if(panel.get() == Some(Panel::Menu), |s| s.background(theme::ACTIVE))
-                .hover(|s| s.background(theme::HOVER))
+                .color(theme::muted())
+                .apply_if(panel.get() == Some(Panel::Menu), |s| s.background(theme::active()))
+                .hover(|s| s.background(theme::hover()))
                 .focus_ring()
         });
     with_tip(button, "Zoom and layout")
@@ -249,46 +250,11 @@ fn floating(
         s.absolute()
             .inset_top(if is_full { theme::PANE_HEADER + 18.0 } else { 10.0 })
             .border_radius(10.0)
-            .background(theme::RAISED)
-            .ring(theme::BORDER)
+            .background(theme::raised())
+            .ring(theme::border())
             .floating()
             .apply_if(!shown(), |s| s.hide())
     })
-}
-
-fn menu_row(
-    label: &'static str,
-    keys: &'static str,
-    chosen: impl Fn() -> bool + 'static,
-    action: impl Fn() + 'static,
-) -> impl IntoView {
-    let chosen = Memo::new(move |_| chosen());
-    press_button()
-        .children((
-            icon(icon::CHECK, 14.0, move || if chosen.get() { theme::ACCENT_TEXT } else { Color::TRANSPARENT }),
-            Label::new(label),
-            spacer(),
-            Label::new(keys).style(|s| s.color(theme::SUBTLE).font_size(11.5)),
-        ))
-        .on_click(move |_| action())
-        .semantics(move |node| {
-            node.set_label(if chosen.get() { format!("{label}, chosen") } else { label.to_owned() });
-        })
-        .style(|s| {
-            s.width_full()
-                .height(28.0)
-                .gap(8.0)
-                .padding_horiz(8.0)
-                .items_center()
-                .border_radius(6.0)
-                .font_size(12.5)
-                .hover(|s| s.background(theme::HOVER))
-                .focus_ring()
-        })
-}
-
-fn rule() -> impl IntoView {
-    Empty::new().style(|s| s.width_full().height(1.0).margin_vert(5.0).background(theme::BORDER))
 }
 
 pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
@@ -324,7 +290,7 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
     });
     let steps = Stack::horizontal()
         .children((
-            Label::new("Zoom").style(|s| s.color(theme::MUTED).font_size(12.5)),
+            Label::new("Zoom").style(|s| s.color(theme::muted()).font_size(12.5)),
             spacer(),
             icon_button(icon::MINUS, "Zoom out (Ctrl+-)", on_pages(reader, |reader| reader.zoom_step(false))),
             percent,
@@ -350,7 +316,7 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             menu_row("Fit width", "Ctrl+2", is_fit(Fit::Width), choose(|reader| reader.set_fit(Fit::Width))),
             menu_row("Fit page", "Ctrl+0", is_fit(Fit::Page), choose(|reader| reader.set_fit(Fit::Page))),
             menu_row("Actual size", "Ctrl+1", is_fit(Fit::Zoom(1.0)), choose(|reader| reader.set_fit(Fit::Zoom(1.0)))),
-            rule(),
+            menu_rule(),
         ))
         .children((
             menu_row(
@@ -367,7 +333,7 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
                 is_layout(Layout::Book),
                 choose(|reader| reader.set_layout(Layout::Book)),
             ),
-            rule(),
+            menu_rule(),
         ))
         .children((
             menu_row("Contents", "Ctrl+Shift+O", || false, contents),
@@ -427,7 +393,7 @@ pub fn find_bar(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
     let row = Stack::horizontal()
         .children((
             input,
-            status.style(|s| s.color(theme::MUTED).font_size(12.0).flex_shrink(0.0).padding_horiz(6.0)),
+            status.style(|s| s.color(theme::muted()).font_size(12.0).flex_shrink(0.0).padding_horiz(6.0)),
             icon_button(icon::CHEVRON_UP, "Previous match (Shift+Enter)", move || before.find_next(false)),
             icon_button(icon::CHEVRON_DOWN, "Next match (Enter)", move || next.find_next(true)),
             icon_button(icon::X, "Close (Escape)", move || close.close_find()),
@@ -563,7 +529,7 @@ pub fn contents(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
                 let headings = &shown.document.headings;
                 if headings.is_empty() {
                     let none = Label::new("This paper has no bookmarks.");
-                    return vec![none.style(|s| s.color(theme::MUTED).font_size(12.5).padding(10.0)).into_any()];
+                    return vec![none.style(|s| s.color(theme::muted()).font_size(12.5).padding(10.0)).into_any()];
                 }
                 let row = |index: usize| {
                     let parent = is_parent(headings, index);
@@ -606,7 +572,7 @@ fn contents_row(
         .children(icon_of(
             move || if is_open() { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT },
             13.0,
-            move || if is_parent { theme::SUBTLE } else { Color::TRANSPARENT },
+            move || if is_parent { theme::subtle() } else { Color::TRANSPARENT },
         ))
         .on_click(move |_| {
             if is_parent {
@@ -630,7 +596,7 @@ fn contents_row(
         .children((
             Label::new(heading.title.clone()).style(|s| s.min_width(0.0).text_ellipsis()),
             spacer(),
-            Label::new(number).style(|s| s.color(theme::SUBTLE).font_size(11.5).flex_shrink(0.0)),
+            Label::new(number).style(|s| s.color(theme::subtle()).font_size(11.5).flex_shrink(0.0)),
         ))
         .on_click(move |_| go())
         .accessible_label(heading.title.clone())
@@ -660,12 +626,12 @@ fn contents_row(
             .border_radius(6.0)
             .font_size(12.5)
             .color(match (is_here.get(), target) {
-                (true, _) => theme::ACCENT_TEXT,
-                (_, None) => theme::SUBTLE,
-                _ => theme::TEXT,
+                (true, _) => theme::accent_text(),
+                (_, None) => theme::subtle(),
+                _ => theme::text(),
             })
-            .apply_if(is_here.get(), |s| s.background(theme::ACCENT_STRONG))
-            .apply_if(target.is_some() && !is_here.get(), |s| s.hover(|s| s.background(theme::HOVER)))
+            .apply_if(is_here.get(), |s| s.background(theme::accent_strong()))
+            .apply_if(target.is_some() && !is_here.get(), |s| s.hover(|s| s.background(theme::hover())))
     })
 }
 
@@ -688,8 +654,8 @@ pub fn full_bar(reader: &Rc<Reader>) -> Stack {
                 .padding_right(6.0)
                 .items_center()
                 .border_radius(10.0)
-                .background(theme::SURFACE)
-                .ring(theme::BORDER)
+                .background(theme::surface())
+                .ring(theme::border())
                 .floating()
         });
     Stack::new()

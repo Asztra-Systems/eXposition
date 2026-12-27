@@ -1,7 +1,9 @@
 //! The small controls the interface is made of.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
+use floem::event::{EventPropagation, Phase};
 use floem::prelude::*;
 use floem::style::{CursorStyle, Style};
 use floem::text::{Attrs, AttrsList, FontStyle};
@@ -29,7 +31,6 @@ icons! {
     CHEVRON_UP = "chevron-up",
     CIRCLE_CHECK = "circle-check",
     CIRCLE_X = "circle-x",
-    CODE = "code-xml",
     CONTENTS = "table-of-contents",
     COPY = "copy",
     FOLDER = "folder",
@@ -49,6 +50,7 @@ icons! {
     PLUS = "plus",
     REFRESH = "refresh-cw",
     SEARCH = "search",
+    SETTINGS = "settings",
     SQUARE = "square",
     TEXT_SELECT = "text-select",
     UNDO = "undo-2",
@@ -99,10 +101,17 @@ pub fn spacer() -> impl IntoView {
 }
 
 pub fn with_tip(control: impl IntoView + 'static, tip: &'static str) -> impl IntoView {
+    with_live_tip(control, move || tip.into())
+}
+
+/// A tooltip that depends on something. An empty one is not shown.
+pub fn with_live_tip(control: impl IntoView + 'static, tip: impl Fn() -> String + 'static) -> impl IntoView {
     Tooltip::new(control, move || {
-        Label::new(tip).style(|s| {
-            s.background(theme::TOOLTIP)
-                .color(theme::TOOLTIP_TEXT)
+        let tip = tip();
+        let is_empty = tip.is_empty();
+        Label::new(tip).style(move |s| {
+            s.background(theme::tooltip())
+                .color(theme::tooltip_text())
                 .font_family(theme::SANS.to_owned())
                 .font_size(12.0)
                 .medium()
@@ -110,6 +119,7 @@ pub fn with_tip(control: impl IntoView + 'static, tip: &'static str) -> impl Int
                 .padding_vert(5.0)
                 .border_radius(7.0)
                 .floating()
+                .apply_if(is_empty, |s| s.hide())
         })
     })
 }
@@ -135,46 +145,95 @@ pub fn keep_caret(editor: TextEditor) -> TextEditor {
                 CARET.set(None);
             }
         })
+        // One that is closed does not lose the focus first.
+        .on_cleanup(move || {
+            if CARET.get() == view.try_get_untracked().flatten() {
+                CARET.set(None);
+            }
+        })
 }
 
 /// A button that leaves the caret in the text when it is clicked. A press
 /// always moves Floem's focus, so the text asks for it again. The Tab key
 /// reaches the button as usual.
 pub fn press_button() -> Button {
-    Button::new().on_event_cont(listener::PointerDown, |_, _| {
-        if let Some(text) = CARET.get() {
-            text.request_focus();
-        }
-    })
+    Button::new().on_event_cont(listener::PointerDown, |_, _| give_caret_back())
+}
+
+fn give_caret_back() {
+    if let Some(text) = CARET.get() {
+        text.request_focus();
+    }
+}
+
+/// A short message over a pane, for as long as there is one.
+pub fn notice(message: impl Fn() -> Option<String> + 'static) -> impl IntoView {
+    let message = Memo::new(move |_| message());
+    Stack::new()
+        .children(text(move || message.get().unwrap_or_default()).style(move |s| {
+            s.background(theme::tooltip())
+                .color(theme::tooltip_text())
+                .font_size(12.5)
+                .padding_horiz(12.0)
+                .padding_vert(7.0)
+                .border_radius(10.0)
+                .floating()
+                .apply_if(message.with(Option::is_none), |s| s.hide())
+        }))
+        .style(|s| s.absolute().size_full().items_end().justify_center().padding_bottom(20.0).pointer_events_none())
 }
 
 /// A square button with an icon. `name` is its tooltip and its name to
 /// assistive technology.
 pub fn icon_button(svg: &'static str, name: &'static str, action: impl Fn() + 'static) -> impl IntoView {
-    icon_button_of(move || svg, name, action)
+    live_button(move || svg, theme::muted, move || name.into(), action)
 }
 
-/// An icon button whose icon depends on something.
+/// An icon button whose icon and name depend on something.
 pub fn icon_button_of(
     svg: impl Fn() -> &'static str + 'static,
-    name: &'static str,
+    name: impl Fn() -> &'static str + 'static,
     action: impl Fn() + 'static,
 ) -> impl IntoView {
+    live_button(svg, theme::muted, move || name().into(), action)
+}
+
+/// An icon button for something that is shown or hidden, and that says which.
+pub fn toggle_button(
+    svg: &'static str,
+    name: &'static str,
+    keys: &'static str,
+    is_on: impl Fn() -> bool + 'static,
+    action: impl Fn() + 'static,
+) -> impl IntoView {
+    let is_on = Memo::new(move |_| is_on());
+    let color = move || if is_on.get() { theme::text() } else { theme::subtle() };
+    let name = move || format!("{} {name} ({keys})", if is_on.get() { "Hide" } else { "Show" });
+    live_button(move || svg, color, name, action)
+}
+
+fn live_button(
+    svg: impl Fn() -> &'static str + 'static,
+    color: impl Fn() -> Color + 'static,
+    name: impl Fn() -> String + 'static,
+    action: impl Fn() + 'static,
+) -> impl IntoView {
+    let name = Memo::new(move |_| name());
     let button = press_button()
-        .children(icon_of(svg, 16.0, || theme::MUTED))
+        .children(icon_of(svg, 16.0, color))
         .on_click(move |_| action())
-        .accessible_label(name)
+        .semantics(move |node| node.set_label(name.get()))
         .style(|s| {
             s.size(28.0, 28.0)
                 .flex_shrink(0.0)
                 .items_center()
                 .justify_center()
                 .border_radius(7.0)
-                .hover(|s| s.background(theme::HOVER))
-                .active(|s| s.background(theme::ACTIVE))
+                .hover(|s| s.background(theme::hover()))
+                .active(|s| s.background(theme::active()))
                 .focus_ring()
         });
-    with_tip(button, name)
+    with_live_tip(button, move || name.get())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -187,6 +246,42 @@ pub enum Emphasis {
     Quiet,
 }
 
+/// A row of a menu, with a check mark when it is chosen.
+pub fn menu_row(
+    label: &'static str,
+    keys: &'static str,
+    chosen: impl Fn() -> bool + 'static,
+    action: impl Fn() + 'static,
+) -> impl IntoView {
+    let chosen = Memo::new(move |_| chosen());
+    press_button()
+        .children((
+            icon(icon::CHECK, 14.0, move || if chosen.get() { theme::accent_text() } else { Color::TRANSPARENT }),
+            Label::new(label),
+            spacer(),
+            Label::new(keys).style(|s| s.color(theme::subtle()).font_size(11.5)),
+        ))
+        .on_click(move |_| action())
+        .semantics(move |node| {
+            node.set_label(if chosen.get() { format!("{label}, chosen") } else { label.to_owned() });
+        })
+        .style(|s| {
+            s.width_full()
+                .height(28.0)
+                .gap(8.0)
+                .padding_horiz(8.0)
+                .items_center()
+                .border_radius(6.0)
+                .font_size(12.5)
+                .hover(|s| s.background(theme::hover()))
+                .focus_ring()
+        })
+}
+
+pub fn menu_rule() -> impl IntoView {
+    Empty::new().style(|s| s.width_full().height(1.0).margin_vert(5.0).background(theme::border()))
+}
+
 /// A button with an icon and a label.
 pub fn button(
     svg: Option<&'static str>,
@@ -196,9 +291,9 @@ pub fn button(
     action: impl Fn() + 'static,
 ) -> impl IntoView {
     let color = move || match (enabled(), emphasis) {
-        (false, _) => theme::DISABLED,
+        (false, _) => theme::disabled(),
         (true, Emphasis::Primary) => Color::WHITE,
-        (true, _) => theme::TEXT,
+        (true, _) => theme::text(),
     };
     let name = Memo::new(move |_| label());
     let icon = svg.map(|svg| icon(svg, 14.0, color).into_any());
@@ -229,19 +324,20 @@ pub fn button(
                 .color(color())
                 .focus_ring();
             match emphasis {
-                Emphasis::Primary => s.background(theme::ACCENT).apply_if(enabled(), |s| {
-                    s.hover(|s| s.background(theme::ACCENT_HOVER)).active(|s| s.background(theme::ACCENT_ACTIVE))
+                Emphasis::Primary => s.background(theme::accent()).apply_if(enabled(), |s| {
+                    s.hover(|s| s.background(theme::accent_hover())).active(|s| s.background(theme::accent_active()))
                 }),
-                Emphasis::Plain => {
-                    s.background(theme::RAISED).ring(theme::BORDER_STRONG.with_alpha(0.55)).apply_if(enabled(), |s| {
-                        s.hover(|s| s.background(theme::HOVER)).active(|s| s.background(theme::ACTIVE))
-                    })
-                }
+                Emphasis::Plain => s
+                    .background(theme::raised())
+                    .ring(theme::border_strong().with_alpha(0.55))
+                    .apply_if(enabled(), |s| {
+                        s.hover(|s| s.background(theme::hover())).active(|s| s.background(theme::active()))
+                    }),
                 Emphasis::Quiet => s.apply_if(enabled(), |s| {
-                    s.hover(|s| s.background(theme::HOVER)).active(|s| s.background(theme::ACTIVE))
+                    s.hover(|s| s.background(theme::hover())).active(|s| s.background(theme::active()))
                 }),
             }
-            .apply_if(!enabled() && emphasis == Emphasis::Primary, |s| s.background(theme::RAISED))
+            .apply_if(!enabled() && emphasis == Emphasis::Primary, |s| s.background(theme::raised()))
         })
 }
 
@@ -274,30 +370,51 @@ pub enum Axis {
     Vertical,
 }
 
-/// The gap between two regions, which can be dragged. `moved` is told how far
-/// it was dragged since the last call.
+/// The gap between two regions, which can be dragged, and moved with the arrow
+/// keys. `moved` is told how far it went since the last call.
 pub fn splitter(axis: Axis, name: &'static str, moved: impl Fn(f64) + 'static) -> impl IntoView {
     let grab = RwSignal::new(None::<f64>);
-    let hovered = RwSignal::new(false);
+    let (hovered, is_focused) = (RwSignal::new(false), RwSignal::new(false));
     let along = move |x: f64, y: f64| if axis == Axis::Horizontal { x } else { y };
     let grip = Empty::new().style(move |s| {
         let lit = grab.get().is_some() || hovered.get();
         let (long, thick) = if lit { (44.0, 4.0) } else { (28.0, 3.0) };
         let s = s.border_radius(2.0).background(if lit {
-            theme::ACCENT_LINE
+            theme::accent_line()
         } else {
-            theme::BORDER_STRONG.with_alpha(0.6)
+            theme::border_strong().with_alpha(0.6)
         });
         if axis == Axis::Horizontal { s.size(thick, long) } else { s.size(long, thick) }
     });
+    const STEP: f64 = 16.0;
+    let moved = Rc::new(moved);
+    let by_key = moved.clone();
     Stack::new()
         .children(grip)
+        .on_event(listener::KeyDown, move |cx, e| {
+            let by = match (&e.event.key, axis) {
+                _ if !e.event.modifiers.is_empty() || cx.phase == Phase::Target && !is_focused.get_untracked() => 0.0,
+                (Key::Named(NamedKey::ArrowLeft), Axis::Horizontal)
+                | (Key::Named(NamedKey::ArrowUp), Axis::Vertical) => -STEP,
+                (Key::Named(NamedKey::ArrowRight), Axis::Horizontal)
+                | (Key::Named(NamedKey::ArrowDown), Axis::Vertical) => STEP,
+                _ => 0.0,
+            };
+            if by == 0.0 {
+                return EventPropagation::Continue;
+            }
+            by_key(by);
+            EventPropagation::Stop
+        })
+        .on_event_cont(listener::FocusGained, move |_, _| is_focused.set(true))
+        .on_event_cont(listener::FocusLost, move |_, _| is_focused.set(false))
         .on_event_stop(listener::PointerDown, move |cx, e| {
             if let Some(pointer) = e.pointer.pointer_id {
                 cx.request_pointer_capture(pointer);
             }
             let at = e.state.logical_point();
             grab.set(Some(along(at.x, at.y)));
+            give_caret_back();
         })
         .on_event_stop(listener::PointerMove, move |_, e| {
             if let Some(from) = grab.get_untracked() {
@@ -311,7 +428,8 @@ pub fn splitter(axis: Axis, name: &'static str, moved: impl Fn(f64) + 'static) -
         .on_event_cont(listener::PointerLeave, move |_, _| hovered.set(false))
         .accessible_label(name)
         .style(move |s| {
-            let s = s.items_center().justify_center().flex_shrink(0.0);
+            let s =
+                s.items_center().justify_center().flex_shrink(0.0).keyboard_navigable().border_radius(4.0).focus_ring();
             if axis == Axis::Horizontal {
                 s.width(theme::GAP).height_full().cursor(CursorStyle::ColResize)
             } else {
@@ -324,7 +442,7 @@ pub fn splitter(axis: Axis, name: &'static str, moved: impl Fn(f64) + 'static) -
 pub fn quiet_scroll(scroll: Scroll) -> Scroll {
     scroll
         .scroll_style(|s| {
-            s.handle_background(theme::SCROLLBAR)
+            s.handle_background(theme::scrollbar())
                 .handle_rounded(true)
                 .track_background(Color::TRANSPARENT)
                 .vertical_bar_inset(2.0)
@@ -335,25 +453,31 @@ pub fn quiet_scroll(scroll: Scroll) -> Scroll {
 
 /// Running text in which `$…$` marks mathematics: letters are set in italics,
 /// everything else upright.
-pub fn prose(marked: &str, size: f32, color: Color) -> impl IntoView + use<> {
-    let math = theme::families(theme::MATH);
-    let sans = theme::families(theme::SANS);
-    let plain = Attrs::new().family(&sans).font_size(size).color(color).line_height(1.55.into());
-    let mut attrs = AttrsList::new(plain.clone());
+pub fn prose(marked: &str, size: f32, color: fn() -> Color) -> impl IntoView + use<> {
+    let (math, sans) = (theme::families(theme::MATH), theme::families(theme::SANS));
     let mut text = String::new();
+    let mut letters = Vec::new();
     for (index, part) in marked.split('$').enumerate() {
         if index % 2 == 0 {
             text.push_str(part);
             continue;
         }
         for c in part.chars() {
-            let start = text.len();
-            text.push(c);
             let style = if c.is_ascii_alphabetic() { FontStyle::Italic } else { FontStyle::Normal };
-            attrs.add_span(start..text.len(), plain.clone().family(&math).font_size(size + 1.0).font_style(style));
+            letters.push((text.len()..text.len() + c.len_utf8(), style));
+            text.push(c);
         }
     }
-    RichText::new(move || (text.clone(), attrs.clone())).style(|s: Style| s.width_full().min_width(0.0).text_wrap())
+    let set = move || {
+        let plain = Attrs::new().family(&sans).font_size(size).color(color()).line_height(1.55.into());
+        let mut attrs = AttrsList::new(plain.clone());
+        for (range, style) in &letters {
+            let letter = plain.clone().family(&math).font_size(size + 1.0).font_style(*style);
+            attrs.add_span(range.clone(), letter);
+        }
+        (text.clone(), attrs)
+    };
+    RichText::new(set).style(|s: Style| s.width_full().min_width(0.0).text_wrap())
 }
 
 #[cfg(test)]

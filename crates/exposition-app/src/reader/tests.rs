@@ -636,3 +636,17 @@ fn a_path_is_only_read() {
         fs::read_dir(&test.folder).unwrap().filter(|entry| entry.as_ref().unwrap().file_name() != "reading.json");
     assert!(kept.count() <= before);
 }
+
+#[test]
+fn a_monitor_of_another_scale_draws_the_pages_anew() {
+    let mut test = read("scale", vec![paper()]);
+    let reader = test.reader();
+    test.settle();
+    let before = reader.placement.get_untracked().scale;
+    // The size stays the same in what the window counts in.
+    test.window.set_scale(1.5);
+    test.window.set_size(WINDOW.0, WINDOW.1);
+    test.settle();
+    assert_eq!(reader.device.get_untracked(), 1.5);
+    assert!((reader.placement.get_untracked().scale - before).abs() < 0.01);
+}

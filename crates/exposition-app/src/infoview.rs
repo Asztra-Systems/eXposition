@@ -21,6 +21,7 @@ use floem::views::editor::text::{Document, WrapMethod};
 use floem::views::editor::text_document::TextDocument;
 use floem::views::scroll::{ScrollClass, ScrollHandleClass};
 
+use crate::layout::{Arrangement, Placement};
 use crate::lean::{Lean, LeanFile, Status};
 use crate::lean_style::{EXPECTED, GoalStyle};
 use crate::theme::{self, StyleExt, Tone};
@@ -52,12 +53,6 @@ pub enum Shown {
     Unavailable(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
-    Below,
-    Right,
-}
-
 /// The two questions about one place.
 struct Pending {
     /// Every server counts its questions from the start.
@@ -78,9 +73,8 @@ struct Part {
 }
 
 pub struct InfoView {
-    pub open: RwSignal<bool>,
-    /// Where the researcher put it, if they did.
-    pub placement: RwSignal<Option<Placement>>,
+    layout: RwSignal<Arrangement>,
+    is_open: Memo<bool>,
     pub shown: RwSignal<Shown>,
     /// Goals and expected type, as they can be selected and copied.
     sheet: RwSignal<String>,
@@ -96,10 +90,10 @@ pub struct InfoView {
 }
 
 impl InfoView {
-    pub fn new(scope: Scope) -> Self {
+    pub fn new(scope: Scope, layout: RwSignal<Arrangement>) -> Self {
         Self {
-            open: scope.create_rw_signal(true),
-            placement: scope.create_rw_signal(None),
+            layout,
+            is_open: scope.enter(|| Memo::new(move |_| layout.with(|layout| layout.info))),
             shown: scope.create_rw_signal(Shown::Nothing),
             sheet: scope.create_rw_signal(String::new()),
             place: scope.create_rw_signal(String::new()),
@@ -129,7 +123,7 @@ pub fn follow(lean: &Rc<Lean>, scope: Scope) {
     scope.create_effect(move |_| {
         let Some(lean) = lean.upgrade() else { return };
         lean.info.again.track();
-        let open = lean.info.open.get();
+        let open = lean.info.is_open.get();
         let file = lean.front_file();
         if let Some(file) = &file {
             file.file.revision.track();
@@ -277,15 +271,21 @@ fn sheet(goals: &[String], term: Option<&str>) -> String {
 
 // The view
 
-pub fn view(lean: Rc<Lean>, now: Memo<Placement>) -> impl IntoView {
+/// `now` is where it is, and `has_choice` tells whether it could be elsewhere.
+pub fn view(lean: Rc<Lean>, now: Memo<Placement>, has_choice: Memo<bool>, hide: impl Fn() + 'static) -> impl IntoView {
     Stack::vertical()
-        .children((header(&lean, now), notice(&lean), goals(&lean), messages(&lean)))
+        .children((header(&lean, now, has_choice, hide), notice(&lean), goals(&lean), messages(&lean)))
         .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-fn header(lean: &Rc<Lean>, now: Memo<Placement>) -> impl IntoView + use<> {
+fn header<H: Fn() + 'static>(
+    lean: &Rc<Lean>,
+    now: Memo<Placement>,
+    has_choice: Memo<bool>,
+    hide: H,
+) -> impl IntoView + use<H> {
     let info = &lean.info;
-    let (shown, sheet, place, open, placement) = (info.shown, info.sheet, info.place, info.open, info.placement);
+    let (shown, sheet, place, layout) = (info.shown, info.sheet, info.place, info.layout);
     let label = move || {
         match shown.get() {
             Shown::Nothing | Shown::NoGoal | Shown::Foreign => "",
@@ -300,10 +300,12 @@ fn header(lean: &Rc<Lean>, now: Memo<Placement>) -> impl IntoView + use<> {
         .to_owned()
     };
     let tone = move || match shown.get() {
-        Shown::Goals(_) => Tone { text: theme::ACCENT_TEXT, plane: theme::ACCENT_SUBTLE, border: theme::ACCENT_STRONG },
-        Shown::Unavailable(_) => theme::DANGER,
-        Shown::Refused(_) => theme::WARNING,
-        _ => theme::NEUTRAL,
+        Shown::Goals(_) => {
+            Tone { text: theme::accent_text(), plane: theme::accent_subtle(), border: theme::accent_strong() }
+        }
+        Shown::Unavailable(_) => theme::danger(),
+        Shown::Refused(_) => theme::warning(),
+        _ => theme::neutral(),
     };
     let state = Label::new(label).style(move |s| {
         s.height(20.0)
@@ -323,7 +325,8 @@ fn header(lean: &Rc<Lean>, now: Memo<Placement>) -> impl IntoView + use<> {
         let _ = Clipboard::set_contents(sheet.get_untracked());
     });
     let turn = move || {
-        placement.set(Some(if now.get_untracked() == Placement::Below { Placement::Right } else { Placement::Below }))
+        let other = if now.get_untracked() == Placement::Below { Placement::Right } else { Placement::Below };
+        layout.update(|layout| layout.info_placement = Some(other));
     };
     let restart = lean.clone();
     let restart = move || {
@@ -336,12 +339,12 @@ fn header(lean: &Rc<Lean>, now: Memo<Placement>) -> impl IntoView + use<> {
             Stack::new().children(copy).style(move |s| s.apply_if(sheet.with(String::is_empty), |s| s.hide())),
             Stack::new()
                 .children(icon_button(icon::PANEL_RIGHT, "Move beside the source", turn))
-                .style(move |s| s.apply_if(now.get() == Placement::Right, |s| s.hide())),
+                .style(move |s| s.apply_if(now.get() == Placement::Right || !has_choice.get(), |s| s.hide())),
             Stack::new()
                 .children(icon_button(icon::PANEL_BOTTOM, "Move below the source", turn))
                 .style(move |s| s.apply_if(now.get() == Placement::Below, |s| s.hide())),
             icon_button(icon::REFRESH, "Restart Lean", restart),
-            icon_button(icon::X, "Close InfoView (Ctrl+I)", move || open.set(false)),
+            icon_button(icon::X, "Hide InfoView (Ctrl+I)", hide),
         ))
         .style(|s| s.flex_shrink(0.0).items_center());
     Stack::horizontal()
@@ -349,7 +352,8 @@ fn header(lean: &Rc<Lean>, now: Memo<Placement>) -> impl IntoView + use<> {
             Label::new("InfoView").style(|s| s.semibold().font_size(13.0).flex_shrink(0.0)),
             state,
             text(move || place.get()).style(|s| {
-                s.color(theme::SUBTLE).font_size(12.0).min_width(0.0).flex_shrink(20.0).flex_grow(1.0).text_ellipsis()
+                // Takes what the state leaves.
+                s.color(theme::subtle()).font_size(12.0).min_width(0.0).flex_basis(0.0).flex_grow(1.0).text_ellipsis()
             }),
             buttons,
         ))
@@ -362,7 +366,7 @@ fn header(lean: &Rc<Lean>, now: Memo<Placement>) -> impl IntoView + use<> {
                 .padding_right(6.0)
                 .items_center()
                 .border_bottom(1.0)
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
         })
 }
 
@@ -402,7 +406,7 @@ fn notice(lean: &Rc<Lean>) -> impl IntoView + use<> {
     Stack::vertical()
         .children((
             text(move || said.get().unwrap_or_default()).style(|s| {
-                s.width_full().min_width(0.0).text_wrap().line_height(1.5).color(theme::MUTED).selectable(true)
+                s.width_full().min_width(0.0).text_wrap().line_height(1.5).color(theme::muted()).selectable(true)
             }),
             Stack::new().children(retry).style(move |s| s.apply_if(!broken(), |s| s.hide())),
         ))
@@ -425,7 +429,7 @@ fn goals(lean: &Rc<Lean>) -> impl IntoView + use<> {
         s.hide_gutter(true)
             .wrap_method(WrapMethod::EditorWidth)
             .cursor_color(Color::TRANSPARENT)
-            .selection_color(theme::SELECTION)
+            .selection_color(theme::selection())
             .scroll_beyond_last_line(false)
     });
     show(editor.editor().clone(), sheet);
@@ -436,9 +440,9 @@ fn goals(lean: &Rc<Lean>) -> impl IntoView + use<> {
                 .inset_right(2.0)
                 .inset_top(0.0)
                 .inset_bottom(0.0)
-                .color(theme::TEXT)
+                .color(theme::text())
                 .class(ScrollClass, |s| s.scrollbar_width(6.0))
-                .class(ScrollHandleClass, |s| s.background(theme::SCROLLBAR).border_radius(3.0))
+                .class(ScrollHandleClass, |s| s.background(theme::scrollbar()).border_radius(3.0))
         }))
         .style(move |s| {
             s.width_full()
@@ -459,6 +463,8 @@ fn show(editor: Editor, sheet: RwSignal<String>) {
     let shown = RefCell::new(VecDeque::<Scope>::new());
     Effect::new(move |_| {
         let sheet = sheet.get();
+        // The colours belong to the document's style.
+        theme::appearance();
         Effect::untrack(|| {
             let scope = owner.create_child();
             let document: Rc<dyn Document> = scope.enter(|| Rc::new(TextDocument::new(scope, sheet)));
@@ -523,12 +529,12 @@ fn messages(lean: &Rc<Lean>) -> impl IntoView + use<> {
     Stack::vertical()
         .children((
             count.style(|s| {
-                s.color(theme::SUBTLE).font_size(12.0).padding_horiz(16.0).padding_top(8.0).padding_bottom(4.0)
+                s.color(theme::subtle()).font_size(12.0).padding_horiz(16.0).padding_top(8.0).padding_bottom(4.0)
             }),
             quiet_scroll(Scroll::new(list)).style(|s| s.width_full().min_height(0.0).flex_shrink(1.0)),
         ))
         .style(move |s| {
-            let s = s.width_full().min_height(0.0).border_top(1.0).border_color(theme::BORDER_SUBTLE);
+            let s = s.width_full().min_height(0.0).border_top(1.0).border_color(theme::border_subtle());
             let s = if sheet.with(String::is_empty) {
                 s.flex_grow(1.0).flex_basis(0.0)
             } else {
@@ -548,14 +554,14 @@ pub fn severity_icon(severity: Severity) -> &'static str {
 
 pub fn severity_tone(severity: Severity) -> Tone {
     match severity {
-        Severity::Error => theme::DANGER,
-        Severity::Warning => theme::WARNING,
-        Severity::Note => theme::INFO,
+        Severity::Error => theme::danger(),
+        Severity::Warning => theme::warning(),
+        Severity::Note => theme::info(),
     }
 }
 
 fn message(lean: &Rc<Lean>, row: Row) -> impl IntoView + use<> {
-    let color = severity_tone(row.severity).text;
+    let severity = row.severity;
     let (lean, start) = (lean.clone(), row.start);
     let link = press_button()
         .children(Label::new(format!("Ln {}", row.line)))
@@ -571,16 +577,16 @@ fn message(lean: &Rc<Lean>, row: Row) -> impl IntoView + use<> {
                 .justify_start()
                 .padding_horiz(4.0)
                 .border_radius(4.0)
-                .color(theme::SUBTLE)
+                .color(theme::subtle())
                 .font_size(12.0)
                 .line_height(1.5)
-                .hover(|s| s.background(theme::HOVER).color(theme::TEXT))
+                .hover(|s| s.background(theme::hover()).color(theme::text()))
                 .focus_ring()
         });
     Stack::horizontal()
         .children((
             Stack::new()
-                .children(icon(severity_icon(row.severity), 14.0, move || color))
+                .children(icon(severity_icon(row.severity), 14.0, move || severity_tone(severity).text))
                 .style(|s| s.padding_top(3.0).flex_shrink(0.0)),
             link,
             Label::new(row.text).style(|s| {
@@ -601,7 +607,7 @@ fn message(lean: &Rc<Lean>, row: Row) -> impl IntoView + use<> {
                 .padding_horiz(10.0)
                 .padding_vert(4.0)
                 .border_radius(6.0)
-                .apply_if(row.here, |s| s.background(theme::RAISED))
+                .apply_if(row.here, |s| s.background(theme::raised()))
         })
 }
 
@@ -610,22 +616,22 @@ pub fn summary(lean: &Rc<Lean>) -> impl IntoView + use<> {
     let state = {
         let lean = lean.clone();
         Memo::new(move |_| {
-            let Some(file) = lean.front_file() else { return (icon::LOADER, theme::NEUTRAL.text, String::new()) };
+            let Some(file) = lean.front_file() else { return (icon::LOADER, theme::neutral().text, String::new()) };
             let name = &file.file.name;
             let (errors, warnings) = (file.count(Severity::Error), file.count(Severity::Warning));
             let some = |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
             match file.workspace.status.get() {
-                _ if file.is_foreign() => (icon::INFO, theme::MUTED, format!("{name}: read only")),
-                Status::Off | Status::Starting => (icon::LOADER, theme::MUTED, "Starting Lean".into()),
-                Status::Unavailable(_) => (icon::CIRCLE_X, theme::DANGER.text, "Lean unavailable".into()),
+                _ if file.is_foreign() => (icon::INFO, theme::muted(), format!("{name}: read only")),
+                Status::Off | Status::Starting => (icon::LOADER, theme::muted(), "Starting Lean".into()),
+                Status::Unavailable(_) => (icon::CIRCLE_X, theme::danger().text, "Lean unavailable".into()),
                 Status::Running if errors > 0 => {
-                    (icon::CIRCLE_X, theme::DANGER.text, format!("{name}: {}", some(errors, "error")))
+                    (icon::CIRCLE_X, theme::danger().text, format!("{name}: {}", some(errors, "error")))
                 }
-                Status::Running if file.is_checking.get() => (icon::LOADER, theme::MUTED, format!("Checking {name}")),
+                Status::Running if file.is_checking.get() => (icon::LOADER, theme::muted(), format!("Checking {name}")),
                 Status::Running if warnings > 0 => {
-                    (icon::WARNING, theme::WARNING.text, format!("{name}: {}", some(warnings, "warning")))
+                    (icon::WARNING, theme::warning().text, format!("{name}: {}", some(warnings, "warning")))
                 }
-                Status::Running => (icon::CHECK, theme::MUTED, format!("{name}: no messages")),
+                Status::Running => (icon::CHECK, theme::muted(), format!("{name}: no messages")),
             }
         })
     };

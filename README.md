@@ -39,7 +39,7 @@ The first build compiles Floem and takes a few minutes. Later builds take second
 
 Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
 
-Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages and the place where you left each PDF are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders.
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages, the place where you left each PDF, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder.
 
 eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for `pdflatex`.
 
@@ -47,11 +47,18 @@ eXposition compiles the papers it opens, and Lean runs code from the projects wh
 
 Start with `--fresh-demo`.
 
-1. Click **×** above the source to hide it. On page 2, drag across Theorem 4, choose **Is this true?** and press Enter.
+1. On page 2, drag across Theorem 4, choose **Is this true?** below the source and press Enter.
 2. Click **Hold edits** and send **Add the missing hypothesis and correct the proof.** Double-click the sentence above the theorem on the page to open its source, and type another sentence after it.
 3. Click **Release edits**. Both edits land on the shifted text.
-4. Hide the source again and double-click the theorem on the page. Its source opens, highlighted.
+4. Press Ctrl+E. Lemma takes the place of the source. Double-click the theorem on the page: its source comes back, highlighted.
 5. Press Ctrl+Z: only the proof goes back. Click **Undo remaining changes**: only the statement goes back.
+
+### Arrange the window
+
+1. Press Ctrl+B, Ctrl+J and Ctrl+M to put away the files, Lemma and the typeset paper. Only the source is left. The same keys, or the buttons at the top right, bring each one back as it was.
+2. Drag the borders between them. The arrangement belongs to this paper and is there again the next time you open it. **View**, then **Reset Layout**, returns to the usual one.
+3. Press Ctrl+, for Settings. Choose the light theme or a larger size for the source, then press Escape and go on typing where you were.
+4. F6 goes from one part of the window to the next, and Shift+F6 back.
 
 ### Read a paper
 

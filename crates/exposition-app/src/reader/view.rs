@@ -110,7 +110,7 @@ impl Surface {
         // All the shadows first, so that no page has another's on it.
         for index in placement.in_view(view) {
             let page = placement.pages[index] - offset.to_vec2();
-            cx.fill(&(page.inflate(2.0, 2.0) + Vec2::new(0.0, 5.0)), theme::SHADOW_STRONG, 14.0);
+            cx.fill(&(page.inflate(2.0, 2.0) + Vec2::new(0.0, 5.0)), theme::shadow_strong(), 14.0);
         }
         for index in placement.in_view(view) {
             let page = placement.pages[index] - offset.to_vec2();
@@ -122,11 +122,15 @@ impl Surface {
                 && *on == index
             {
                 for area in areas {
-                    cx.fill(&place(area).to_rounded_rect(2.0), theme::ACCENT.with_alpha(0.16), 0.0);
+                    cx.fill(&place(area).to_rounded_rect(2.0), theme::accent().with_alpha(0.16), 0.0);
                 }
             }
             for rect in marks.iter().flat_map(lines) {
-                cx.fill(&rect.inflate(3.0, 1.0).to_rounded_rect(3.0), theme::ACCENT_LINE.with_alpha(0.32 * light), 0.0);
+                cx.fill(
+                    &rect.inflate(3.0, 1.0).to_rounded_rect(3.0),
+                    theme::accent_line().with_alpha(0.32 * light),
+                    0.0,
+                );
             }
             let first = matches.partition_point(|span| span.end.page < index);
             for span in matches[first..].iter().take_while(|span| span.start.page <= index) {
@@ -161,7 +165,7 @@ impl Surface {
                 Side::Bottom => Rect::new(from, pane.height - 2.0 - thick, to, pane.height - 2.0),
             };
             // Seen on the dark ground and on a white page.
-            let color = theme::BORDER_STRONG.with_alpha(if is_near { 0.95 } else { 0.7 });
+            let color = theme::border_strong().with_alpha(if is_near { 0.95 } else { 0.7 });
             cx.fill(&rect.to_rounded_rect(thick / 2.0), color, 0.0);
         }
     }
@@ -539,7 +543,13 @@ pub fn full_view(reader: &Rc<Reader>) -> impl IntoView + use<> {
                 }
             });
         })
-        .style(move |s| s.absolute().inset(0.0).size_full().background(theme::SUNKEN).focus_scope(scope()))
+        .style(move |s| s.absolute().inset(0.0).size_full().background(theme::sunken()).focus_scope(scope()))
+}
+
+/// How many pixels of the screen one unit of the layout has.
+fn pixels_per_unit() -> f64 {
+    let window = Window::current();
+    window.scale_factor() * window.scale()
 }
 
 fn surface(reader: &Rc<Reader>, is_full: bool) -> (impl IntoView + use<>, RwSignal<bool>) {
@@ -581,6 +591,7 @@ fn surface(reader: &Rc<Reader>, is_full: bool) -> (impl IntoView + use<>, RwSign
     let name = reader.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let (down, moved, up, lost) = (surface.clone(), surface.clone(), surface.clone(), surface.clone());
     let (left, wheel, sized, cursor) = (surface.clone(), surface.clone(), surface.clone(), surface.clone());
+    let scaled = surface.clone();
     let canvas = canvas
         .on_event_stop(listener::PointerDown, move |cx, e| {
             if !e.pointer.is_primary_pointer() {
@@ -626,8 +637,13 @@ fn surface(reader: &Rc<Reader>, is_full: bool) -> (impl IntoView + use<>, RwSign
             // The pane keeps its place while another reader fills the screen.
             let is_covered = !sized.is_full && reader.desk.stage.with_untracked(Option::is_some);
             if sized.is_live() && !is_covered {
-                reader.resize(size, Window::current().scale_factor());
+                reader.resize(size, pixels_per_unit());
             }
+        })
+        // On a monitor of another scale the size often stays the same.
+        .on_event_cont(listener::WindowScaleChanged, move |_, _| {
+            let reader = &scaled.reader;
+            reader.resize(reader.pane.get_untracked(), pixels_per_unit());
         })
         .accessible_label(format!("Pages of {name}"))
         .style(move |s| s.absolute().inset(0.0).size_full().keyboard_navigable().cursor(cursor.cursor()));

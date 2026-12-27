@@ -6,10 +6,12 @@ mod conversation;
 mod demo;
 mod explorer;
 mod file;
+mod frame;
 mod glow;
 mod hover;
 mod infoview;
 mod latex_style;
+mod layout;
 mod lean;
 mod lean_editor;
 mod lean_style;
@@ -17,8 +19,10 @@ mod lemma;
 mod link;
 mod manuscript;
 mod paper;
+mod preferences;
 mod reader;
 mod session;
+mod settings;
 mod shell;
 mod source;
 mod theme;
@@ -31,7 +35,8 @@ use std::path::PathBuf;
 
 use exposition_workspace::state::{FOLDER_VARIABLE, State};
 use floem::Application;
-use floem::window::{Icon, RgbaIcon, Theme, WindowConfig, WindowsCornerPreference};
+use floem::kurbo::Point;
+use floem::window::{Icon, RgbaIcon, WindowConfig, WindowsCornerPreference};
 
 const USAGE: &str = "Usage: exposition [PAPER.tex | PAPER.pdf | FILE.lean | FOLDER | --fresh-demo]
 
@@ -78,20 +83,28 @@ fn main() {
     let _server = serve_automation();
 
     theme::register_fonts();
-    let window = WindowConfig::default()
-        .size((1440.0, 900.0))
-        .min_size((980.0, 620.0))
+    let preferences = preferences::Preferences::in_folder(state.folder());
+    let look = preferences.look();
+    theme::set_appearance(look.appearance);
+    theme::set_code_size(look.code_size);
+    let place = preferences.window();
+    let mut window = WindowConfig::default()
+        .size(place.map_or(preferences::USUAL, |place| (place.width, place.height)))
+        .min_size(preferences::LEAST)
         .title("eXposition")
         .window_icon(window_icon())
         .show_titlebar(false)
         .undecorated_shadow(true)
-        .theme_override(Theme::Dark)
+        .theme_override(frame::system_theme(look.appearance))
         .apply_default_theme(false)
-        .windows_config(|c| c.corner_preference(WindowsCornerPreference::Round).border_color(theme::BORDER));
+        .windows_config(|c| c.corner_preference(WindowsCornerPreference::Round));
+    if let Some(place) = place {
+        window = window.position(Point::new(place.x, place.y));
+    }
     Application::new()
         .open_window(
             move |_| {
-                let shell = shell::Shell::new(state);
+                let shell = shell::Shell::new(state, preferences);
                 shell.open(&path);
                 shell::view(shell)
             },

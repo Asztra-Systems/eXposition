@@ -29,6 +29,7 @@ use floem::reactive::ChannelSignal;
 use crate::file::{OpenError, OpenFile};
 use crate::infoview::{self, InfoView};
 use crate::lean_editor::LeanView;
+use crate::session::Panes;
 
 /// How long a server gets to end by itself.
 const GOODBYE: Duration = Duration::from_millis(1500);
@@ -148,6 +149,7 @@ pub struct Lean {
     pub files: RwSignal<Vec<Rc<LeanFile>>>,
     /// The Lean file in front, while one is.
     pub front: RwSignal<Option<PathBuf>>,
+    panes: Panes,
     workspaces: RefCell<Vec<Rc<Workspace>>>,
     pub info: InfoView,
     /// Where definitions were followed from, the last on top.
@@ -159,19 +161,15 @@ pub struct Lean {
 }
 
 impl Lean {
-    pub fn new(
-        state: Arc<State>,
-        scope: Scope,
-        front: RwSignal<Option<PathBuf>>,
-        trouble: RwSignal<Option<String>>,
-    ) -> Rc<Self> {
+    pub fn new(state: Arc<State>, scope: Scope, panes: Panes, trouble: RwSignal<Option<String>>) -> Rc<Self> {
         let lean = Rc::new(Self {
             state,
             scope,
             files: scope.create_rw_signal(Vec::new()),
-            front,
+            front: panes.front,
+            panes,
             workspaces: RefCell::default(),
-            info: InfoView::new(scope),
+            info: InfoView::new(scope, panes.layout),
             trail: scope.create_rw_signal(Vec::new()),
             lookups: RefCell::default(),
             trouble,
@@ -213,7 +211,7 @@ impl Lean {
                 }
             },
         };
-        self.front.set(Some(file.file.path.clone()));
+        self.panes.show(Some(file.file.path.clone()));
         file.view.focus();
         Some(file)
     }

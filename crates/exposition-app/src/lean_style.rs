@@ -15,7 +15,7 @@ use floem::views::editor::text::{Document, Styling};
 
 use crate::theme;
 
-pub const ROW: f32 = 20.0;
+const ROW: f32 = 20.0;
 
 pub struct LeanStyle {
     document: Rc<dyn Document>,
@@ -51,11 +51,11 @@ impl Styling for LeanStyle {
     }
 
     fn font_size(&self, _: EditorId, _: usize) -> usize {
-        13
+        theme::code_size()
     }
 
     fn line_height(&self, _: EditorId, _: usize) -> f32 {
-        ROW
+        theme::code_row()
     }
 
     fn font_family(&self, _: EditorId, _: usize) -> Cow<'_, [FamilyOwned]> {
@@ -81,13 +81,13 @@ fn paint(tokens: &[(Range<usize>, Token)], default: &Attrs, attrs: &mut AttrsLis
         attrs.add_span(
             range.clone(),
             match token {
-                Token::Keyword => span.color(theme::INFO.text),
-                Token::Name => span.color(theme::ACCENT_TEXT),
-                Token::Sort => span.color(theme::WARNING.text),
-                Token::Literal => span.color(theme::SUCCESS.text),
-                Token::Sorry => span.color(theme::DANGER.text).weight(FontWeight::MEDIUM),
-                Token::Attribute => span.color(theme::MUTED),
-                Token::Comment => span.color(theme::SUBTLE).font_style(FontStyle::Italic),
+                Token::Keyword => span.color(theme::info().text),
+                Token::Name => span.color(theme::accent_text()),
+                Token::Sort => span.color(theme::warning().text),
+                Token::Literal => span.color(theme::success().text),
+                Token::Sorry => span.color(theme::danger().text).weight(FontWeight::MEDIUM),
+                Token::Attribute => span.color(theme::muted()),
+                Token::Comment => span.color(theme::subtle()).font_style(FontStyle::Italic),
             },
         );
     }
@@ -136,18 +136,18 @@ impl Styling for GoalStyle {
         let content = content.trim_end();
         let whole = 0..content.len();
         if content == EXPECTED {
-            attrs.add_span(whole, default.family(&self.sans).font_size(12.0).color(theme::SUBTLE));
+            attrs.add_span(whole, default.family(&self.sans).font_size(12.0).color(theme::subtle()));
         } else if content.starts_with("case ") {
-            attrs.add_span(whole, default.color(theme::SUBTLE));
+            attrs.add_span(whole, default.color(theme::subtle()));
         } else if content.starts_with('⊢') {
-            let strong = default.color(Color::WHITE).weight(FontWeight::SEMI_BOLD);
+            let strong = default.color(theme::strong()).weight(FontWeight::SEMI_BOLD);
             attrs.add_span(whole, strong.clone());
-            attrs.add_span(0..'⊢'.len_utf8(), strong.color(theme::ACCENT_LINE));
+            attrs.add_span(0..'⊢'.len_utf8(), strong.color(theme::accent_line()));
         } else {
             let (mut tokens, _) = tokens(content, 0);
             tokens.retain(|(_, token)| *token == Token::Sort);
             paint(&tokens, &default, attrs);
-            attrs.add_span(0..hypotheses(content), default.color(theme::ACCENT_TEXT));
+            attrs.add_span(0..hypotheses(content), default.color(theme::accent_text()));
         }
     }
 }

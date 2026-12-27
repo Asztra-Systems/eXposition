@@ -97,7 +97,7 @@ pub fn reference_view(reference: &Rc<Reference>) -> impl IntoView + use<> {
     let again = button(Some(icon::REFRESH), || "Try again".into(), Emphasis::Plain, || true, move || again.load());
     let empty = Stack::vertical()
         .children((
-            message.style(|s| s.color(theme::MUTED).max_width(420.0).line_height(1.5).text_wrap()),
+            message.style(|s| s.color(theme::muted()).max_width(420.0).line_height(1.5).text_wrap()),
             Stack::new().children(again).style(move |s| s.apply_if(trouble.with(Option::is_none), |s| s.hide())),
         ))
         .style(move |s| {
@@ -111,5 +111,5 @@ pub fn reference_view(reference: &Rc<Reference>) -> impl IntoView + use<> {
         });
     Stack::new()
         .children((view(&reference.reader), empty))
-        .style(|s| s.size_full().min_width(0.0).min_height(0.0).background(theme::SUNKEN).border_radius(12.0))
+        .style(|s| s.size_full().min_width(0.0).min_height(0.0).background(theme::sunken()).border_radius(12.0))
 }

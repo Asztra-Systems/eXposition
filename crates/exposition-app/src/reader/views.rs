@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::Place;
+use crate::preferences::replace;
 
 /// The papers used longest ago are forgotten beyond this many.
 const KEPT: usize = 300;
@@ -60,10 +61,7 @@ impl Views {
         all.push(Left { path: path.to_path_buf(), fingerprint: fingerprint.to_owned(), place });
         all.drain(..all.len().saturating_sub(KEPT));
         let Ok(bytes) = serde_json::to_vec(&all) else { return };
-        let draft = self.file.with_extension(format!("{}.tmp", std::process::id()));
-        if fs::write(&draft, bytes).is_err() || fs::rename(&draft, &self.file).is_err() {
-            let _ = fs::remove_file(&draft);
-        }
+        replace(&self.file, &bytes);
     }
 }
 

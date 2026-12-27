@@ -1,30 +1,33 @@
 //! The files of the project folder.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use exposition_workspace::project::{self, Entry};
+use floem::event::EventPropagation;
 use floem::prelude::*;
-use floem::{FileDialog, FileSpec};
+use floem::{FileDialog, FileSpec, ViewId};
 
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, file_icon, icon, icon_button, quiet_scroll, spacer, text};
+use crate::widgets::{
+    Emphasis, button, file_icon, icon, icon_button, icon_of, quiet_scroll, spacer, text, with_live_tip,
+};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Row {
     entry: Entry,
     depth: usize,
-    open: bool,
 }
 
 /// The entries of `folder` with those of the open folders below them.
 fn rows(folder: &Path, open: &HashSet<PathBuf>, depth: usize, into: &mut Vec<Row>) {
     for entry in project::list(folder) {
-        let expanded = entry.is_dir && open.contains(&entry.path);
         let path = entry.path.clone();
-        into.push(Row { entry, depth, open: expanded });
+        let expanded = entry.is_dir && open.contains(&path);
+        into.push(Row { entry, depth });
         if expanded {
             rows(&path, open, depth + 1, into);
         }
@@ -61,15 +64,26 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
         });
     let trouble = shell.trouble;
     let (rows_shell, choose) = (shell.clone(), shell.clone());
+    let stops: Rc<RefCell<HashMap<PathBuf, ViewId>>> = Rc::default();
+    let (found, active, front) = (stops.clone(), shell.active, shell.lean.front);
     let list = Stack::vertical()
-        .keyed_children(move || listed.get(), |row| row.clone(), move |row| row_view(rows_shell.clone(), open, row))
+        .keyed_children(
+            move || listed.get(),
+            |row| row.clone(),
+            move |row| {
+                let path = row.entry.path.clone();
+                let (view, id) = row_view(rows_shell.clone(), open, row);
+                stops.borrow_mut().insert(path, id);
+                view
+            },
+        )
         .style(|s| s.width_full().padding_horiz(6.0).gap(1.0));
     Stack::vertical()
         .children((
             header,
             quiet_scroll(Scroll::new(list)).style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0)),
             text(move || trouble.get().unwrap_or_default()).style(move |s| {
-                s.color(theme::DANGER.text)
+                s.color(theme::danger().text)
                     .font_size(12.0)
                     .padding(16.0)
                     .text_wrap()
@@ -85,6 +99,30 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                 ))
                 .style(move |s| s.padding(16.0).apply_if(folder.get().is_some(), |s| s.hide())),
         ))
+        // The arrows go from file to file, first to the one that is open.
+        .on_event(listener::KeyDown, move |cx, e| {
+            let forward = match e.event.key {
+                Key::Named(NamedKey::ArrowDown) if e.event.modifiers.is_empty() => true,
+                Key::Named(NamedKey::ArrowUp) if e.event.modifiers.is_empty() => false,
+                _ => return EventPropagation::Continue,
+            };
+            let (found, focused) = (found.borrow(), cx.window_state.focused_view());
+            let rows = listed.with_untracked(|rows| {
+                rows.iter().filter_map(|row| Some((row.entry.path.clone(), *found.get(&row.entry.path)?))).collect()
+            });
+            let rows: Vec<(PathBuf, ViewId)> = rows;
+            let current = front.get_untracked().or_else(|| active.get_untracked());
+            let next = match rows.iter().position(|(_, view)| Some(*view) == focused) {
+                Some(at) if forward => at + 1,
+                Some(at) => at.wrapping_sub(1),
+                None => rows.iter().position(|(path, _)| Some(path) == current.as_ref()).unwrap_or(0),
+            };
+            if let Some((_, view)) = rows.get(next) {
+                view.request_focus();
+                view.scroll_to(None);
+            }
+            EventPropagation::Stop
+        })
         .style(|s| s.size_full().min_width(0.0))
 }
 
@@ -116,8 +154,8 @@ pub fn choose_folder(shell: &Rc<Shell>) {
     });
 }
 
-fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> impl IntoView {
-    let Row { entry, depth, open: expanded } = row;
+fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> (impl IntoView, ViewId) {
+    let Row { entry, depth } = row;
     let is_paper = entry.path.extension().is_some_and(|extension| extension == "tex");
     let is_lean = entry.path.extension().is_some_and(|extension| extension == "lean");
     let is_reference = is_pdf(&entry.path);
@@ -125,10 +163,13 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
     let (active, front) = (shell.active, shell.lean.front);
     let is_active = Memo::new(move |_| front.get().or_else(|| active.get()).as_ref() == Some(&path));
     let symbol = if entry.is_dir {
+        let folder = entry.path.clone();
+        let expanded = Memo::new(move |_| open.with(|open| open.contains(&folder)));
+        let either = move |shown, folded| move || if expanded.get() { shown } else { folded };
         Stack::horizontal()
             .children((
-                icon(if expanded { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, 14.0, || theme::SUBTLE),
-                icon(if expanded { icon::FOLDER_OPEN } else { icon::FOLDER }, 16.0, || theme::MUTED),
+                icon_of(either(icon::CHEVRON_DOWN, icon::CHEVRON_RIGHT), 14.0, theme::subtle),
+                icon_of(either(icon::FOLDER_OPEN, icon::FOLDER), 16.0, theme::muted),
             ))
             .style(|s| s.gap(4.0).items_center())
             .into_any()
@@ -137,7 +178,9 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
     };
     let usable = entry.is_dir || is_paper || is_lean || is_reference;
     let label = entry.name.clone();
-    Button::new()
+    // About as many letters as the usual width has room for.
+    let tip = if label.chars().count() > 24 { label.clone() } else { String::new() };
+    let row = Button::new()
         .children((symbol, Label::new(entry.name.clone()).style(|s| s.min_width(0.0).text_ellipsis())))
         .on_click(move |_| {
             if entry.is_dir {
@@ -164,9 +207,11 @@ fn row_view(shell: Rc<Shell>, open: RwSignal<HashSet<PathBuf>>, row: Row) -> imp
                 .items_center()
                 .justify_start()
                 .border_radius(7.0)
-                .color(if usable { theme::TEXT } else { theme::SUBTLE })
-                .apply_if(is_active.get(), |s| s.background(theme::ACTIVE))
-                .apply_if(usable && !is_active.get(), |s| s.hover(|s| s.background(theme::HOVER)))
+                .color(if usable { theme::text() } else { theme::subtle() })
+                .apply_if(is_active.get(), |s| s.background(theme::active()))
+                .apply_if(usable && !is_active.get(), |s| s.hover(|s| s.background(theme::hover())))
                 .focus_ring()
-        })
+        });
+    let id = row.id();
+    (with_live_tip(row, move || tip.clone()).style(|s| s.width_full()), id)
 }

@@ -29,6 +29,31 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Run without LaTeX: editing and saving work, and the window says what to install | Driven, before Lemma became a program of its own |
 | One undo for what was typed in one place, also in the paper's source | Test, driven |
 | Keep caret and scroll position of an editor that is out of sight | Driven |
+| Leave the text of the source where it is while typing, however far down in a long paper | Test, driven |
+
+### The window
+
+"By hand" means with the real mouse, keyboard or clipboard, moved by a script. Every other check used the driver of the automated build.
+
+| Capability | Checked by |
+|---|---|
+| Hide and show files, Lemma, typeset paper and InfoView in any order, with something always left | Test for every order of four steps, driven |
+| Give Lemma the work area and come back: same draft, same undo history, same passage, to the pixel | Driven |
+| Change the arrangement without starting LaTeX, Lean or Lemma | Driven, by the record of what was started |
+| Remember the arrangement of each paper, also with two papers of one name and two in one window | Test, driven |
+| Remember theme, text size, place, size and maximized state of the window | Test, driven |
+| Open on a monitor that can show the window when the remembered place is gone, and at a normal size after closing it minimized | Test, driven |
+| Start with what can be read of damaged preferences, and keep what a newer version wrote | Test, driven |
+| Shrink to 980 by 620 and return to the widths chosen before | Test, driven |
+| Change theme and text size with caret, selection and undo history kept | Test, driven |
+| Type at once after closing Settings or the menu | Test, driven; the menu also by hand |
+| Never undo in a document that is hidden | Test |
+| Go through the parts of the window with F6, and through the files with the arrow keys | Test, driven |
+| Move the window by its title bar, maximize with a double-click, resize at every edge, and snap to the side of the screen | By hand |
+| Copy text from a PDF into another program | By hand |
+| Show a failed build, a failed save and a working Lemma while their pane is hidden | Driven |
+| Show what LaTeX reports in full, also in a narrow window | Driven |
+| Light and dark with a PDF alone, with a paper, and with Lean and InfoView | Driven, compared by eye |
 
 ### Reading
 
@@ -119,6 +144,8 @@ Later that day the 90-page paper was timed again, seven rebuilds at a time and i
 
 Reading, measured on 26 December 2026 with a development build on the same machine: while the wheel went through all 90 pages of the atlas as fast as it could, eight times in a row, the window never took longer than 30 ms to answer. The window then held about 0.8 GB, against 0.6 GB with only a small manuscript open, and did not grow after the third time.
 
+Panes and typing, measured on 26 December with development builds of the version before and this one, by the processor time of the window: a key in the 8-page test paper took 2 to 17 ms in both, depending on when a build ran. A step of resizing the window took 47 to 50 ms before and 42 to 65 ms now.
+
 Lean, on the same machine as above and on 25 December, with the project described above:
 
 | | Time |
@@ -200,14 +227,18 @@ The window held about 0.4 GB.
 - Lean runs code from the project and its packages with your permissions as soon as a file is opened. Open only projects you trust.
 
 **Interface**
-- One dark theme and no settings. Size and layout are not remembered.
+- Settings are the theme and the text size of the source. The theme does not follow Windows.
+- The files are always on the left and the typeset paper on the right. Parts cannot be moved elsewhere or into windows of their own.
+- Shortcuts cannot be changed.
+- Two windows share the preferences. What was changed last counts at the next start.
+- Between monitors with different scaling, the window may open in another place or size than it was closed in. This follows from reading the code and was not tried.
+- F11 does nothing while you type in the source or to Lemma. The button above the pages always works.
 
 ## Not tested
 
 - macOS and Linux.
-- Display scaling other than 100%, and several monitors. The arithmetic for other scalings is tested, what it looks like is not.
+- Windows set to a display scaling other than 100%. The window was looked at with 125% and 150% set inside the application, which draws the same way, and a change of scaling is tested without a screen. Moving a window between two monitors of different scaling was not tried.
 - A touchpad, and the side buttons of a mouse.
-- Copying from a page to the clipboard, by looking at what another program gets.
 - Real scanned books, papers with hundreds of pages, and PDFs from many different programs. In a few of many automated runs of the wheel, some of its steps never reached the window; the cause was not found, and it did not happen again.
 - Screen readers. Controls have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr.

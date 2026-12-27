@@ -4,22 +4,21 @@ What the prototype does today. For limits and untested areas, see [capabilities.
 
 ## The window
 
-The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. In the work area the source sits above Lemma. When the source is hidden, Lemma fills the area. Every border between them can be dragged.
+The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. The work area has a tab for the paper's source, for every open Lean file and for every PDF opened for reading. Lemma can be shown below the tabs, or in their place.
 
-The paper, every open Lean file and every PDF opened for reading have a tab above the source. With a Lean file in front, InfoView takes the space below it and Lemma folds to its header, from which it can be opened again. Back in the paper's source, that space returns to Lemma. The typeset pages do not move in either case.
-
-A PDF opened without a paper gets the whole window. The list of files stays closed, and Lemma is not shown.
-
-A Lean file opened without a paper gets the whole window, with InfoView on the right. Lemma is not shown then, because a conversation belongs to a paper.
-
-Hiding, switching or resizing anything keeps the document, the conversation, the unsent message, the caret and the reading position.
+Each of these can be put away and brought back with a key, with a button at the top right, or in the **View** menu. Something always stays: either the tabs or Lemma. Hiding, switching or resizing anything keeps the document, its undo history, the conversation, the unsent message, the caret and the reading position. It starts no build, no Lean and no request.
 
 | Key | Action |
 |---|---|
-| Ctrl+E | Show or hide the source |
 | Ctrl+B | Show or hide the files |
+| Ctrl+M | Show or hide the typeset paper |
+| Ctrl+J | Show Lemma below the tabs, or hide Lemma |
+| Ctrl+E | Give Lemma the place of the tabs, or go back |
 | Ctrl+I | Show or hide InfoView |
-| Ctrl+J | Unfold or fold Lemma below a Lean file |
+| Ctrl+, | Open or close Settings |
+| F6, Shift+F6 | Go to the next or the previous part of the window |
+| Up, Down, Enter | Choose and open a file, while the list of files has the keyboard |
+| Escape | Close the menu or Settings |
 | Ctrl+S | Save now |
 | Ctrl+O | Open a PDF to read |
 | Ctrl+Q | Quit eXposition and Lemma |
@@ -30,6 +29,37 @@ Hiding, switching or resizing anything keeps the document, the conversation, the
 | Enter, Tab, Escape | Take the suggestion, or close the list (Lean) |
 | F12, Ctrl+click | Go to the definition (Lean) |
 | Alt+Left | Go back to where you came from (Lean) |
+
+**Where something is hidden, it says so.** If a build fails while the typeset paper is hidden, the status bar shows it, and a click there brings the pages and the errors. While Lemma works out of sight, the status bar shows **Lemma is working**. A file that cannot be saved shows that above its text and at the bottom left.
+
+**Following something from behind Lemma.** When Lemma has the whole work area, a double-click on the page, an error or another file shows the tabs for the moment. The arrangement that is remembered stays as it was.
+
+**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. In a small window the list of files gives way first. The widths you chose come back when there is room again.
+
+**InfoView** is below the source when the typeset paper is shown beside it, and to the right when a Lean file was opened alone. The button in its header moves it. Without room beside the source it is below.
+
+**A PDF or a Lean file without a paper** gets the window for itself, without a place for a typeset paper or for Lemma. For a PDF the list of files stays closed, and only that file is read.
+
+### What is remembered
+
+- **For each paper:** which parts are shown, how large they are, and where InfoView is. Two papers with the same file name are kept apart. A new paper starts with the usual arrangement. Lean files without a paper share one.
+- **For the application:** the theme, the text size, and the window's place, size and whether it was maximized. It never opens minimized, in full screen or where no monitor can show it.
+- **Not remembered:** open tabs, PDFs and Lean files. What you name when you start the application decides what is open.
+
+**View**, then **Reset Layout**, gives the paper in front the usual arrangement and leaves everything else alone. **Restore appearance defaults** in Settings is for the theme and the text size.
+
+All this is in `preferences.json` in your data folder. If a part of it cannot be read, that part starts anew. If it cannot be written, everything else goes on.
+
+### Settings
+
+- **Theme:** dark or light. The typeset pages and other PDFs keep their own colours.
+- **Editor text size:** 10 to 24, for LaTeX and Lean. Zoom of the pages is separate.
+
+A change shows at once and is kept without a button. The caret, the selection and the undo history stay.
+
+### Keys and buttons
+
+A button that acts on the text leaves the caret and the selection there. After Settings or the menu is closed, typing goes on where it was. While something fills the whole screen, only its own keys, Ctrl+S and Ctrl+Q work.
 
 One undo takes back what was typed in one place without a pause of a second. An edit of Lemma's that arrives while you type is a step of its own, between what you typed before it and after it.
 

@@ -29,11 +29,11 @@ impl Styling for LatexStyle {
     }
 
     fn font_size(&self, _: EditorId, _: usize) -> usize {
-        13
+        theme::code_size()
     }
 
     fn line_height(&self, _: EditorId, _: usize) -> f32 {
-        20.0
+        theme::code_row()
     }
 
     fn font_family(&self, _: EditorId, _: usize) -> Cow<'_, [FamilyOwned]> {
@@ -55,12 +55,12 @@ impl Styling for LatexStyle {
             attrs.add_span(
                 range,
                 match kind {
-                    Token::Command => span.color(theme::INFO.text),
-                    Token::Name => span.color(theme::ACCENT_TEXT),
-                    Token::Key => span.color(theme::SUCCESS.text),
-                    Token::Math => span.color(theme::WARNING.text),
-                    Token::Mark => span.color(theme::SUBTLE),
-                    Token::Comment => span.color(theme::SUBTLE).font_style(FontStyle::Italic),
+                    Token::Command => span.color(theme::info().text),
+                    Token::Name => span.color(theme::accent_text()),
+                    Token::Key => span.color(theme::success().text),
+                    Token::Math => span.color(theme::warning().text),
+                    Token::Mark => span.color(theme::subtle()),
+                    Token::Comment => span.color(theme::subtle()).font_style(FontStyle::Italic),
                 },
             );
         }

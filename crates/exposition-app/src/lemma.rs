@@ -6,6 +6,7 @@ use std::rc::Rc;
 use exposition_workspace::changes::{AppliedChange, ChangeState};
 use exposition_workspace::runs::{self, Cause, Check, End, Inspection, Run, Stage};
 use floem::Clipboard;
+use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::prelude::*;
 use floem::reactive::Trigger;
 use floem::text::{Attrs, AttrsList};
@@ -15,8 +16,9 @@ use floem::views::editor::text::{SimpleStyling, WrapMethod};
 
 use crate::conversation::{Conversation, Message, Response};
 use crate::link::Status;
-use crate::session::{Panes, Session};
-use crate::theme::{self, StyleExt};
+use crate::session::Session;
+use crate::shell::Shell;
+use crate::theme::{self, StyleExt, Tone};
 use crate::widgets::{
     Emphasis, button, chip, file_icon, icon, icon_button, icon_button_of, icon_of, keep_caret, maybe, press_button,
     prose, quiet_scroll, spacer, text, with_tip,
@@ -26,53 +28,26 @@ const COLUMN: f64 = 760.0;
 /// The pause control is for rehearsing the demo.
 const DEVELOPMENT: bool = cfg!(debug_assertions);
 
-pub fn view(session: Rc<Session>) -> impl IntoView {
-    let panes = session.panes;
-    let content = Stack::vertical().children((messages(&session), composer(&session))).style(move |s| {
-        let s = s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0);
-        s.apply_if(is_folded(panes), |s| s.hide())
-    });
-    Stack::vertical().children((header(&session), content)).style(|s| s.size_full().min_width(0.0).min_height(0.0))
+pub fn view(shell: &Rc<Shell>, session: Rc<Session>) -> impl IntoView + use<> {
+    Stack::vertical()
+        .children((header(shell, &session), messages(&session), composer(&session)))
+        .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-/// Below a Lean file or a reference only Lemma's header is there until it is
-/// opened.
-pub fn is_folded(panes: Panes) -> bool {
-    panes.source.get() && panes.front.with(Option::is_some) && !panes.dock.get()
-}
-
-fn header(session: &Rc<Session>) -> impl IntoView + use<> {
-    let panes = session.panes;
-    let open = panes.source;
+fn header(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
     let conversation = session.conversation.clone();
-    let folding = session.conversation.clone();
-    let busy = session.conversation.busy;
-    let working = Label::new("Working…").style(move |s| {
-        let s = s.color(theme::SUBTLE).font_size(12.0);
-        s.apply_if(!busy.get() || !is_folded(panes), |s| s.hide())
-    });
-    let fold = Stack::new()
-        .children(icon_button_of(
-            move || if panes.dock.get() { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP },
-            "Show or fold the conversation (Ctrl+J)",
-            move || {
-                panes.dock.update(|open| *open = !*open);
-                if panes.dock.get_untracked() {
-                    folding.focus_composer();
-                }
-            },
-        ))
-        .style(move |s| s.apply_if(!open.get() || panes.front.with(Option::is_none), |s| s.hide()));
+    let (panes, expand, hide) = (session.panes, shell.clone(), shell.clone());
+    let is_expanded = Memo::new(move |_| panes.is_lemma_expanded());
     let hold = conversation.hold;
     let pill =
-        Stack::horizontal().children((icon(icon::BOT, 14.0, || theme::ACCENT_TEXT), Label::new("Lemma"))).style(|s| {
+        Stack::horizontal().children((icon(icon::BOT, 14.0, theme::accent_text), Label::new("Lemma"))).style(|s| {
             s.height(26.0)
                 .gap(6.0)
                 .padding_horiz(10.0)
                 .items_center()
                 .border_radius(7.0)
-                .background(theme::ACCENT_STRONG)
-                .color(theme::ACCENT_TEXT)
+                .background(theme::accent_strong())
+                .color(theme::accent_text())
                 .font_size(12.5)
                 .medium()
         });
@@ -81,7 +56,7 @@ fn header(session: &Rc<Session>) -> impl IntoView + use<> {
     let hold_control = DEVELOPMENT.then(|| {
         let toggle = press_button()
             .children((
-                icon(icon::PAUSE, 14.0, move || if hold.get() { theme::WARNING.text } else { theme::SUBTLE }),
+                icon(icon::PAUSE, 14.0, move || if hold.get() { theme::warning().text } else { theme::subtle() }),
                 Label::new("Hold edits").style(move |s| s.apply_if(!roomy.get(), |s| s.hide())),
             ))
             .on_click(move |_| conversation.set_hold(!hold.get_untracked()))
@@ -94,9 +69,9 @@ fn header(session: &Rc<Session>) -> impl IntoView + use<> {
                     .border_radius(7.0)
                     .font_size(12.0)
                     .medium()
-                    .color(if hold.get() { theme::WARNING.text } else { theme::MUTED })
-                    .apply_if(hold.get(), |s| s.background(theme::WARNING.plane))
-                    .hover(|s| s.background(if hold.get() { theme::WARNING.border } else { theme::HOVER }))
+                    .color(if hold.get() { theme::warning().text } else { theme::muted() })
+                    .apply_if(hold.get(), |s| s.background(theme::warning().plane))
+                    .hover(|s| s.background(if hold.get() { theme::warning().border } else { theme::hover() }))
                     .focus_ring()
             });
         with_tip(toggle, "Hold edits (development only): keep prepared edits waiting")
@@ -104,20 +79,18 @@ fn header(session: &Rc<Session>) -> impl IntoView + use<> {
     Stack::horizontal()
         .children((
             pill,
-            Label::new("Scripted demo").style(|s| s.color(theme::WARNING.text).font_size(12.0).medium()),
-            working,
+            Label::new("Scripted demo").style(|s| s.color(theme::warning().text).font_size(12.0).medium()),
             spacer(),
         ))
         .children(maybe(hold_control))
-        .children(fold)
-        .children(move || {
-            if open.get() {
-                icon_button(icon::MAXIMIZE, "Expand Lemma (Ctrl+E)", move || open.set(false)).into_any()
-            } else {
-                button(Some(icon::CODE), || "Show source".into(), Emphasis::Quiet, || true, move || open.set(true))
-                    .into_any()
-            }
-        })
+        .children((
+            icon_button_of(
+                move || if is_expanded.get() { icon::MINIMIZE } else { icon::MAXIMIZE },
+                move || if is_expanded.get() { "Back to the tabs (Ctrl+E)" } else { "Expand Lemma (Ctrl+E)" },
+                move || expand.toggle_lemma_expanded(),
+            ),
+            icon_button(icon::X, "Hide Lemma (Ctrl+J)", move || hide.toggle_dock()),
+        ))
         .on_event_cont(listener::LayoutChanged, move |_, e| roomy.set(e.new_box.width() >= 420.0))
         .style(|s| {
             s.height(theme::PANE_HEADER)
@@ -158,7 +131,7 @@ fn messages(session: &Rc<Session>) -> impl IntoView + use<> {
         Stack::vertical()
             .children((
                 Label::new("Ask Lemma about the paper").style(|s| s.semibold().font_size(15.0)),
-                Label::new("Select a passage on the page, then ask about it.").style(|s| s.color(theme::MUTED)),
+                Label::new("Select a passage on the page, then ask about it.").style(|s| s.color(theme::muted())),
                 Stack::vertical()
                     .children((suggestion(&session, runs::QUESTION), suggestion(&session, runs::REQUEST)))
                     .style(|s| s.gap(6.0).margin_top(8.0).items_start()),
@@ -203,20 +176,21 @@ fn question(prompt: String, passage: Option<runs::Passage>) -> impl IntoView {
     let quoted = passage.map(|passage| {
         Stack::vertical()
             .children((
-                Label::new(passage.text).style(|s| s.color(theme::MUTED).font_size(13.0).line_height(1.45).text_wrap()),
-                Label::new(passage.place).style(|s| s.color(theme::SUBTLE).font_size(11.5)),
+                Label::new(passage.text)
+                    .style(|s| s.color(theme::muted()).font_size(13.0).line_height(1.45).text_wrap()),
+                Label::new(passage.place).style(|s| s.color(theme::subtle()).font_size(11.5)),
             ))
             .style(|s| {
                 s.gap(4.0)
                     .padding_left(10.0)
                     .border_left(2.0)
-                    .border_color(theme::ACCENT_LINE.with_alpha(0.7))
+                    .border_color(theme::accent_line().with_alpha(0.7))
                     .min_width(0.0)
             })
     });
     Stack::vertical()
         .children((
-            Label::new("You").style(|s| s.color(theme::MUTED).font_size(12.0).medium().margin_right(2.0)),
+            Label::new("You").style(|s| s.color(theme::muted()).font_size(12.0).medium().margin_right(2.0)),
             Stack::vertical()
                 .children(maybe(quoted))
                 .children(Label::new(prompt).style(|s| s.font_size(14.0).line_height(1.5).text_wrap().selectable(true)))
@@ -227,7 +201,7 @@ fn question(prompt: String, passage: Option<runs::Passage>) -> impl IntoView {
                         .padding_horiz(14.0)
                         .padding_vert(10.0)
                         .border_radius(14.0)
-                        .background(theme::ACTIVE)
+                        .background(theme::active())
                 }),
         ))
         .style(|s| s.width_full().items_end().gap(6.0))
@@ -241,7 +215,7 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
     let copied = RwSignal::new(false);
     let head = Stack::horizontal()
         .children((
-            Label::new("Lemma").style(|s| s.color(theme::MUTED).font_size(12.0).medium()),
+            Label::new("Lemma").style(|s| s.color(theme::muted()).font_size(12.0).medium()),
             spacer(),
             button(
                 Some(icon::COPY),
@@ -265,7 +239,7 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
         Stack::vertical()
             .children(move || {
                 let text = paragraphs(&run.get(), edited.get());
-                text.into_iter().map(|p| prose(&p, 14.0, theme::TEXT).into_any()).collect::<Vec<_>>()
+                text.into_iter().map(|p| prose(&p, 14.0, theme::text).into_any()).collect::<Vec<_>>()
             })
             .style(move |s| {
                 let empty = paragraphs(&run.get(), edited.get()).is_empty();
@@ -305,8 +279,8 @@ fn response_view(session: Rc<Session>, response: Rc<Response>) -> impl IntoView 
             .padding_top(6.0)
             .padding_bottom(14.0)
             .border_radius(10.0)
-            .background(theme::SURFACE)
-            .ring(theme::BORDER_SUBTLE)
+            .background(theme::surface())
+            .ring(theme::border_subtle())
     })
 }
 
@@ -341,7 +315,7 @@ fn inspection(found: &Inspection) -> impl IntoView + use<> {
             file_icon("a.lean"),
             Label::new(found.place.clone()).style(|s| s.medium().flex_shrink(0.0)),
             Label::new(format!("before {}", found.tactic)).style(|s| {
-                s.color(theme::SUBTLE)
+                s.color(theme::subtle())
                     .font_family(theme::MONO.to_owned())
                     .font_size(11.5)
                     .min_width(0.0)
@@ -356,16 +330,16 @@ fn inspection(found: &Inspection) -> impl IntoView + use<> {
                 .padding_horiz(12.0)
                 .font_size(12.5)
                 .border_bottom(1.0)
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
         });
     Stack::vertical()
         .children((
             place,
             Stack::new()
-                .children(mono(goals_of(found), 13.0, theme::TEXT))
+                .children(mono(goals_of(found), 13.0, theme::text()))
                 .style(|s| s.width_full().min_width(0.0).padding_horiz(12.0).padding_vert(10.0)),
         ))
-        .style(|s| s.width_full().margin_top(4.0).border_radius(10.0).background(theme::PLANE).ring(theme::BORDER))
+        .style(|s| s.width_full().margin_top(4.0).border_radius(10.0).background(theme::plane()).ring(theme::border()))
 }
 
 /// What a response says. `edited` tells whether the paper has edits of it.
@@ -443,8 +417,8 @@ fn progress_row(conversation: &Rc<Conversation>, response: &Rc<Response>, run: &
     };
     Stack::horizontal()
         .children((
-            icon_of(move || if held() { icon::PAUSE } else { icon::LOADER }, 14.0, || theme::SUBTLE),
-            text(doing).style(|s| s.color(theme::MUTED).font_size(13.0).min_width(0.0).text_ellipsis()),
+            icon_of(move || if held() { icon::PAUSE } else { icon::LOADER }, 14.0, theme::subtle),
+            text(doing).style(|s| s.color(theme::muted()).font_size(13.0).min_width(0.0).text_ellipsis()),
             spacer(),
         ))
         .children(move || {
@@ -464,18 +438,18 @@ fn progress_row(conversation: &Rc<Conversation>, response: &Rc<Response>, run: &
 }
 
 fn check_row(check: &Check) -> impl IntoView + use<> {
-    let (svg, tone, text) = match check {
-        Check::Built => (icon::CIRCLE_CHECK, theme::SUCCESS, "The paper compiled with the changes.".to_owned()),
+    let (svg, tone, text): (_, fn() -> Tone, _) = match check {
+        Check::Built => (icon::CIRCLE_CHECK, theme::success, "The paper compiled with the changes.".to_owned()),
         Check::Failed(errors) => {
             let first = errors.first().map(|error| format!(" {}", error.message)).unwrap_or_default();
-            (icon::CIRCLE_X, theme::WARNING, format!("The paper as it is saved does not compile.{first}"))
+            (icon::CIRCLE_X, theme::warning, format!("The paper as it is saved does not compile.{first}"))
         }
-        Check::Skipped(reason) => (icon::WARNING, theme::WARNING, format!("Not compiled. {reason}")),
+        Check::Skipped(reason) => (icon::WARNING, theme::warning, format!("Not compiled. {reason}")),
     };
     Stack::horizontal()
         .children((
-            icon(svg, 14.0, move || tone.text),
-            Label::new(text).style(|s| s.color(theme::MUTED).font_size(13.0).min_width(0.0).text_wrap()),
+            icon(svg, 14.0, move || tone().text),
+            Label::new(text).style(|s| s.color(theme::muted()).font_size(13.0).min_width(0.0).text_wrap()),
         ))
         .style(|s| s.width_full().gap(8.0).min_height(28.0).items_center())
 }
@@ -540,7 +514,7 @@ fn changes(session: &Rc<Session>, response: &Rc<Response>) -> impl IntoView + us
     let undo = {
         let (session, response) = (session.clone(), response.clone());
         let stands = move || count(ChangeState::Applied) > 0;
-        let color = move || if stands() { theme::TEXT } else { theme::SUBTLE };
+        let color = move || if stands() { theme::text() } else { theme::subtle() };
         press_button()
             .children((icon_of(move || if stands() { icon::UNDO } else { icon::CHECK }, 14.0, color), text(label)))
             // Always answers a click. With nothing left, it writes nothing.
@@ -558,10 +532,10 @@ fn changes(session: &Rc<Session>, response: &Rc<Response>) -> impl IntoView + us
                     .color(color())
                     .focus_ring()
                     .apply_if(stands(), |s| {
-                        s.background(theme::RAISED)
-                            .ring(theme::BORDER_STRONG.with_alpha(0.55))
-                            .hover(|s| s.background(theme::HOVER))
-                            .active(|s| s.background(theme::ACTIVE))
+                        s.background(theme::raised())
+                            .ring(theme::border_strong().with_alpha(0.55))
+                            .hover(|s| s.background(theme::hover()))
+                            .active(|s| s.background(theme::active()))
                     })
             })
     };
@@ -581,7 +555,7 @@ fn changes(session: &Rc<Session>, response: &Rc<Response>) -> impl IntoView + us
                 .style(|s| s.width_full().items_center().padding_left(12.0).padding_right(6.0).height(40.0)),
         )
         .children(rows)
-        .style(|s| s.width_full().margin_top(6.0).border_radius(10.0).background(theme::PLANE).ring(theme::BORDER))
+        .style(|s| s.width_full().margin_top(6.0).border_radius(10.0).background(theme::plane()).ring(theme::border()))
 }
 
 fn change_row(
@@ -602,8 +576,8 @@ fn change_row(
     let name = change.label.clone();
     let link = press_button()
         .children((
-            Label::new(name.clone()).style(|s| s.medium().color(theme::TEXT)),
-            place.style(|s| s.color(theme::SUBTLE)),
+            Label::new(name.clone()).style(|s| s.medium().color(theme::text())),
+            place.style(|s| s.color(theme::subtle())),
         ))
         .on_click(move |_| {
             let range = set.with_untracked(|set| set.changes()[index].range.clone());
@@ -616,7 +590,7 @@ fn change_row(
                 .padding_horiz(6.0)
                 .padding_vert(3.0)
                 .border_radius(4.0)
-                .hover(|s| s.background(theme::HOVER))
+                .hover(|s| s.background(theme::hover()))
                 .focus_ring()
         });
     let status = chip(
@@ -634,16 +608,16 @@ fn change_row(
             .into()
         },
         move || match state.get() {
-            ChangeState::Applied => theme::SUCCESS,
-            ChangeState::Undone => theme::NEUTRAL,
-            ChangeState::Edited => theme::INFO,
+            ChangeState::Applied => theme::success(),
+            ChangeState::Undone => theme::neutral(),
+            ChangeState::Edited => theme::info(),
         },
     );
     let toggle = press_button()
         .children(icon_of(
             move || if open.get() { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT },
             14.0,
-            || theme::MUTED,
+            theme::muted,
         ))
         .on_click(move |_| open.update(|open| *open = !*open))
         .accessible_label(format!("Compare {}", name.to_lowercase()))
@@ -652,14 +626,14 @@ fn change_row(
                 .items_center()
                 .justify_center()
                 .border_radius(4.0)
-                .hover(|s| s.background(theme::HOVER))
+                .hover(|s| s.background(theme::hover()))
                 .focus_ring()
         });
     let kept = text(|| "You edited this passage afterwards, so your version stays.".into()).style(move |s| {
         s.width_full()
             .min_width(0.0)
             .text_wrap()
-            .color(theme::MUTED)
+            .color(theme::muted())
             .font_size(12.0)
             .padding_left(32.0)
             .apply_if(state.get() != ChangeState::Edited, |s| s.hide())
@@ -672,7 +646,7 @@ fn change_row(
                 .style(|s| s.width_full().gap(4.0).items_center().font_size(13.0)),
             kept,
             Stack::vertical()
-                .children((diff_side("−", removed, theme::DANGER), diff_side("+", added, theme::SUCCESS)))
+                .children((diff_side("−", removed, theme::danger), diff_side("+", added, theme::success)))
                 .style(move |s| s.width_full().margin_bottom(4.0).apply_if(!open.get(), |s| s.hide())),
         ))
         .style(|s| {
@@ -682,39 +656,41 @@ fn change_row(
                 .padding_right(8.0)
                 .padding_vert(6.0)
                 .border_top(1.0)
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
         })
 }
 
 /// A stretch of text and whether the other side has it too.
 type Stretch = (String, bool);
 
-fn diff_side(sign: &'static str, runs: Vec<Stretch>, tone: theme::Tone) -> impl IntoView + use<> {
+fn diff_side(sign: &'static str, runs: Vec<Stretch>, tone: fn() -> Tone) -> impl IntoView + use<> {
     let family = theme::families(theme::MONO);
-    let plain = Attrs::new().family(&family).font_size(12.0).color(theme::MUTED).line_height(1.5.into());
-    let mut attrs = AttrsList::new(plain.clone());
-    let mut text = String::new();
-    for (run, shared) in runs {
-        let start = text.len();
-        text.push_str(&run);
-        if !shared {
-            attrs.add_span(start..text.len(), plain.clone().color(tone.text));
+    let set = move || {
+        let plain = Attrs::new().family(&family).font_size(12.0).color(theme::muted()).line_height(1.5.into());
+        let mut attrs = AttrsList::new(plain.clone());
+        let mut text = String::new();
+        for (run, shared) in &runs {
+            let start = text.len();
+            text.push_str(run);
+            if !shared {
+                attrs.add_span(start..text.len(), plain.clone().color(tone().text));
+            }
         }
-    }
+        (text, attrs)
+    };
     Stack::horizontal()
         .children((
             Label::new(sign).style(move |s| {
-                s.color(tone.text)
+                s.color(tone().text)
                     .font_family(theme::MONO.to_owned())
                     .font_size(12.0)
                     .line_height(1.5)
                     .width(16.0)
                     .flex_shrink(0.0)
             }),
-            RichText::new(move || (text.clone(), attrs.clone()))
-                .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).text_wrap()),
+            RichText::new(set).style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).text_wrap()),
         ))
-        .style(move |s| s.width_full().items_start().padding_horiz(8.0).padding_vert(5.0).background(tone.plane))
+        .style(move |s| s.width_full().items_start().padding_horiz(8.0).padding_vert(5.0).background(tone().plane))
 }
 
 /// Both texts word by word, marking what they share.
@@ -767,7 +743,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     let conversation = session.conversation.clone();
     // Below a Lean file the answer needs the room more.
     let panes = session.panes;
-    let small = Memo::new(move |_| panes.source.get() && panes.front.with(Option::is_some));
+    let small = Memo::new(move |_| !panes.is_lemma_expanded() && panes.front.with(Option::is_some));
     let attached = conversation.attached;
     let busy = conversation.busy;
     let keys = KeypressMap::default();
@@ -787,9 +763,9 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     .editor_style(|s| {
         s.hide_gutter(true)
             .wrap_method(WrapMethod::EditorWidth)
-            .cursor_color(theme::TEXT)
-            .selection_color(theme::SELECTION)
-            .placeholder_color(theme::SUBTLE)
+            .cursor_color(theme::text())
+            .selection_color(theme::selection())
+            .placeholder_color(theme::subtle())
             .current_line_color(Color::TRANSPARENT)
             .scroll_beyond_last_line(false)
     });
@@ -813,9 +789,17 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
         })
     };
     let focused = RwSignal::new(false);
-    let field = keep_caret(editor).accessible_label("Message to Lemma").style(move |s| {
-        s.width_full().height(rows.get().clamp(if small.get() { 1 } else { 2 }, 7) as f64 * 21.0).color(theme::TEXT)
-    });
+    let field = keep_caret(editor)
+        .accessible_label("Message to Lemma")
+        // An Enter that is still held from what opened this pane sends nothing.
+        .on_event_with_config(listener::KeyDown, EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET }, |_, e| {
+            let sends = e.event.key == Key::Named(NamedKey::Enter) && !e.event.modifiers.shift();
+            if sends && e.event.repeat { EventPropagation::Stop } else { EventPropagation::Continue }
+        })
+        .style(move |s| {
+            let rows = rows.get().clamp(if small.get() { 1 } else { 2 }, 7);
+            s.width_full().height(rows as f64 * 21.0).color(theme::text())
+        });
     let context = {
         let conversation = conversation.clone();
         let paper = session.paper.clone();
@@ -827,9 +811,9 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
                 vec![
                     Stack::horizontal()
                         .children((
-                            icon(icon::TEXT_SELECT, 14.0, || theme::ACCENT_TEXT),
+                            icon(icon::TEXT_SELECT, 14.0, theme::accent_text),
                             Label::new(place).style(|s| s.medium().flex_shrink(0.0)),
-                            Label::new(passage.text).style(|s| s.color(theme::MUTED).min_width(0.0).text_ellipsis()),
+                            Label::new(passage.text).style(|s| s.color(theme::muted()).min_width(0.0).text_ellipsis()),
                             icon_button(icon::X, "Remove the passage", move || attached.set(None)),
                         ))
                         .style(|s| {
@@ -841,7 +825,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
                                 .items_center()
                                 .border_radius(7.0)
                                 .font_size(12.5)
-                                .background(theme::ACCENT_SUBTLE)
+                                .background(theme::accent_subtle())
                         }),
                 ]
             })
@@ -874,8 +858,8 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
                 .padding_top(10.0)
                 .padding_bottom(8.0)
                 .border_radius(14.0)
-                .background(theme::RAISED)
-                .ring(if focused.get() { theme::FOCUS } else { theme::BORDER })
+                .background(theme::raised())
+                .ring(if focused.get() { theme::focus() } else { theme::border() })
                 .floating()
         });
     Stack::vertical()
@@ -885,7 +869,7 @@ fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
                 .children((
                     spacer(),
                     Label::new("Enter to send · Shift+Enter for a new line")
-                        .style(|s| s.color(theme::SUBTLE).font_size(11.5)),
+                        .style(|s| s.color(theme::subtle()).font_size(11.5)),
                 ))
                 .style(move |s| {
                     let s = s.width_full().max_width(COLUMN + 20.0).padding_horiz(4.0);

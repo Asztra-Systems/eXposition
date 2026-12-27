@@ -75,7 +75,7 @@ pub fn view(markdown: &str) -> Vec<AnyView> {
                     .font_family(theme::MONO.to_owned())
                     .font_size(12.5)
                     .line_height(1.5)
-                    .color(theme::TEXT)
+                    .color(theme::text())
             })
             .into_any(),
         Block::Prose(text) => prose(&text).into_any(),
@@ -86,7 +86,7 @@ pub fn view(markdown: &str) -> Vec<AnyView> {
                     .text_wrap()
                     .font_family(theme::SANS.to_owned())
                     .font_size(12.0)
-                    .color(theme::SUBTLE)
+                    .color(theme::subtle())
             })
             .into_any(),
         Block::Rule => rule(),
@@ -95,7 +95,7 @@ pub fn view(markdown: &str) -> Vec<AnyView> {
 }
 
 pub fn rule() -> AnyView {
-    Empty::new().style(|s| s.width_full().height(1.0).flex_shrink(0.0).background(theme::BORDER)).into_any()
+    Empty::new().style(|s| s.width_full().height(1.0).flex_shrink(0.0).background(theme::border())).into_any()
 }
 
 /// A message about the text under the pointer.
@@ -115,7 +115,7 @@ pub fn message(message: &Message) -> AnyView {
                     .font_family(theme::MONO.to_owned())
                     .font_size(12.0)
                     .line_height(1.5)
-                    .color(theme::TEXT)
+                    .color(theme::text())
             }),
         ))
         .style(|s| s.width_full().gap(8.0).items_start())
@@ -125,7 +125,7 @@ pub fn message(message: &Message) -> AnyView {
 /// Running text with code between backquotes.
 fn prose(marked: &str) -> impl IntoView + use<> {
     let (sans, mono) = (theme::families(theme::SANS), theme::families(theme::MONO));
-    let plain = Attrs::new().family(&sans).font_size(13.0).color(theme::MUTED).line_height(1.5.into());
+    let plain = Attrs::new().family(&sans).font_size(13.0).color(theme::muted()).line_height(1.5.into());
     let mut attrs = AttrsList::new(plain.clone());
     let mut text = String::new();
     for (index, part) in marked.split('`').enumerate() {
@@ -134,7 +134,7 @@ fn prose(marked: &str) -> impl IntoView + use<> {
             text.push_str(&part.replace("**", ""));
         } else {
             text.push_str(part);
-            attrs.add_span(start..text.len(), plain.clone().family(&mono).font_size(12.0).color(theme::TEXT));
+            attrs.add_span(start..text.len(), plain.clone().family(&mono).font_size(12.0).color(theme::text()));
         }
     }
     RichText::new(move || (text.clone(), attrs.clone())).style(|s| s.width_full().min_width(0.0).text_wrap())

@@ -17,7 +17,9 @@ use crate::paper::{BuildState, Paper};
 use crate::reader::{self, Desk, Document, Host, Reader, Spot};
 use crate::session::Session;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, chip, file_icon, icon, icon_button, maybe, press_button, spacer, text};
+use crate::widgets::{
+    Emphasis, button, chip, file_icon, icon, icon_button, maybe, notice, press_button, spacer, text, with_live_tip,
+};
 
 /// Changed passages to point out once a build shows them.
 struct News {
@@ -160,7 +162,7 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
                 BuildState::Failed(_) => "No pages yet. They appear once the paper compiles.".into(),
                 _ => format!("Typesetting {}…", paper.name),
             })
-            .style(|s| s.color(theme::MUTED).max_width(420.0).line_height(1.5).text_wrap()),))
+            .style(|s| s.color(theme::muted()).max_width(420.0).line_height(1.5).text_wrap()),))
             .style(move |s| {
                 s.absolute()
                     .size_full()
@@ -169,12 +171,15 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
                     .apply_if(shown.with(Option::is_some), |s| s.hide())
             })
     };
+    // Such as why a double-click shows nothing.
+    let message = session.notice;
+    let notice = notice(move || message.get().map(str::to_owned));
     Stack::vertical()
         .children((
             toolbar(&session),
             problems(&session),
             Stack::new()
-                .children((reader::view(&session.viewer.reader), empty, notice(&session)))
+                .children((reader::view(&session.viewer.reader), empty, notice))
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_height(0.0).width_full()),
         ))
         .style(|s| s.size_full().min_width(0.0))
@@ -216,18 +221,23 @@ fn toolbar(session: &Rc<Session>) -> impl IntoView + use<> {
                 .into()
             },
             move || match (building.get(), state.get()) {
-                (true, _) | (_, BuildState::NotBuilt) => theme::NEUTRAL,
-                (_, BuildState::Built) => theme::SUCCESS,
-                _ => theme::DANGER,
+                (true, _) | (_, BuildState::NotBuilt) => theme::neutral(),
+                (_, BuildState::Built) => theme::success(),
+                _ => theme::danger(),
             },
         )
     };
     let (rebuild, keys, pages) = (paper.clone(), reader.clone(), reader.clone());
     let pdf = format!("{}.pdf", paper.name.trim_end_matches(".tex"));
+    let whole = pdf.clone();
     Stack::horizontal()
         .children((
-            file_icon(&pdf),
-            Label::new(pdf).style(|s| s.semibold().font_size(13.0).min_width(0.0).text_ellipsis()),
+            with_live_tip(file_icon(&pdf), move || whole.clone()),
+            // Too little of the name is left in a narrow pane.
+            Label::new(pdf).style(move |s| {
+                let s = s.semibold().font_size(13.0).min_width(0.0).text_ellipsis();
+                s.apply_if(width.get() < 420.0, |s| s.hide())
+            }),
             status,
             spacer(),
             reader::controls(&reader, move || width.get()),
@@ -247,7 +257,7 @@ fn toolbar(session: &Rc<Session>) -> impl IntoView + use<> {
                 .padding_right(6.0)
                 .items_center()
                 .border_bottom(1.0)
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
         })
 }
 
@@ -273,21 +283,28 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
             vec![
                 Stack::horizontal()
                     .children((
-                        icon(icon::HISTORY, 16.0, || theme::WARNING.text),
+                        icon(icon::HISTORY, 16.0, || theme::warning().text),
                         Stack::vertical()
-                            .children((Label::new(title).style(|s| s.semibold().color(theme::TEXT)),))
+                            .children((Stack::horizontal()
+                                .children((
+                                    Label::new(title).style(|s| s.semibold().color(theme::text()).min_width(0.0)),
+                                    spacer(),
+                                    button(
+                                        Some(icon::REFRESH),
+                                        || "Rebuild".into(),
+                                        Emphasis::Quiet,
+                                        || true,
+                                        move || rebuild.rebuild(),
+                                    ),
+                                ))
+                                // The button is higher than the words, which keep their place.
+                                .style(|s| s.width_full().gap(8.0).items_center().height(17.0)),))
                             .children(rows)
                             .children(maybe((more > 0).then(|| {
-                                Label::new(format!("and {more} more")).style(|s| s.color(theme::MUTED).font_size(12.0))
+                                Label::new(format!("and {more} more"))
+                                    .style(|s| s.color(theme::muted()).font_size(12.0))
                             })))
                             .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).gap(5.0)),
-                        button(
-                            Some(icon::REFRESH),
-                            || "Rebuild".into(),
-                            Emphasis::Quiet,
-                            || true,
-                            move || rebuild.rebuild(),
-                        ),
                     ))
                     .style(|s| {
                         s.width_full()
@@ -295,14 +312,18 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
                             .padding_horiz(14.0)
                             .padding_vert(10.0)
                             .items_start()
-                            .background(theme::WARNING.plane)
+                            .background(theme::warning().plane)
                             .border_bottom(1.0)
-                            .border_color(theme::WARNING.border)
+                            .border_color(theme::warning().border)
                     }),
             ]
         })
         // The text being read stays where it is when this appears or goes.
         .on_event_cont(listener::LayoutChanged, move |_, e| {
+            // Out of sight it has no height, and the pages stay where they are.
+            if !viewer.reader.visible.get_untracked() {
+                return;
+            }
             let before = height.replace(e.new_box.height());
             // On a whole screen nothing of this is seen.
             if before != height.get() && !viewer.reader.is_full() {
@@ -323,14 +344,25 @@ fn problem(session: &Rc<Session>, error: &exposition_workspace::tex::Diagnostic)
     let name = format!("{} {place}", error.message);
     press_button()
         .children((
-            icon(icon::CIRCLE_X, 14.0, || theme::DANGER.text),
-            Label::new(error.message.clone()).style(|s| s.color(theme::TEXT).flex_shrink(0.0)),
-            Label::new(place)
-                .style(|s| s.color(theme::MUTED).font_family(theme::MONO.to_owned()).font_size(12.0).flex_shrink(0.0)),
-            Label::new(context).style(|s| {
-                s.color(theme::SUBTLE)
+            icon(icon::CIRCLE_X, 14.0, || theme::danger().text),
+            // Whole, since nothing else tells what is wrong.
+            Label::new(error.message.clone())
+                .style(|s| s.color(theme::text()).line_height(1.35).min_width(0.0).text_wrap()),
+            Label::new(place).style(|s| {
+                s.color(theme::muted())
                     .font_family(theme::MONO.to_owned())
                     .font_size(12.0)
+                    .line_height(1.46)
+                    .flex_shrink(0.0)
+            }),
+            Label::new(context).style(|s| {
+                // Takes what the message leaves.
+                s.color(theme::subtle())
+                    .flex_grow(1.0)
+                    .flex_basis(0.0)
+                    .font_family(theme::MONO.to_owned())
+                    .font_size(12.0)
+                    .line_height(1.46)
                     .min_width(0.0)
                     .text_ellipsis()
             }),
@@ -343,30 +375,14 @@ fn problem(session: &Rc<Session>, error: &exposition_workspace::tex::Diagnostic)
         .accessible_label(name)
         .style(|s| {
             s.gap(8.0)
-                .items_center()
+                .items_start()
                 .min_width(0.0)
+                .max_width_full()
                 .padding_horiz(4.0)
                 .padding_vert(2.0)
                 .margin_left(-4.0)
                 .border_radius(4.0)
-                .hover(|s| s.background(theme::WARNING.border.with_alpha(0.5)))
+                .hover(|s| s.background(theme::warning().border.with_alpha(0.5)))
                 .focus_ring()
         })
-}
-
-/// A short message over the pages, such as why a double-click shows nothing.
-fn notice(session: &Rc<Session>) -> impl IntoView + use<> {
-    let message = session.notice;
-    Stack::new()
-        .children(text(move || message.get().unwrap_or_default().to_owned()).style(move |s| {
-            s.background(theme::TOOLTIP)
-                .color(theme::TOOLTIP_TEXT)
-                .font_size(12.5)
-                .padding_horiz(12.0)
-                .padding_vert(7.0)
-                .border_radius(10.0)
-                .floating()
-                .apply_if(message.get().is_none(), |s| s.hide())
-        }))
-        .style(|s| s.absolute().size_full().items_end().justify_center().padding_bottom(20.0).pointer_events_none())
 }
