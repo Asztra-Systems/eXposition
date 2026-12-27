@@ -14,43 +14,82 @@ const ROW: f64 = 28.0;
 const RULE: f64 = 11.0;
 const PADDING: f64 = 5.0;
 
+const LINE: f64 = 17.0;
+/// So many letters of a note fit in a line.
+const LETTERS: usize = 34;
+
 /// What choosing something does.
 pub type Act = Rc<dyn Fn(&Rc<Shell>)>;
 
 pub struct Item {
     label: String,
-    keys: &'static str,
+    /// The shortcut, or whatever else stands at the end of the row.
+    keys: String,
     /// Whether it is chosen, for a menu of things that can be.
     chosen: Option<bool>,
     action: Act,
 }
 
-/// Rows below each other, with a rule where there is none.
+enum Part {
+    Item(Item),
+    /// Something to know, and nothing to choose.
+    Note(String),
+    Rule,
+}
+
+/// Rows below each other.
 #[derive(Default)]
 pub struct Menu {
-    items: Vec<Option<Item>>,
+    parts: Vec<Part>,
 }
 
 impl Menu {
-    pub fn row(mut self, label: impl Into<String>, keys: &'static str, action: impl Fn(&Rc<Shell>) + 'static) -> Self {
-        self.items.push(Some(Item { label: label.into(), keys, chosen: None, action: Rc::new(action) }));
+    pub fn row(
+        mut self,
+        label: impl Into<String>,
+        keys: impl Into<String>,
+        action: impl Fn(&Rc<Shell>) + 'static,
+    ) -> Self {
+        self.parts.push(Part::Item(Item {
+            label: label.into(),
+            keys: keys.into(),
+            chosen: None,
+            action: Rc::new(action),
+        }));
         self
     }
 
-    pub fn choice(mut self, label: &str, keys: &'static str, chosen: bool, action: fn(&Rc<Shell>)) -> Self {
-        self.items.push(Some(Item { label: label.into(), keys, chosen: Some(chosen), action: Rc::new(action) }));
+    pub fn choice(
+        mut self,
+        label: impl Into<String>,
+        keys: impl Into<String>,
+        chosen: bool,
+        action: impl Fn(&Rc<Shell>) + 'static,
+    ) -> Self {
+        let (label, keys, action) = (label.into(), keys.into(), Rc::new(action));
+        self.parts.push(Part::Item(Item { label, keys, chosen: Some(chosen), action }));
+        self
+    }
+
+    pub fn note(mut self, text: String) -> Self {
+        self.parts.push(Part::Note(text));
         self
     }
 
     pub fn rule(mut self) -> Self {
-        if self.items.last().is_some_and(Option::is_some) {
-            self.items.push(None);
+        if self.parts.last().is_some_and(|part| !matches!(part, Part::Rule)) {
+            self.parts.push(Part::Rule);
         }
         self
     }
 
     fn height(&self) -> f64 {
-        self.items.iter().map(|item| if item.is_some() { ROW } else { RULE }).sum::<f64>() + 2.0 * PADDING + 2.0
+        let height = |part: &Part| match part {
+            Part::Item(_) => ROW,
+            Part::Note(text) => (text.chars().count() / LETTERS + 1) as f64 * LINE + 8.0,
+            Part::Rule => RULE,
+        };
+        self.parts.iter().map(height).sum::<f64>() + 2.0 * PADDING + 2.0
     }
 }
 
@@ -92,13 +131,30 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
 }
 
 fn rows(shell: &Rc<Shell>, popup: &Popup) -> impl IntoView + use<> {
-    let has_choices = popup.menu.items.iter().flatten().any(|item| item.chosen.is_some());
+    let is_choice = |part: &Part| matches!(part, Part::Item(Item { chosen: Some(_), .. }));
+    let has_choices = popup.menu.parts.iter().any(is_choice);
     let mut stops = Vec::new();
     let mut views = Vec::new();
-    for item in &popup.menu.items {
-        let Some(item) = item else {
-            views.push(menu_rule().into_any());
-            continue;
+    for part in &popup.menu.parts {
+        let item = match part {
+            Part::Item(item) => item,
+            Part::Note(text) => {
+                let note = Label::new(text.clone()).style(|s| {
+                    s.width_full()
+                        .padding_horiz(8.0)
+                        .padding_vert(4.0)
+                        .font_size(12.0)
+                        .line_height(1.4)
+                        .color(theme::muted())
+                        .text_wrap()
+                });
+                views.push(note.into_any());
+                continue;
+            }
+            Part::Rule => {
+                views.push(menu_rule().into_any());
+                continue;
+            }
         };
         let (shell, action, chosen) = (shell.clone(), item.action.clone(), item.chosen);
         let act = move || {
@@ -106,7 +162,7 @@ fn rows(shell: &Rc<Shell>, popup: &Popup) -> impl IntoView + use<> {
             action(&shell);
         };
         let chosen = has_choices.then_some(move || chosen == Some(true));
-        let row = menu_row(item.label.clone(), item.keys, chosen, act).into_view();
+        let row = menu_row(item.label.clone(), item.keys.clone(), chosen, act).into_view();
         stops.push(row.id());
         views.push(row.into_any());
     }

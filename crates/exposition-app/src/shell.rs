@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use exposition_workspace::project::{self, Kind};
 use exposition_workspace::state::State;
+use exposition_workspace::tex::Effort;
 use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Size;
@@ -27,7 +28,7 @@ use crate::link;
 use crate::menu::Menu;
 use crate::over::{self, Over, Stops};
 use crate::palette::Purpose;
-use crate::paper::BuildState;
+use crate::paper::{BuildState, Paper};
 use crate::preferences::{Look, Owner, Preferences};
 use crate::projects::{Project, Projects};
 use crate::reader::reference::{Reference, reference_view};
@@ -716,6 +717,12 @@ impl Shell {
                 self.frame.popup.set(None);
                 self.step_region(modifiers.is_empty());
             }
+            NamedKey::F5 if modifiers.is_empty() => {
+                self.close_menu();
+                if let Some(session) = self.session.get_untracked() {
+                    session.compile(Effort::Again);
+                }
+            }
             NamedKey::Escape if is_menu_open => _ = self.close_menu(),
             NamedKey::ArrowDown | NamedKey::ArrowUp if is_menu_open => {
                 self.frame.step_in_menu(focused, key == NamedKey::ArrowDown);
@@ -997,6 +1004,7 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
             let shell = shell.clone();
             move |_| shell.pages_show()
         });
+        let made = shell.clone();
         let pages = Stack::new()
             .keyed_children(
                 move || session.get(),
@@ -1004,7 +1012,7 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 move |session| {
                     let visible = session.viewer.reader.visible;
                     Effect::new(move |_| visible.set(shown.get()));
-                    manuscript::view(session)
+                    manuscript::view(&made, session)
                 },
             )
             .style(|s| s.size_full().min_width(0.0).min_height(0.0));
@@ -1512,11 +1520,16 @@ fn tab<F: Fn() -> bool + 'static, G: Fn() + 'static, H: Fn() + 'static>(
 fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let [state, saved, format, open, lean, pages, missing, working, dock, silent] =
         std::array::from_fn(|_| shell.clone());
+    let slow = {
+        let shell = shell.clone();
+        manuscript::runs_long(move || Some(shell.session()?.paper.building))
+    };
     let tone = {
         let shell = shell.clone();
-        move || match shell.session().map(|s| s.paper.build_state.get()) {
-            Some(BuildState::Failed(_)) => theme::warning().text,
-            Some(BuildState::Built) => theme::success().text,
+        move || match shell.session().map(|s| (s.paper.build_state.get(), s.paper.outdated.get())) {
+            _ if slow.get() => theme::muted(),
+            Some((BuildState::Failed(_), _)) => theme::warning().text,
+            Some((BuildState::Built, false)) => theme::success().text,
             _ => theme::muted(),
         }
     };
@@ -1524,13 +1537,17 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let Some(session) = state.session() else { return String::new() };
         let paper = &session.paper;
         match paper.build_state.get() {
+            _ if slow.get() => format!("Compiling {}", paper.name()),
+            BuildState::NotBuilt | BuildState::Built if paper.outdated.get() => {
+                format!("{}: pages out of date", paper.name())
+            }
             BuildState::Built => format!("Built {}", paper.name()),
             BuildState::Failed(errors) => {
                 let count = errors.len();
                 let pages = if paper.build.with(Option::is_some) { "pages stale" } else { "no pages" };
                 format!("{}: {pages} · {count} {}", paper.name(), if count == 1 { "error" } else { "errors" })
             }
-            BuildState::NotBuilt => format!("Building {}", paper.name()),
+            BuildState::NotBuilt => format!("Compiling {}", paper.name()),
             BuildState::NoToolchain => "No LaTeX toolchain".into(),
         }
     });
@@ -1538,7 +1555,8 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let shell = shell.clone();
         text(move || {
             let paper = shell.session().map(|s| s.paper.clone());
-            let built = paper.filter(|paper| paper.build_state.get() == BuildState::Built);
+            let is_built = |paper: &Rc<Paper>| paper.build_state.get() == BuildState::Built && !paper.outdated.get();
+            let built = paper.filter(is_built).filter(|_| !slow.get());
             built
                 .and_then(|paper| paper.build.get())
                 .map_or_else(String::new, |build| format!("· {} ms", build.elapsed.as_millis()))
@@ -1547,10 +1565,12 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let sign = {
         let shell = shell.clone();
         icon_of(
-            move || match shell.session().map(|s| s.paper.build_state.get()) {
-                Some(BuildState::Built) => icon::CIRCLE_CHECK,
-                Some(BuildState::NotBuilt) | None => icon::LOADER,
-                Some(BuildState::Failed(_) | BuildState::NoToolchain) => icon::CIRCLE_X,
+            move || match shell.session().map(|s| (s.paper.build_state.get(), s.paper.outdated.get())) {
+                _ if slow.get() => icon::LOADER,
+                Some((BuildState::NotBuilt | BuildState::Built, true)) => icon::HISTORY,
+                Some((BuildState::Built, _)) => icon::CIRCLE_CHECK,
+                Some((BuildState::NotBuilt, _)) | None => icon::LOADER,
+                Some((BuildState::Failed(_) | BuildState::NoToolchain, _)) => icon::CIRCLE_X,
             },
             14.0,
             tone.clone(),

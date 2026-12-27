@@ -124,7 +124,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 ## Saving
 
 - The text is saved 400 ms after you stop typing, and at least about every 2 seconds while you keep typing.
-- Saves run in the background. If you type during a save, the newer text is saved next.
+- Saves run in the background. If you type during a save, the newer text is saved next. A build that is running makes way for a save, and starts again with the new text.
 - A save replaces the file in one step, so another program never reads half a file. Line endings and a byte order mark are kept.
 - If another program changes an open file, you are asked as soon as you come back to the window, and autosave stops for it. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
 - Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
@@ -143,6 +143,7 @@ LaTeX and bibliography files know the names in your paper: labels, citations, co
 | Shift+F12 | List where it is defined and used |
 | Alt+Left, Alt+Right | Go back or forward |
 | Ctrl+Enter | Show this line in the typeset paper |
+| F5 | Compile the paper |
 | Ctrl+Shift+O | Outline of the paper |
 | Ctrl+G | Go to a line |
 | Ctrl+F, Ctrl+H | Find, or find and replace, in this file |
@@ -189,13 +190,48 @@ Everything else works: typing, brackets, find, go to a line, find in the project
 
 ## The paper
 
-- Saving the main document, or a file that it is made from, starts a build with `pdflatex` in the background. It always builds the main document: a chapter is never compiled alone. Edits made during a build lead to one more build, of the newest text. Saving a note that the paper does not use, or going to another tab, builds nothing.
+- Saving the main document, or a file that it is made from, starts a build in the background. It always builds the main document: a chapter is never compiled alone. Edits made during a build lead to one more build, of the newest text. Saving a note that the paper does not use, or going to another tab, builds nothing.
+- **What the paper needs is found out from the paper.** Cross-references, the table of contents and other lists are brought up to date in the same build. If the paper has a bibliography, BibTeX or Biber runs when the bibliography or a citation changed, and only then. An index is made with MakeIndex.
+- Bibliographies, figures, included chapters and your own styles count as part of the paper. If one of them changes, also in another program, the paper is built again when you come back to the window or press **Refresh**.
 - Generated files go to `%LOCALAPPDATA%\eXposition Native`, or to the folder that `EXPOSITION_STATE` names, not beside your paper.
-- The same text is compiled once, whether the window or Lemma asks for it. Opening a paper again uses the last result if every file it was made from is unchanged. **Rebuild** and the arrow above the pages always compile.
+- The same text is compiled once, whether the window or Lemma asks for it. Opening a paper again uses the last result if every file it was made from is unchanged. F5 and the arrow above the pages always compile.
 - If a build fails, the last good pages stay, marked as from an earlier revision, with the errors listed. Clicking an error opens the file it is in, at its line. The pages are also there when you open a paper that does not compile, but they lead to no source until it does.
 - A late result never replaces a newer one. Pages and their link to the source always change together.
-- After a rebuild the page stays where you were reading.
+- After a build the page stays where you were reading.
 - The pages are read like any other PDF. See the next section.
+
+### Compiling
+
+The state of the paper is above its pages: **Built**, **Compiling** if it takes longer than half a second, **Build failed**, **Out of date**, or how many things are **unresolved**. A click there opens a menu.
+
+| In the menu | What it does |
+|---|---|
+| What is unresolved | References, citations and files that were not found, and characters that a font does not have. A click leads to the place, if there is one |
+| Compile now (F5) | Compiles, also if nothing changed |
+| Stop compiling | Ends the run. The last pages stay and count as out of date until you save a change in a LaTeX or bibliography file, or compile again |
+| Compile automatically | On at first. If it is off, saving compiles nothing: the pages are marked as out of date until you press F5 |
+| pdfLaTeX, XeLaTeX, LuaLaTeX | The compiler for this paper. It is remembered for the main document. If you never chose, a line at its top such as `% !TeX program = xelatex` decides, and otherwise it is pdfLaTeX |
+| Recompile from scratch | Forgets what earlier runs left and does everything again |
+| Compiler output… | What the programs printed, from the first error on. **Copy** takes all of it |
+
+Warnings about spacing and the like are not shown; they are in the output. If an error says that a package needs XeLaTeX or LuaLaTeX, a button beside it changes to that compiler.
+
+If a build fails, and the files of an earlier build could be the reason, it is tried once more without them. That is so after you change the way to cite, for example.
+
+### Export and print
+
+These are in the same menu, and in the menu at the project's name.
+
+- **Export PDF…** saves the pages where you choose.
+- **Export LaTeX source…** saves a ZIP archive with the main document and every file of the project it was made from: chapters, bibliographies, figures, your own styles. Nothing else in the folder is taken along, so data, notes, hidden files and generated files stay out. Files outside the project are listed first, and are not in the archive. That goes for LaTeX packages of your own too.
+- **Print…** hands the pages to your PDF program. If that program has no command for printing, the pages open in it, and you print from there.
+- **Reveal PDF in File Explorer** shows a copy of the pages in your data folder.
+
+All of them wait until your last changes are saved and compiled, so they never use an older version without a word. If the paper changes before they are ready, nothing is exported and you are told. If something is unresolved, or if the paper does not compile, you are told what and where, and decide whether to go on. With a paper that does not compile you get the pages of the last version that did, and the question says so.
+
+### Without some of the programs
+
+LaTeX is looked for on `PATH` and in the usual places of TeX Live, MiKTeX and TinyTeX, and is never installed or changed. Only the compilers that are there can be chosen. If latexmk, its Perl, BibTeX, Biber or MakeIndex is missing, the paper is compiled without its bibliography or index, and the menu says which program is missing. Without any LaTeX, writing, saving, Lean and reading PDFs go on.
 
 ## Reading
 

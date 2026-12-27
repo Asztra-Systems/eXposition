@@ -117,11 +117,14 @@ impl Shell {
             menu = menu.row(label, "", move |shell| shell.resume(&other));
         }
         menu = menu.rule();
+        if self.session.with_untracked(Option::is_some) {
+            menu = self.with_exports(menu).rule();
+        }
         if let Some(folder) = folder {
             menu = menu
                 .row("Find a file…", "Ctrl+P", |shell| shell.find_file(Purpose::Open))
                 .row("Choose the main document…", "", |shell| shell.find_file(Purpose::Main))
-                .row("Reveal in File Explorer", "", move |_| _ = os::reveal(&folder))
+                .row("Reveal project in File Explorer", "", move |_| _ = os::reveal(&folder))
                 .rule();
         }
         // A PDF on its own is no project.
@@ -231,7 +234,7 @@ fn place(folder: &Path, room: usize) -> String {
 }
 
 /// Of a long path the middle is left out, since its end tells folders apart.
-fn shortened(place: &Path, room: usize) -> String {
+pub fn shortened(place: &Path, room: usize) -> String {
     let whole = place.display().to_string();
     let parts: Vec<_> = place.components().collect();
     let count = |text: &str| text.chars().count();

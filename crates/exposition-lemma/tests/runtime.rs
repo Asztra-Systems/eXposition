@@ -12,7 +12,7 @@ use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::rehearsal::Hold;
 use exposition_workspace::runs::{Cause, Check, Edit, End, Inspection, REQUEST, Run, Stage, Standing};
 use exposition_workspace::state::{Lock, PaperId, State};
-use exposition_workspace::tex::{CancelFlag, Engine, Job, Outcome, Toolchain};
+use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Outcome, Toolchain};
 use exposition_workspace::wire::{self, Applied, Ask, Receiver, Sender, ToDesktop, ToLemma};
 
 const PAPER: &str = include_str!("../../../examples/first-manuscript/main.tex");
@@ -21,11 +21,12 @@ const SLOW: &str = "\\newcount\\n \\loop\\advance\\n by 1 \\ifnum\\n<2000000000 
 
 /// A paper, a state folder and the runtimes started for them.
 struct Bench {
-    dir: tempfile::TempDir,
     state: Arc<State>,
     paper: PathBuf,
     id: PaperId,
     lemma: Option<Child>,
+    /// Last, so that what is open in it is closed first.
+    dir: tempfile::TempDir,
 }
 
 struct Window {
@@ -392,7 +393,7 @@ fn both_processes_want_the_same_build_and_one_makes_it() {
     let hash = bench.state.save_edit(&edit, || files::save(&bench.paper, &text, file.bom, file.hash)).unwrap();
     window.to.send(&ToLemma::Applied { run: run.clone(), result: Applied::Saved }).unwrap();
     let engine = Engine::new(toolchain, State::open(bench.state.folder()).unwrap(), &bench.paper);
-    let job = Job { revision: 1, path: bench.paper.clone(), source: Arc::from(text), hash, again: false };
+    let job = Job { revision: 1, path: bench.paper.clone(), source: Arc::from(text), hash, effort: Effort::Known };
     assert!(matches!(engine.run(&job, &CancelFlag::default()), Outcome::Built(_)));
     let run = bench.ended(&run);
     assert_eq!((run.end, run.check), (Some(End::Corrected), Some(Check::Built)));

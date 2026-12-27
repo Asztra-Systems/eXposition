@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::files::ContentHash;
+use crate::tex::Compiler;
 
 /// Names the folder of the shared state. The desktop passes it on to Lemma.
 pub const FOLDER_VARIABLE: &str = "EXPOSITION_STATE";
@@ -100,6 +102,11 @@ impl State {
         self.output(paper).join(".good")
     }
 
+    /// Where copies of its pages for other programs go.
+    pub fn copies(&self, paper: &PaperId) -> PathBuf {
+        self.folder.join("papers").join(format!("{}-pages", paper.key))
+    }
+
     /// Held by the process that may write the paper: the desktop for as long
     /// as the paper is open in it, Lemma for the moment of one write.
     pub fn paper_lock(&self, paper: &PaperId) -> PathBuf {
@@ -125,6 +132,26 @@ impl State {
         self.db().execute("INSERT OR REPLACE INTO notes (name, value) VALUES (?1, ?2)", params![name, value])?;
         Ok(())
     }
+
+    /// What was chosen for a paper, or what is usual if that cannot be read.
+    pub fn typesetting(&self, paper: &PaperId) -> Typesetting {
+        let note = self.note(&format!("typesetting {}", paper.key)).ok().flatten();
+        note.and_then(|note| serde_json::from_str(&note).ok()).unwrap_or_default()
+    }
+
+    pub fn set_typesetting(&self, paper: &PaperId, wanted: Typesetting) -> Result<(), StateError> {
+        self.set_note(&format!("typesetting {}", paper.key), &serde_json::to_string(&wanted)?)
+    }
+}
+
+/// How the researcher wants a paper typeset. Both processes go by it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Typesetting {
+    /// Otherwise the one its main document names, or the usual one.
+    pub compiler: Option<Compiler>,
+    /// Compile when asked to, and not after each save.
+    pub by_hand: bool,
 }
 
 /// A paper as both processes know it, however its path was written.

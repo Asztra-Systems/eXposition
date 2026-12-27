@@ -1,5 +1,6 @@
 //! What lies over the window and has to be answered or put away first: a
-//! question, the form of a new paper, and the list to find a file in.
+//! question, the form of a new paper, the list to find a file in, and what the
+//! compiler said.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,6 +10,7 @@ use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::{AnyView, ViewId};
 
 use crate::menu::Act;
+use crate::output::{self, Output};
 use crate::palette::{self, Palette};
 use crate::places::{self, Places};
 use crate::shell::Shell;
@@ -22,6 +24,7 @@ pub enum Over {
     NewPaper(Rc<NewPaper>),
     Palette(Rc<Palette>),
     Places(Rc<Places>),
+    Output(Rc<Output>),
 }
 
 pub struct Choice {
@@ -92,6 +95,7 @@ impl Shell {
                 let is_used = match over {
                     Over::Palette(palette) => palette.key(self, *key),
                     Over::Places(places) => places.key(self, *key),
+                    Over::Output(output) => output.key(*key),
                     _ => false,
                 };
                 return is_used || matches!(key, NamedKey::F6 | NamedKey::F2 | NamedKey::F3 | NamedKey::F11);
@@ -112,7 +116,9 @@ impl Shell {
 pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let over = shell.over;
     let (made, around) = (shell.clone(), shell.clone());
-    let is_light = Memo::new(move |_| over.with(|over| matches!(over, Some(Over::Palette(_) | Over::Places(_)))));
+    let is_light = Memo::new(move |_| {
+        over.with(|over| matches!(over, Some(Over::Palette(_) | Over::Places(_) | Over::Output(_))))
+    });
     Stack::new()
         .children(move || {
             let Some(over) = over.get() else { return Vec::new() };
@@ -122,6 +128,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 Over::NewPaper(form) => start::form(&shell, &form).into_any(),
                 Over::Palette(found) => palette::view(&shell, &found).into_any(),
                 Over::Places(found) => places::view(&shell, &found).into_any(),
+                Over::Output(said) => output::view(&shell, &said).into_any(),
             })]
         })
         // A click beside a list puts it away. A question waits for its answer.

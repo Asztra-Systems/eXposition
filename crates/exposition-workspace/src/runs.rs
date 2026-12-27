@@ -343,10 +343,11 @@ mod tests {
     use crate::files;
 
     struct Desk {
-        _dir: tempfile::TempDir,
         state: Arc<State>,
         path: PathBuf,
         run: Run,
+        /// Last, so that what is open in it is closed first.
+        _dir: tempfile::TempDir,
     }
 
     const BEFORE: &str = "A claim.\nA proof.\n";

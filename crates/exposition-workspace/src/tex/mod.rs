@@ -3,6 +3,7 @@
 mod common;
 pub mod engine;
 pub mod latex;
+pub mod latexmk;
 pub mod log;
 pub mod mapping;
 pub mod normalize;
@@ -12,8 +13,8 @@ pub mod synctex;
 pub mod syntax;
 pub mod toolchain;
 
-pub use engine::{Build, CancelFlag, Diagnostic, Engine, Job, Outcome, Place, Source};
+pub use engine::{Build, CancelFlag, Diagnostic, Effort, Engine, Job, Outcome, Place, Source, Taken};
 pub use log::Severity;
 pub use page::{Anchor, PagePoint, PageSpan, SourceSpan};
 pub use pdf::{PageRect, RenderedPage};
-pub use toolchain::Toolchain;
+pub use toolchain::{Compiler, Toolchain};

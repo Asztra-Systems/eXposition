@@ -195,8 +195,14 @@ pub fn main_document(folder: &Path) -> Main {
 
 /// A path as it is shown below its project, such as `chapters/proof.tex`.
 pub fn relative(root: &Path, path: &Path) -> String {
-    let below = path.strip_prefix(root).unwrap_or(path);
-    let below = if below.as_os_str().is_empty() { path } else { below };
+    let is_same = |one: Component, other: Component| {
+        let (one, other) = (one.as_os_str(), other.as_os_str());
+        one == other || cfg!(windows) && one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
+    };
+    let mut parts = path.components();
+    let is_below = root.components().all(|folder| parts.next().is_some_and(|part| is_same(folder, part)));
+    let below = parts.as_path();
+    let below = if !is_below || below.as_os_str().is_empty() { path } else { below };
     below.to_string_lossy().replace('\\', "/")
 }
 

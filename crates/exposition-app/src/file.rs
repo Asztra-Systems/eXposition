@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use exposition_workspace::changes::{AppliedChange, ChangeLog, ChangeSet, Proposal, Rejection, Splice, TextSource};
 use exposition_workspace::files::{self, ContentHash, FileError, SaveTracker};
 use exposition_workspace::runs::{Edit, EditError, Standing};
-use exposition_workspace::state::{Lock, PaperId, State, StateError};
+use exposition_workspace::state::{Lock, PaperId, State, StateError, Typesetting};
 use floem::prelude::*;
 use floem::views::editor::core::cursor::CursorAffinity;
 use floem::views::editor::core::editor::EditType;
@@ -71,6 +71,14 @@ pub enum SaveState {
     Failed(String),
 }
 
+/// Where a save has come to, for whoever has the file open too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saving {
+    Begins,
+    Failed,
+}
+
+type OnSaving = Box<dyn Fn(Saving)>;
 type OnEdit = Box<dyn Fn(&[Splice], &str)>;
 type OnWritten = Box<dyn Fn(u64, Arc<str>, ContentHash)>;
 
@@ -109,6 +117,7 @@ pub struct OpenFile {
     responses: RefCell<Vec<RwSignal<ChangeSet>>>,
     unrecorded: RefCell<Option<Unrecorded>>,
     on_edit: RefCell<Option<OnEdit>>,
+    on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
 
     saves: RefCell<SaveTracker>,
@@ -158,6 +167,7 @@ impl OpenFile {
             responses: RefCell::default(),
             unrecorded: RefCell::default(),
             on_edit: RefCell::default(),
+            on_saving: RefCell::default(),
             on_written: RefCell::default(),
             saves: RefCell::default(),
             on_disk: Arc::new(Mutex::new(OnDisk {
@@ -183,6 +193,11 @@ impl OpenFile {
         self.on_edit.replace(Some(Box::new(edited)));
     }
 
+    /// Call `saving` before a changed text is written, and when it could not be.
+    pub fn on_saving(&self, saving: impl Fn(Saving) + 'static) {
+        self.on_saving.replace(Some(Box::new(saving)));
+    }
+
     /// Call `written` with each text that reaches the disk, and its revision.
     pub fn on_written(&self, written: impl Fn(u64, Arc<str>, ContentHash) + 'static) {
         self.on_written.replace(Some(Box::new(written)));
@@ -206,6 +221,7 @@ impl OpenFile {
             timer.cancel();
         }
         self.on_edit.take();
+        self.on_saving.take();
         self.on_written.take();
         self.forget_responses();
         lock(&self.on_disk).is_away = true;
@@ -255,7 +271,15 @@ impl OpenFile {
 
     /// The file is at another path now. Text, caret, history and revisions go on.
     pub fn arrived(&self, to: &Path, reserved: Option<Lock>) {
-        self.path.replace(to.to_path_buf());
+        let from = self.path.replace(to.to_path_buf());
+        // How it is typeset goes with a main document.
+        let (from, to_id) = (PaperId::of(&from), PaperId::of(to));
+        let typesetting = self.state.typesetting(&from);
+        for (paper, wanted) in [(to_id, typesetting), (from, Typesetting::default())] {
+            if self.state.typesetting(&paper) != wanted {
+                let _ = self.state.set_typesetting(&paper, wanted);
+            }
+        }
         if let Some(reserved) = reserved {
             self.lock.replace(Some(reserved));
             // As when a file is opened: whatever is on record for this path.
@@ -434,6 +458,7 @@ impl OpenFile {
             timer.cancel();
         }
         let Some(revision) = self.saves.borrow_mut().begin() else { return };
+        self.announce(Saving::Begins);
         let (text, bom) = (self.text.borrow().clone(), self.bom);
         let on_disk = self.on_disk.clone();
         let (state, edit) = (self.state.clone(), self.edit_to_record());
@@ -448,6 +473,12 @@ impl OpenFile {
             drop(disk);
             finished(result.map(|result| result.map(|hash| (text, hash))));
         });
+    }
+
+    fn announce(&self, step: Saving) {
+        if let Some(saving) = &*self.on_saving.borrow() {
+            saving(step);
+        }
     }
 
     /// A save ended. Without a result it came too late to write anything.
@@ -494,6 +525,7 @@ impl OpenFile {
             FileError::ChangedOnDisk(_) => SaveState::ChangedOnDisk,
             error => SaveState::Failed(error.to_string()),
         });
+        self.announce(Saving::Failed);
     }
 
     /// Save what is not on disk yet and wait for it, before the file is closed,
@@ -511,6 +543,7 @@ impl OpenFile {
         let (revision, text) = (self.revision.get_untracked(), self.text());
         let edit = self.edit_to_record();
         let recorded = edit.is_some();
+        self.announce(Saving::Begins);
         // Waits for a save that is running.
         let result = write(&self.state, &text, self.bom, &mut lock(&self.on_disk), revision, edit);
         match result {

@@ -17,13 +17,15 @@ use exposition_workspace::project::{self, Kind};
 use exposition_workspace::state::State;
 use floem::prelude::*;
 
-use crate::file::{LAST_WRITE, OpenError, OpenFile};
+use crate::file::{LAST_WRITE, OpenError, OpenFile, Saving};
 use crate::reader::is_same;
 use crate::source::SourceView;
 
 /// What reached the disk: the file, its revision, its text and what that is on
 /// disk.
 type OnWritten = Rc<dyn Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash)>;
+/// A file that is about to be written, or could not be.
+type OnSaving = Rc<dyn Fn(&Path, Saving)>;
 /// An edit of a file: what changed, the text after it, and its revision.
 type OnEdited = Rc<dyn Fn(&Path, &[Splice], &str, u64)>;
 
@@ -40,6 +42,7 @@ pub struct Sources {
     pub folder: RwSignal<Option<PathBuf>>,
     /// In the order of their tabs, the main document first.
     pub list: RwSignal<Vec<Rc<SourceView>>>,
+    on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
     on_edited: RefCell<Option<OnEdited>>,
 }
@@ -50,6 +53,7 @@ impl Sources {
             state,
             folder: scope.create_rw_signal(None),
             list: scope.create_rw_signal(Vec::new()),
+            on_saving: RefCell::default(),
             on_written: RefCell::default(),
             on_edited: RefCell::default(),
         })
@@ -57,6 +61,10 @@ impl Sources {
 
     pub fn on_edited(&self, edited: impl Fn(&Path, &[Splice], &str, u64) + 'static) {
         self.on_edited.replace(Some(Rc::new(edited)));
+    }
+
+    pub fn on_saving(&self, saving: impl Fn(&Path, Saving) + 'static) {
+        self.on_saving.replace(Some(Rc::new(saving)));
     }
 
     pub fn on_written(&self, written: impl Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash) + 'static) {
@@ -83,6 +91,12 @@ impl Sources {
         }
         let patience = if is_main { LAST_WRITE } else { Duration::ZERO };
         let file = OpenFile::open(self.state.clone(), path, patience)?;
+        let (this, saving) = (Rc::downgrade(&file), self.on_saving.borrow().clone());
+        file.on_saving(move |step| {
+            if let (Some(file), Some(saving)) = (this.upgrade(), &saving) {
+                saving(&file.path(), step);
+            }
+        });
         let (this, written) = (Rc::downgrade(&file), self.on_written.borrow().clone());
         file.on_written(move |revision, text, hash| {
             if let (Some(file), Some(written)) = (this.upgrade(), &written) {

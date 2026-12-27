@@ -265,7 +265,7 @@ impl<T: Clone + 'static> VirtualVector<T> for Rows<T> {
 /// A row of a menu. Where something can be chosen, it has room for a check mark.
 pub fn menu_row<C: Fn() -> bool + 'static>(
     label: impl Into<String>,
-    keys: &'static str,
+    keys: impl Into<String>,
     chosen: Option<C>,
     action: impl Fn() + 'static,
 ) -> impl IntoView {
@@ -279,7 +279,7 @@ pub fn menu_row<C: Fn() -> bool + 'static>(
         .children((
             Label::new(label.clone()).style(|s| s.min_width(0.0).text_ellipsis()),
             spacer(),
-            Label::new(keys).style(|s| s.color(theme::subtle()).font_size(11.5).flex_shrink(0.0)),
+            Label::new(keys.into()).style(|s| s.color(theme::subtle()).font_size(11.5).flex_shrink(0.0)),
         ))
         .on_click(move |_| action())
         .semantics(move |node| {

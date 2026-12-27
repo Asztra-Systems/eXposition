@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use super::*;
 
 mod projects;
+mod typesetting;
 
 const PAPER: &str = "\\documentclass{article}\n\\begin{document}\nFirst passage.\n\nSecond passage.\n\\end{document}\n";
 

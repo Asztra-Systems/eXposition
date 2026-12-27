@@ -70,7 +70,7 @@ pub fn parse_log(log: &str) -> Vec<LogMessage> {
             let line_no = context_line(&context).unwrap_or(line_no);
             messages.push(LogMessage {
                 severity: Severity::Error,
-                message: text.trim().to_owned(),
+                message: whole_error(text, &lines[i + 1..]),
                 file: Some(file.to_owned()),
                 lines: Some((line_no, line_no)),
                 context,
@@ -81,7 +81,7 @@ pub fn parse_log(log: &str) -> Vec<LogMessage> {
             let line_no = context_line(&context);
             messages.push(LogMessage {
                 severity: Severity::Error,
-                message: text.trim().to_owned(),
+                message: whole_error(text, &lines[i + 1..]),
                 file: if line_no.is_some() { current.clone() } else { None },
                 lines: line_no.map(|l| (l, l)),
                 context,
@@ -108,7 +108,7 @@ pub fn parse_log(log: &str) -> Vec<LogMessage> {
             let input_line = input_line_of(&text);
             let kind = if text.starts_with("Reference `") && text.contains("undefined") {
                 LogMessageKind::UndefinedReference
-            } else if text.starts_with("Citation `") && text.contains("undefined") {
+            } else if (text.starts_with("Citation `") || text.starts_with("Citation '")) && text.contains("undefined") {
                 LogMessageKind::UndefinedCitation
             } else {
                 LogMessageKind::Warning
@@ -151,6 +151,26 @@ pub fn parse_log(log: &str) -> Vec<LogMessage> {
         messages.retain(|m| m.severity != Severity::Error || !ends(&m.message));
     }
     messages
+}
+
+/// An error of a package goes on in lines that begin with its name in brackets.
+/// Of a command that is not known, LaTeX only shows the text that ends with it.
+fn whole_error(first: &str, after: &[&str]) -> String {
+    let mut text = first.trim().to_owned();
+    if text == "Undefined control sequence."
+        && let Some(name) = after.first().and_then(|line| Some(line[line.rfind('\\')?..].trim_end()))
+    {
+        text = format!("Undefined control sequence {name}.");
+    }
+    let package = first.split_once(" Error:").and_then(|(head, _)| head.rsplit(' ').next());
+    if let Some(package) = package.filter(|package| *package != "LaTeX") {
+        let mark = format!("({package})");
+        for more in after.iter().map_while(|line| line.strip_prefix(&mark)) {
+            text.push(' ');
+            text.push_str(more.trim());
+        }
+    }
+    text
 }
 
 /// Whether the log asks for another engine pass.
@@ -208,6 +228,14 @@ pub fn missing_files(log: &str) -> Vec<String> {
         }
     }
     names.sort();
+    names.dedup();
+    names
+}
+
+/// The files that `\include` looked for in vain. LaTeX goes on without them.
+pub fn missing_includes(log: &str) -> Vec<&str> {
+    let names = log.lines().filter_map(|line| line.strip_prefix("No file ")?.strip_suffix('.'));
+    let mut names: Vec<&str> = names.filter(|name| name.ends_with(".tex")).collect();
     names.dedup();
     names
 }
@@ -283,6 +311,42 @@ fn box_lines(line: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// Where a name that begins at `start` ends. LuaTeX puts one with spaces in quotes.
+/// The others only print it, so it ends with the first thing like `.tex`.
+fn name_end(chars: &[char], start: usize) -> usize {
+    let is_stop = |c: char| matches!(c, ' ' | '(' | ')' | '[' | '{' | '<');
+    if chars.get(start) == Some(&'"')
+        && let Some(length) = chars[start + 1..].iter().position(|c| *c == '"')
+    {
+        return start + length + 2;
+    }
+    let plain = (start..chars.len()).find(|at| is_stop(chars[*at])).unwrap_or(chars.len());
+    let begins: String = chars[start..plain].iter().collect();
+    let mut depth = 0;
+    for end in start..=chars.len() {
+        let next = chars.get(end).copied();
+        let name = &chars[start..end];
+        if next.is_none_or(is_stop) && has_extension(name) {
+            return if looks_like_path(&begins) { end } else { plain };
+        }
+        match next {
+            Some('(') => depth += 1,
+            Some(')') if depth == 0 => break,
+            Some(')') => depth -= 1,
+            _ => {}
+        }
+    }
+    plain
+}
+
+fn has_extension(name: &[char]) -> bool {
+    let Some(dot) = name.iter().rposition(|c| *c == '.') else { return false };
+    let extension = &name[dot + 1..];
+    extension.first().is_some_and(char::is_ascii_alphabetic)
+        && extension.len() <= 6
+        && extension.iter().all(char::is_ascii_alphanumeric)
+}
+
 /// Maintain the stack of open input files from `(path` / `)` in a log line.
 fn track_files(line: &str, stack: &mut Vec<Option<String>>) {
     let chars: Vec<char> = line.chars().collect();
@@ -291,11 +355,11 @@ fn track_files(line: &str, stack: &mut Vec<Option<String>>) {
         match chars[i] {
             '(' => {
                 let start = i + 1;
-                let mut end = start;
-                while end < chars.len() && !matches!(chars[end], ' ' | '(' | ')' | '[' | '{' | '<') {
-                    end += 1;
+                let mut end = name_end(&chars, start);
+                let token: String = chars[start..end].iter().filter(|c| **c != '"').collect();
+                if chars.get(start) == Some(&'"') {
+                    end = end.max(start + 1);
                 }
-                let token: String = chars[start..end].iter().collect();
                 let is_file = !token.is_empty()
                     && (token.starts_with("./")
                         || token.starts_with('/')
@@ -322,6 +386,45 @@ fn track_files(line: &str, stack: &mut Vec<Option<String>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_of_a_package_is_read_to_its_end() {
+        let log = "! Fatal Package fontspec Error: The fontspec package requires either XeTeX or\n(fontspec)                      LuaTeX.\n\nFor immediate help";
+        let messages = parse_log(log);
+        let whole = "Fatal Package fontspec Error: The fontspec package requires either XeTeX or LuaTeX.";
+        assert_eq!(messages[0].message, whole);
+    }
+
+    #[test]
+    fn an_unknown_command_is_named_where_it_stands() {
+        // It is in what the citation expands to, and not in the line itself.
+        let log = "main.tex:4: Undefined control sequence.\n<argument> \\gone \n               x\nl.4 See \\ref{one}\n";
+        assert_eq!(parse_log(log)[0].message, "Undefined control sequence \\gone.");
+    }
+
+    #[test]
+    fn what_is_missing_is_noticed_in_each_wording() {
+        let log = "LaTeX Warning: Citation 'nosuch' on page 1 undefined on input line 5.\n\nNo file chapters/two.tex.\nNo file main.toc.\n";
+        assert_eq!(parse_log(log)[0].kind, LogMessageKind::UndefinedCitation);
+        assert_eq!(missing_includes(log), ["chapters/two.tex"]);
+    }
+
+    #[test]
+    fn a_file_with_spaces_in_its_name_is_followed() {
+        let warning = "\nLaTeX Warning: Citation `x' on page 1 undefined on input line 2.\n\n";
+        for (printed, name) in [
+            ("./chapters/01 Début/début.tex", "./chapters/01 Début/début.tex"),
+            ("./v1.2 (last)/a b.tex", "./v1.2 (last)/a b.tex"),
+            ("\"./chapters/01 Début (a)/début.tex\"", "./chapters/01 Début (a)/début.tex"),
+            ("c:/My Papers/one.tex", "c:/My Papers/one.tex"),
+        ] {
+            let log = format!(
+                "(./main.tex (./README) (see the manual v.2 for more)\n({printed}\n{warning}) [2 <./a b.png>] (./two.tex\n{warning}))\n{warning}"
+            );
+            let files: Vec<Option<String>> = parse_log(&log).into_iter().map(|message| message.file).collect();
+            assert_eq!(files, [Some(name.into()), Some("./two.tex".into()), None], "{log}");
+        }
+    }
 
     /// Characters the font cannot show are reported.
     #[test]
@@ -391,7 +494,12 @@ LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
         assert_eq!(
             summary,
             vec![
-                (LogMessageKind::Error, Some("./main.tex"), Some((8, 8)), "Undefined control sequence."),
+                (
+                    LogMessageKind::Error,
+                    Some("./main.tex"),
+                    Some((8, 8)),
+                    "Undefined control sequence \\undefinedmacro."
+                ),
                 (
                     LogMessageKind::UndefinedReference,
                     Some("./main.tex"),
@@ -404,7 +512,12 @@ LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
                     Some((9, 9)),
                     "natbib: Citation `x' on page 1 undefined on input line 9."
                 ),
-                (LogMessageKind::Error, Some("./sections/part.tex"), Some((1, 1)), "Undefined control sequence."),
+                (
+                    LogMessageKind::Error,
+                    Some("./sections/part.tex"),
+                    Some((1, 1)),
+                    "Undefined control sequence \\badmathcmd."
+                ),
                 (
                     LogMessageKind::BadBox,
                     Some("./sections/part.tex"),

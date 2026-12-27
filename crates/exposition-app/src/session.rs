@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use exposition_workspace::passage;
 use exposition_workspace::state::State;
-use exposition_workspace::tex::{Build, Place, Source, SourceSpan};
+use exposition_workspace::tex::{Build, Diagnostic, Effort, Place, Source, SourceSpan};
 use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
@@ -119,6 +119,26 @@ impl Session {
         self.paper.forget_responses();
         let scope = self.paper.scope;
         Timer::after(PARTING, move || scope.dispose());
+    }
+
+    /// Build the paper as it is now, whatever of it is not saved yet.
+    pub fn compile(&self, effort: Effort) {
+        for source in self.sources.list.get_untracked() {
+            source.file.settle();
+        }
+        self.paper.compile(effort);
+    }
+
+    /// The file and the line that the compiler has something to say about.
+    pub fn place_of(&self, problem: &Diagnostic) -> String {
+        let name = self.sources.name(problem.file.as_deref().unwrap_or(&self.paper.path()));
+        problem.line.map_or_else(|| name.clone(), |line| format!("{name}:{line}"))
+    }
+
+    pub fn reveal_problem(&self, problem: &Diagnostic) {
+        if let Some(line) = problem.line {
+            self.reveal_line(problem.file.as_deref(), line, problem.place.as_ref());
+        }
     }
 
     /// Say something over the pages for a few seconds.

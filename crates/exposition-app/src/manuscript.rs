@@ -10,15 +10,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use exposition_workspace::tex::{Build, PageSpan, SourceSpan};
+use exposition_workspace::rehearsal::trace;
+use exposition_workspace::tex::{Build, Compiler, Diagnostic, Effort, PageSpan, SourceSpan};
+use floem::kurbo::Point;
 use floem::prelude::*;
 
 use crate::paper::{BuildState, Paper};
 use crate::reader::{self, Desk, Document, Host, Reader, Spot};
 use crate::session::Session;
+use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
     Emphasis, button, chip, file_icon, icon, icon_button, maybe, notice, press_button, spacer, text, with_live_tip,
+    with_tip,
 };
 
 /// Changed passages of the main document to point out once a build shows them.
@@ -136,6 +140,7 @@ impl Host for Manuscript {
         let viewer = &self.0.viewer;
         let Some(shown) = viewer.reader.shown.get_untracked() else { return };
         let Some(build) = shown.document.build() else { return };
+        trace("pages shown", &format!("revision {}", build.revision));
         let news = viewer.news.borrow_mut().take_if(|news| news.revision <= build.revision);
         if let Some(news) = news {
             let log = self.0.paper.log();
@@ -160,7 +165,7 @@ pub fn follow(session: &Rc<Session>) {
 
 // Views
 
-pub fn view(session: Rc<Session>) -> impl IntoView {
+pub fn view(shell: &Rc<Shell>, session: Rc<Session>) -> impl IntoView + use<> {
     let paper = session.paper.clone();
     let shown = session.viewer.reader.shown;
     let empty = {
@@ -185,8 +190,8 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
     let notice = notice(move || message.get());
     Stack::vertical()
         .children((
-            toolbar(&session),
-            problems(&session),
+            toolbar(shell, &session),
+            problems(shell, &session),
             Stack::new()
                 .children((reader::view(&session.viewer.reader), empty, notice))
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_height(0.0).width_full()),
@@ -194,49 +199,117 @@ pub fn view(session: Rc<Session>) -> impl IntoView {
         .style(|s| s.size_full().min_width(0.0))
 }
 
-fn toolbar(session: &Rc<Session>) -> impl IntoView + use<> {
+/// What the sign beside the name of the paper says.
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    NoLatex,
+    Compiling,
+    NotBuilt,
+    /// Something was saved since, and the researcher says when to compile.
+    Outdated,
+    Failed,
+    /// So many references, or a part of the paper, are missing in the pages.
+    Unresolved(usize),
+    Built,
+}
+
+impl Status {
+    fn sign(self) -> &'static str {
+        match self {
+            Self::Compiling => icon::LOADER,
+            Self::Built => icon::CIRCLE_CHECK,
+            Self::Unresolved(_) => icon::INFO,
+            Self::NotBuilt | Self::Outdated => icon::HISTORY,
+            Self::Failed | Self::NoLatex => icon::CIRCLE_X,
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Unresolved(count) => return format!("{count} unresolved"),
+            Self::Compiling => "Compiling",
+            Self::Built => "Built",
+            Self::NotBuilt => "Not built",
+            Self::Outdated => "Out of date",
+            Self::NoLatex => "No LaTeX",
+            Self::Failed => "Build failed",
+        }
+        .into()
+    }
+
+    fn tone(self) -> theme::Tone {
+        match self {
+            Self::Compiling | Self::NotBuilt | Self::Outdated => theme::neutral(),
+            Self::Built => theme::success(),
+            Self::Unresolved(_) => theme::warning(),
+            Self::Failed | Self::NoLatex => theme::danger(),
+        }
+    }
+}
+
+/// A pane that has no room for words beside its controls.
+const NARROW: f64 = 420.0;
+
+/// Whether a build is worth a word. Most are over before a reader could take in
+/// that they run.
+pub fn runs_long(building: impl Fn() -> Option<RwSignal<bool>> + 'static) -> RwSignal<bool> {
+    let slow = RwSignal::new(false);
+    Effect::new(move |_| match building() {
+        Some(building) if building.get() => {
+            Timer::after(Duration::from_millis(500), move || slow.set(building.try_get_untracked().unwrap_or(false)));
+        }
+        _ => slow.set(false),
+    });
+    slow
+}
+
+fn toolbar(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
     let paper = session.paper.clone();
     let reader = session.viewer.reader.clone();
     let width = RwSignal::new(600.0);
-    // Most builds are over before a reader could take in that they run.
-    let slow = RwSignal::new(false);
     let building = paper.building;
-    Effect::new(move |_| {
-        if !building.get() {
-            slow.set(false);
-            return;
-        }
-        Timer::after(Duration::from_millis(500), move || slow.set(building.get_untracked()));
-    });
+    let slow = runs_long(move || Some(building));
     let status = {
-        let (building, state) = (slow, paper.build_state);
-        chip(
-            move || match (building.get(), state.get()) {
-                (true, _) => icon::LOADER,
-                (_, BuildState::Built) => icon::CIRCLE_CHECK,
-                (_, BuildState::NotBuilt) => icon::HISTORY,
-                _ => icon::CIRCLE_X,
-            },
-            move || {
-                match (building.get(), state.get()) {
-                    // The sign and its colour are enough in a narrow pane.
-                    _ if width.get() < 520.0 => "",
-                    (true, _) => "Building",
-                    (_, BuildState::Built) => "Built",
-                    (_, BuildState::NotBuilt) => "Not built",
-                    (_, BuildState::NoToolchain) => "No LaTeX",
-                    (_, BuildState::Failed(_)) => "Build failed",
+        let (state, outdated, build) = (paper.build_state, paper.outdated, paper.build);
+        Memo::new(move |_| match state.get() {
+            BuildState::NoToolchain => Status::NoLatex,
+            _ if slow.get() => Status::Compiling,
+            _ if outdated.get() => Status::Outdated,
+            BuildState::NotBuilt => Status::NotBuilt,
+            BuildState::Failed(_) => Status::Failed,
+            BuildState::Built => {
+                let lacking = |build: &Arc<Build>| build.warnings.iter().filter(|one| one.is_unresolved).count();
+                match build.with(|build| build.as_ref().map_or(0, lacking)) {
+                    0 => Status::Built,
+                    count => Status::Unresolved(count),
                 }
-                .into()
-            },
-            move || match (building.get(), state.get()) {
-                (true, _) | (_, BuildState::NotBuilt) => theme::neutral(),
-                (_, BuildState::Built) => theme::success(),
-                _ => theme::danger(),
-            },
-        )
+            }
+        })
     };
-    let (rebuild, keys, pages) = (paper.clone(), reader.clone(), reader.clone());
+    // The sign and its colour are enough in a narrow pane.
+    let label = move || if width.get() < 520.0 { String::new() } else { status.get().label() };
+    let sign = press_button().children((
+        chip(move || status.get().sign(), label, move || status.get().tone()),
+        icon(icon::CHEVRON_DOWN, 12.0, theme::subtle).style(move |s| s.apply_if(width.get() < NARROW, |s| s.hide())),
+    ));
+    let (place, menu) = (sign.id(), shell.clone());
+    let sign = sign
+        .on_click(move |_| {
+            let below = place.visual_rect();
+            menu.pages_menu(Point::new(below.x0, below.y1 + 4.0));
+        })
+        .semantics(move |node| node.set_label(format!("{}, compile and export", status.get().label())))
+        .style(|s| {
+            s.gap(3.0)
+                .padding(3.0)
+                .items_center()
+                .flex_shrink(0.0)
+                .border_radius(7.0)
+                .hover(|s| s.background(theme::hover()))
+                .focus_ring()
+        });
+    let sign = with_tip(sign, "Compile and export");
+    let (rebuild, keys, pages) = (session.clone(), reader.clone(), reader.clone());
     let pdf = format!("{}.pdf", paper.name().trim_end_matches(".tex"));
     let whole = pdf.clone();
     Stack::horizontal()
@@ -245,23 +318,23 @@ fn toolbar(session: &Rc<Session>) -> impl IntoView + use<> {
             // Too little of the name is left in a narrow pane.
             Label::new(pdf).style(move |s| {
                 let s = s.semibold().font_size(13.0).min_width(0.0).text_ellipsis();
-                s.apply_if(width.get() < 420.0, |s| s.hide())
+                s.apply_if(width.get() < NARROW, |s| s.hide())
             }),
-            status,
+            sign,
             spacer(),
             reader::controls(&reader, move || width.get()),
-            icon_button(icon::REFRESH, "Build again", move || {
-                rebuild.rebuild();
+            icon_button(icon::REFRESH, "Compile again (F5)", move || {
+                rebuild.compile(Effort::Again);
                 pages.keep_keyboard();
             }),
         ))
         .on_event_cont(listener::LayoutChanged, move |_, e| width.set(e.new_box.width()))
         .on_event(listener::KeyDown, move |cx, e| keys.on_key(cx, &e.event))
-        .style(|s| {
+        .style(move |s| {
             s.height(theme::PANE_HEADER)
                 .width_full()
                 .flex_shrink(0.0)
-                .gap(6.0)
+                .gap(if width.get() < NARROW { 3.0 } else { 6.0 })
                 .padding_left(14.0)
                 .padding_right(6.0)
                 .items_center()
@@ -271,12 +344,13 @@ fn toolbar(session: &Rc<Session>) -> impl IntoView + use<> {
 }
 
 /// What is wrong when a build failed, above the pages of the last good one.
-fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
+fn problems(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
     let paper = session.paper.clone();
     let state = paper.build_state;
-    let session = session.clone();
+    let (shell, session) = (shell.clone(), session.clone());
     let viewer = session.viewer.clone();
     let height = Cell::new(0.0);
+    let width = RwSignal::new(600.0);
     let failed = Memo::new(move |_| match state.get() {
         BuildState::Failed(errors) => Some(errors),
         _ => None,
@@ -288,7 +362,15 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
             let title = if stale { "Showing pages from an earlier revision" } else { "The paper did not compile" };
             let more = errors.len().saturating_sub(3);
             let rows: Vec<_> = errors.iter().take(3).map(|error| problem(&session, error)).collect();
-            let rebuild = session.paper.clone();
+            let (rebuild, asked, output) = (session.clone(), session.clone(), shell.clone());
+            // A package may work only with another one.
+            let (used, _) = session.paper.compiler();
+            let wanted = errors.iter().find_map(|error| Compiler::wanted_by(&error.message));
+            let wanted = wanted.filter(|one| *one != used && session.paper.compilers().contains(one));
+            let switch = wanted.map(|wanted| {
+                let choose = move || asked.paper.choose_compiler(wanted);
+                button(None, move || format!("Use {}", wanted.name()), Emphasis::Plain, || true, choose)
+            });
             vec![
                 Stack::horizontal()
                     .children((
@@ -296,15 +378,30 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
                         Stack::vertical()
                             .children((Stack::horizontal()
                                 .children((
-                                    Label::new(title).style(|s| s.semibold().color(theme::text()).min_width(0.0)),
+                                    Label::new(title)
+                                        .style(|s| s.semibold().color(theme::text()).min_width(0.0).text_ellipsis()),
                                     spacer(),
+                                ))
+                                .children(maybe(switch))
+                                .children((
                                     button(
-                                        Some(icon::REFRESH),
-                                        || "Rebuild".into(),
+                                        None,
+                                        || "Output".into(),
                                         Emphasis::Quiet,
                                         || true,
-                                        move || rebuild.rebuild(),
+                                        move || {
+                                            output.show_output();
+                                        },
                                     ),
+                                    button(
+                                        Some(icon::REFRESH),
+                                        || "Compile again".into(),
+                                        Emphasis::Quiet,
+                                        || true,
+                                        move || rebuild.compile(Effort::Again),
+                                    )
+                                    // The one above does the same.
+                                    .style(move |s| s.apply_if(width.get() < NARROW, |s| s.hide())),
                                 ))
                                 // The button is higher than the words, which keep their place.
                                 .style(|s| s.width_full().gap(8.0).items_center().height(17.0)),))
@@ -329,6 +426,9 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
         })
         // The text being read stays where it is when this appears or goes.
         .on_event_cont(listener::LayoutChanged, move |_, e| {
+            if e.new_box.width() > 0.0 {
+                width.set(e.new_box.width());
+            }
             // Out of sight it has no height, and the pages stay where they are.
             if !viewer.reader.visible.get_untracked() {
                 return;
@@ -342,16 +442,10 @@ fn problems(session: &Rc<Session>) -> impl IntoView + use<> {
         .style(|s| s.width_full().flex_shrink(0.0))
 }
 
-fn problem(session: &Rc<Session>, error: &exposition_workspace::tex::Diagnostic) -> impl IntoView + use<> {
-    let file = error.file.clone();
-    let name = session.sources.name(file.as_deref().unwrap_or(&session.paper.path()));
-    let place = match error.line {
-        Some(line) => format!("{name}:{line}"),
-        None => name,
-    };
+fn problem(session: &Rc<Session>, error: &Diagnostic) -> impl IntoView + use<> {
+    let place = session.place_of(error);
     let context = error.context.clone().unwrap_or_default();
-    let (line, compiled) = (error.line, error.place.clone());
-    let session = session.clone();
+    let (session, problem) = (session.clone(), error.clone());
     let name = format!("{} {place}", error.message);
     press_button()
         .children((
@@ -378,11 +472,7 @@ fn problem(session: &Rc<Session>, error: &exposition_workspace::tex::Diagnostic)
                     .text_ellipsis()
             }),
         ))
-        .on_click(move |_| {
-            if let Some(line) = line {
-                session.reveal_line(file.as_deref(), line, compiled.as_ref());
-            }
-        })
+        .on_click(move |_| session.reveal_problem(&problem))
         .accessible_label(name)
         .style(|s| {
             s.gap(8.0)

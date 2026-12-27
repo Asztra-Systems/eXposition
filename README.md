@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. Some of it needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. Some of it needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -13,7 +13,7 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 
 - Windows 11, 64-bit. Nothing else has been tried.
 - [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
-- A LaTeX distribution with `pdflatex`: TeX Live, MiKTeX or TinyTeX. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
+- A LaTeX distribution: TeX Live, MiKTeX or TinyTeX. Papers with a bibliography or an index also need `latexmk`, with Perl, and `bibtex`, `biber` or `makeindex` from it. TeX Live for Windows brings Perl along. eXposition installs none of this and says what is missing. Only TeX Live 2026 was tried. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
 - For suggestions, definitions and the outline in LaTeX files, [TexLab](https://github.com/latex-lsp/texlab/releases) 5.26.0, the version that was tried. Put `texlab.exe` in a folder on `PATH`, or set `EXPOSITION_TEXLAB` to its full path. eXposition does not install or update it. Without it, everything else works.
 - For Lean files, a Lake project that is ready to use: its Lean version installed with [elan](https://github.com/leanprover/elan), its packages fetched and, if it uses Mathlib, Mathlib's compiled files (`lake exe cache get`). eXposition checks this and says what is missing. It never installs, fetches or builds any of it. Everything else works without Lean.
 
@@ -44,7 +44,7 @@ Lemma also ends by itself one minute after it has nothing to do and no window is
 
 Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder.
 
-eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for `pdflatex`.
+eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read.
 
 ## Write a paper of several files
 
@@ -111,6 +111,15 @@ Open any PDF with links, such as an article made with LaTeX and `hyperref`.
 
 All keys are in [What it does](docs/functionality.md#reading).
 
+### Finish a paper
+
+Open the folder of a paper with a bibliography.
+
+1. Click **Built** above the pages. The menu says what is unresolved, if anything, and has the compilers, **Recompile from scratch** and the exports.
+2. Type `\cite{` with a key that does not exist, and wait a moment. **1 unresolved** appears. A click on it names the citation, and a click on that leads to its line.
+3. Choose **Export PDF…**. Since a citation is unresolved, you are asked first.
+4. Undo the change, and choose **Export LaTeX source…**. The archive holds what the paper needs and nothing else.
+
 ### Prove something
 
 Put a paper in the folder of a Lake project, or open a paper that is there, and click a `.lean` file in the list of files.
@@ -160,7 +169,7 @@ cargo check --workspace --all-targets
 cargo test --workspace
 ```
 
-The tests that compile a paper need `pdflatex`. On a machine without LaTeX they pass without checking anything. The test against a real Lean server does the same unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
+The tests that compile a paper need `pdflatex`, and those with a bibliography latexmk, BibTeX and Biber. On a machine without LaTeX they pass without checking anything. The test against a real Lean server does the same unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
 
 ```powershell
 $env:EXPOSITION_LEAN_PROJECT = "C:\path\to\project"

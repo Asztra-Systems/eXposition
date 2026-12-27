@@ -7,13 +7,16 @@ use std::sync::Arc;
 use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::passage;
 use exposition_workspace::state::{PaperId, State};
-use exposition_workspace::tex::{Build, CancelFlag, Engine, Job, Outcome, PagePoint, PageSpan, Place, Toolchain};
+use exposition_workspace::tex::{
+    Build, CancelFlag, Effort, Engine, Job, Outcome, PagePoint, PageSpan, Place, Toolchain,
+};
 
 struct Paper {
-    _dir: tempfile::TempDir,
     path: PathBuf,
     state: Arc<State>,
     engine: Engine,
+    /// Last, so that what is open in it is closed first.
+    _dir: tempfile::TempDir,
 }
 
 /// A working copy of the example, or nothing on a machine without LaTeX.
@@ -35,7 +38,7 @@ fn paper() -> Option<Paper> {
 impl Paper {
     fn job(&self, revision: u64) -> Job {
         let file = files::load(&self.path).unwrap();
-        Job { revision, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash, again: false }
+        Job { revision, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash, effort: Effort::Known }
     }
 
     fn build(&self, revision: u64) -> Arc<Build> {
@@ -134,7 +137,7 @@ fn a_broken_paper_reports_its_line_and_the_fixed_one_builds_again() {
         panic!("a misspelled command must fail")
     };
     let line = passage::line_of(&good, good.find("\\section{Remarks}").unwrap());
-    assert_eq!((errors[0].message.as_str(), errors[0].line), ("Undefined control sequence.", Some(line)));
+    assert_eq!((errors[0].message.as_str(), errors[0].line), ("Undefined control sequence \\sectoin.", Some(line)));
     // An environment left open breaks the cross-reference file as well.
     fs::write(&paper.path, good.replace("\\end{document}", "\\begin{proof}")).unwrap();
     let broken = paper.job(3);
@@ -200,7 +203,7 @@ fn the_same_inputs_are_compiled_once() {
     assert!((1..=4).contains(&launches));
 
     // Asked for explicitly, it is compiled again.
-    let again = Job { again: true, ..job.clone() };
+    let again = Job { effort: Effort::Again, ..job.clone() };
     assert!(matches!(engine().run(&again, &CancelFlag::default()), Outcome::Built(_)));
     assert_eq!(paper.state.count_builds(&id, job.hash).unwrap().0, 2);
 
@@ -353,7 +356,7 @@ fn a_chapter_that_changes_during_a_build_is_not_taken_for_the_old_one() {
         // Known from an earlier build or not.
         let (from, to) = if first { ("identity", "constant") } else { ("constant", "quadratic") };
         let outcome = std::thread::scope(|scope| {
-            let again = Job { again: true, ..paper.job(1) };
+            let again = Job { effort: Effort::Again, ..paper.job(1) };
             let running = scope.spawn(move || match paper.engine.run(&again, &CancelFlag::default()) {
                 Outcome::Built(build) => build,
                 _ => panic!("it must be built"),
@@ -381,7 +384,7 @@ fn an_error_in_a_chapter_names_the_chapter() {
     };
     let errors = failed(&paper);
     assert_eq!(errors[0].file, Some(paper.beside("chapters/closed/proof.tex")));
-    assert_eq!((errors[0].line, errors[0].message.as_str()), (Some(2), "Undefined control sequence."));
+    assert_eq!((errors[0].line, errors[0].message.as_str()), (Some(2), "Undefined control sequence \\Consider."));
     let compiled = fs::read(paper.beside("chapters/closed/proof.tex")).unwrap();
     let place = Place { hash: ContentHash::of(&compiled), offset: "\\section{Closed}\n".len() };
     assert_eq!(errors[0].place, Some(place));

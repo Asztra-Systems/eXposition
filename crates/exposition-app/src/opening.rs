@@ -16,7 +16,7 @@ use exposition_workspace::project::{self, Kind, Main};
 use floem::prelude::*;
 
 use crate::demo;
-use crate::file::OpenError;
+use crate::file::{OpenError, Saving};
 use crate::over::Question;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
@@ -411,13 +411,23 @@ impl Shell {
     /// Tell the paper of everything that is saved in the project.
     pub fn hear_of_writes(self: &Rc<Self>) {
         let shell = Rc::downgrade(self);
+        self.sources.on_saving(move |path, step| {
+            let session = shell.upgrade().and_then(|shell| shell.session.get_untracked());
+            if let Some(session) = session.filter(|_| is_typeset(path)) {
+                match step {
+                    Saving::Begins => session.paper.make_way(),
+                    Saving::Failed => session.paper.resume(),
+                }
+            }
+        });
+        let shell = Rc::downgrade(self);
         self.sources.on_written(move |file, revision, text, hash| {
             let Some(shell) = shell.upgrade() else { return };
             match shell.session.get_untracked() {
                 Some(session) if Rc::ptr_eq(&session.source.file, file) => {
                     session.paper.main_written(revision, text, hash);
                 }
-                Some(session) => session.paper.other_written(Kind::of(&file.path())),
+                Some(session) => session.paper.other_written(is_typeset(&file.path())),
                 None => shell.see_whether_it_is_a_paper(&file.path()),
             }
         });
@@ -500,4 +510,10 @@ impl Shell {
             folder,
         });
     }
+}
+
+/// Whether a file is of a kind that most manuscripts are made of. Others can be
+/// read by LaTeX too, but only a build knows.
+fn is_typeset(path: &Path) -> bool {
+    Kind::of(path) == Kind::Tex || path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("bib"))
 }

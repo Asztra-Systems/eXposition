@@ -19,8 +19,8 @@ const MAIN: &str =
     "\\documentclass{article}\n\\begin{document}\n\\input{open/proof}\n\\input{closed/proof}\n\\end{document}\n";
 
 /// A window with a state of its own and a place for projects.
-struct Desk {
-    test: Test,
+pub struct Desk {
+    pub test: Test,
 }
 
 /// Floem lets go of an editor before it lets go of what listened to it, and
@@ -40,18 +40,18 @@ fn patiently(act: impl Fn() -> std::io::Result<()>) {
     assert!(done, "a file is in use");
 }
 
-fn desk() -> Desk {
+pub fn desk() -> Desk {
     let folder = tempfile::tempdir().unwrap();
     let state = State::open(&folder.path().join("state")).unwrap();
     Desk { test: without_reports(window(folder, state, None)) }
 }
 
 impl Desk {
-    fn at(&self, path: &str) -> PathBuf {
+    pub fn at(&self, path: &str) -> PathBuf {
         self.test.folder.path().join("work").join(path)
     }
 
-    fn make(&self, files: &[(&str, &str)]) {
+    pub fn make(&self, files: &[(&str, &str)]) {
         for (path, text) in files {
             let path = self.at(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -70,12 +70,12 @@ impl Desk {
         self.at(name)
     }
 
-    fn open(&mut self, path: &Path) {
+    pub fn open(&mut self, path: &Path) {
         self.test.shell.open(path);
         self.test.settle();
     }
 
-    fn read(&self, path: &str) -> Option<String> {
+    pub fn read(&self, path: &str) -> Option<String> {
         fs::read_to_string(self.at(path)).ok()
     }
 
@@ -93,7 +93,7 @@ impl Desk {
     }
 
     /// Go on until something is so. Threads take their time.
-    fn until(&mut self, what: &str, is_so: impl Fn(&Self) -> bool) {
+    pub fn until(&mut self, what: &str, is_so: impl Fn(&Self) -> bool) {
         for _ in 0..200 {
             if is_so(self) {
                 return;
@@ -105,7 +105,7 @@ impl Desk {
     }
 
     /// Another window with the same state, as after coming back.
-    fn again(self) -> Self {
+    pub fn again(self) -> Self {
         let Test { window: open, shell, folder, .. } = self.test;
         assert!(shell.may_close());
         shell.sources.close_all_but(None);

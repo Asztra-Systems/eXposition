@@ -13,7 +13,7 @@ use exposition_workspace::files::{self, ContentHash, FileError};
 use exposition_workspace::rehearsal::Hold;
 use exposition_workspace::runs::{Cause, Check, Edit, EditError, End, Plan, Run, Stage, Standing};
 use exposition_workspace::state::{Lock, PaperId};
-use exposition_workspace::tex::{CancelFlag, Engine, Job, Toolchain};
+use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Toolchain};
 use exposition_workspace::wire::{Applied, Ask};
 
 use crate::runtime::Runtime;
@@ -213,7 +213,8 @@ impl Turn<'_> {
         for _ in 0..TRIES {
             let file = files::load(self.path).map_err(trouble)?;
             let source = Arc::from(file.text);
-            let job = Job { revision: 0, path: self.path.to_path_buf(), source, hash: file.hash, again: false };
+            let job =
+                Job { revision: 0, path: self.path.to_path_buf(), source, hash: file.hash, effort: Effort::Known };
             let outcome = engine.check(&job, &self.cancel);
             self.go_on()?;
             match outcome {

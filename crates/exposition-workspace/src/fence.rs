@@ -65,6 +65,17 @@ pub fn bin() -> io::Result<PathBuf> {
     Ok(stand_ins()?.join("exposition-recycled"))
 }
 
+/// Where it is written down what other programs would have been given.
+pub fn opened_elsewhere() -> io::Result<PathBuf> {
+    Ok(stand_ins()?.join("exposition-opened.txt"))
+}
+
+pub(crate) fn open_elsewhere(path: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let mut list = std::fs::File::options().create(true).append(true).open(opened_elsewhere()?)?;
+    writeln!(list, "{}", path.display())
+}
+
 pub(crate) fn recycle(path: &Path) -> Result<(), crate::os::Kept> {
     use crate::os::Kept;
     let bin = bin().map_err(Kept::Io)?;

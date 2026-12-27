@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use crate::fence;
@@ -91,6 +91,9 @@ pub fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Show where something is in File Explorer. Returns whether that was started.
 pub fn reveal(path: &Path) -> bool {
+    if fence::IS_ON {
+        return fence::open_elsewhere(path).is_ok();
+    }
     #[cfg(windows)]
     let mut program = {
         use std::os::windows::process::CommandExt;
@@ -106,6 +109,67 @@ pub fn reveal(path: &Path) -> bool {
         program
     };
     program.spawn().is_ok()
+}
+
+/// The name of the same folder in letters that every program reads, if it has one.
+pub fn short_name(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = vec![0; 1024];
+        // SAFETY: the text ends with a zero, and the length is that of the buffer.
+        let length = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+        let short = short.get(..length).filter(|short| !short.is_empty())?;
+        let short = PathBuf::from(std::ffi::OsString::from_wide(short));
+        short.to_string_lossy().is_ascii().then_some(short)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether a file belongs to the system, such as one of its fonts.
+pub fn is_of_the_system(path: &Path) -> bool {
+    let plain = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let root = std::env::var_os("SystemRoot").map(|root| format!("{}/", plain(Path::new(&root))));
+    if cfg!(windows) { root.is_some_and(|root| plain(path).starts_with(&root)) } else { path.starts_with("/usr") }
+}
+
+/// Hand a document to the program of this user for it: to print it, if that
+/// program can be asked to, or else to show it. Returns whether it was to print.
+/// Tests only write down what would be opened.
+pub fn print_or_open(path: &Path) -> io::Result<bool> {
+    if fence::IS_ON {
+        return fence::open_elsewhere(path).map(|()| false);
+    }
+    #[cfg(windows)]
+    return handed_over(path, "print").map(|()| true).or_else(|_| handed_over(path, "open").map(|()| false));
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| false)
+}
+
+#[cfg(windows)]
+fn handed_over(path: &Path, verb: &str) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = verb.encode_utf16().chain([0]).collect();
+    // SAFETY: the structure is plain data for which zero is valid, its size is its
+    // own, and both texts end with a zero and outlive the call.
+    let is_done = unsafe {
+        let mut asked: SHELLEXECUTEINFOW = std::mem::zeroed();
+        asked.cbSize = size_of_val(&asked) as u32;
+        // A program that cannot print is no reason for a message of Windows.
+        asked.fMask = SEE_MASK_FLAG_NO_UI;
+        (asked.lpVerb, asked.lpFile, asked.nShow) = (verb.as_ptr(), path.as_ptr(), SW_SHOWNORMAL);
+        ShellExecuteExW(&mut asked)
+    };
+    if is_done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// The folder for the documents of this user, wherever it was put. Tests have
@@ -508,6 +572,32 @@ impl Family {
         }
         Ok(())
     }
+
+    /// End all of them now, and wait until none has a file open any more.
+    pub fn end(&self) {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            TerminateJobObject,
+        };
+        // SAFETY: the handle is open.
+        unsafe { TerminateJobObject(self.0 as _, 1) };
+        for _ in 0..400 {
+            // SAFETY: the structure is plain data for which zero is valid, and the
+            // size passed is its own.
+            let left = unsafe {
+                let mut count: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+                let size = size_of_val(&count) as u32;
+                let told = std::ptr::from_mut(&mut count).cast();
+                let none = std::ptr::null_mut();
+                QueryInformationJobObject(self.0 as _, JobObjectBasicAccountingInformation, told, size, none);
+                count.ActiveProcesses
+            };
+            if left == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -530,14 +620,8 @@ impl Family {
     pub fn adopt(&self, _: &Child) -> io::Result<()> {
         Ok(())
     }
-}
 
-/// Make a child, and what it starts, end with this process, however this
-/// process ends.
-pub fn tie_to_this_process(child: &Child) -> io::Result<()> {
-    static FAMILY: std::sync::OnceLock<Option<Family>> = std::sync::OnceLock::new();
-    let family = FAMILY.get_or_init(|| Family::new().ok());
-    family.as_ref().ok_or_else(|| io::Error::other("no job object for child processes"))?.adopt(child)
+    pub fn end(&self) {}
 }
 
 #[cfg(all(test, windows))]

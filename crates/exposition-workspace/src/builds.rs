@@ -168,6 +168,13 @@ pub(crate) fn stamp(path: &Path) -> Option<(u64, u128)> {
 /// Records older than this many builds of a paper are dropped.
 const KEPT: i64 = 500;
 
+/// A build that has ended.
+pub(crate) struct Known {
+    pub number: i64,
+    pub outcome: BuildOutcome,
+    pub inputs: Vec<Input>,
+}
+
 impl State {
     /// The outcome of the newest build with what it read, if it was of this
     /// source with this engine and nothing it read has changed since.
@@ -176,24 +183,26 @@ impl State {
         paper: &PaperId,
         source: ContentHash,
         engine: &str,
-    ) -> Result<Option<(BuildOutcome, Vec<Input>)>, StateError> {
+    ) -> Result<Option<Known>, StateError> {
         let row = |row: &rusqlite::Row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         };
-        let query = "SELECT source, engine, outcome, inputs FROM builds WHERE paper = ?1 ORDER BY number DESC LIMIT 1";
+        let query =
+            "SELECT source, engine, outcome, inputs, number FROM builds WHERE paper = ?1 ORDER BY number DESC LIMIT 1";
         let newest = self.db().query_row(query, [&paper.key], row).optional()?;
-        let Some((built, with, Some(outcome), Some(inputs))) = newest else { return Ok(None) };
+        let Some((built, with, Some(outcome), Some(inputs), number)) = newest else { return Ok(None) };
         let inputs: Vec<Input> = serde_json::from_str(&inputs)?;
         let same = built == source.to_string()
             && with == engine
             && inputs.iter().all(|input| Input::of(&input.path) == *input);
         let outcome: BuildOutcome = serde_json::from_str(&outcome)?;
-        Ok((same && outcome != BuildOutcome::Discarded).then_some((outcome, inputs)))
+        Ok((same && outcome != BuildOutcome::Discarded).then_some(Known { number, outcome, inputs }))
     }
 
     /// Note that a build starts, which makes the files of the last one stale.
@@ -227,6 +236,14 @@ impl State {
         };
         trace("build ended", &format!("{number} {how} after {launches} launches"));
         Ok(())
+    }
+
+    /// What the last good build of a paper read, or looked for in vain.
+    pub(crate) fn last_good_inputs(&self, paper: &PaperId) -> Result<Vec<Input>, StateError> {
+        let query =
+            "SELECT inputs FROM builds WHERE paper = ?1 AND outcome LIKE '{\"Built\"%' ORDER BY number DESC LIMIT 1";
+        let inputs: Option<String> = self.db().query_row(query, [&paper.key], |row| row.get(0)).optional()?;
+        Ok(inputs.map(|inputs| serde_json::from_str(&inputs)).transpose()?.unwrap_or_default())
     }
 
     /// How many builds of this source ran to an end, and how often the

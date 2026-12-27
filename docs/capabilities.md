@@ -2,7 +2,7 @@
 
 What works in the prototype, how it was checked, and what has not been tried. For how each part behaves, see [functionality.md](functionality.md).
 
-"Test" means `cargo test` covers it. "Process test" means `cargo test` runs the real `lemma.exe` against a stand-in for the window. "Driven" means it was exercised in the running application on Windows 11, by a script that clicks, drags and types, with the file on disk compared afterwards.
+"Test" means `cargo test` covers it. "Process test" means `cargo test` runs the real `lemma.exe` against a stand-in for the window. "Driven" means it was exercised in the running application on Windows 11, by a script that clicks, drags and types, with the file on disk compared afterwards. "Ordinary build" means the same without the support for scripts built in.
 
 ## Works
 
@@ -11,7 +11,7 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Edit, autosave, reopen with the same text | Driven |
 | Keep line endings, byte order mark, and newer edits during a save | Test |
 | Never overwrite a file another program changed | Test, driven |
-| Build with `pdflatex` and show the pages | Test, driven |
+| Build with pdfLaTeX, XeLaTeX or LuaLaTeX and show the pages | Test, driven |
 | Keep the last good pages when a build fails, and list the errors | Test, driven |
 | Show them also when a paper that does not compile is opened | Test, driven |
 | Compile the same text once, whoever asks first | Test, process test, driven |
@@ -26,7 +26,7 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Reverse a response, or what undo left of it, in one step that can itself be undone; keep your words and passages you edited since | Test, driven |
 | Keep the caret in the text when a button is clicked | Test, driven |
 | Keep the reading position after rebuild, zoom, hide and resize | Driven |
-| Run without LaTeX: editing and saving work, and the window says what to install | Driven, before Lemma became a program of its own |
+| Run without LaTeX: editing and saving work, and the window says what to install | Driven |
 | One undo for what was typed in one place, also in the paper's source | Test, driven |
 | Keep caret and scroll position of an editor that is out of sight | Driven |
 | Leave the text of the source where it is while typing, however far down in a long paper | Test, driven |
@@ -67,6 +67,35 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Come back to the same tabs, caret, folders, layout and page, without compiling again | Test, driven |
 | Keep two projects apart; ask before a message to Lemma is left behind | Test, driven |
 | Find a project that was moved, or take it off the list | Driven |
+
+### Typesetting and export
+
+Checked with generated papers: 90 pages of text; 100 pages with 400 displayed formulas and TikZ figures; a manuscript of several files; and two with 200 citations each, one for BibTeX and one for Biber. All with TeX Live 2026 as TinyTeX installs it. The ordinary build was tried with small papers of several files, also with spaces and accents in the names of folders, chapters and figures.
+
+| Capability | Checked by |
+|---|---|
+| Resolve references, citations and lists in one build, with each compiler | Test; pdfLaTeX and XeLaTeX also driven |
+| Run BibTeX or Biber when a citation or the bibliography changed, and only LaTeX for other edits | Test, driven, by the record of what was started |
+| Build again when a bibliography, a chapter or a figure changed, or one that was missed has come | Test, driven |
+| Change between ways to cite, and between BibTeX and Biber, without help | Test |
+| Use fonts of Windows with XeLaTeX and LuaLaTeX, and leave them out of the archive | Test |
+| Keep the compiler chosen for a paper, or take the one that the document names | Test, driven |
+| Compile only when asked, with the pages marked as out of date meanwhile | Test, driven |
+| Stop a document that never ends, and leave no program running | Test, driven |
+| Discard overlapping builds and show the newest text, also with Biber | Test, driven |
+| Save while LaTeX runs, although it keeps the main document open | Test, ordinary build |
+| Say what is unresolved, and lead to its place, also in files with spaces in their names | Test, driven |
+| Lead from an error in a bibliography to its line | Test |
+| Offer the compiler that a package asks for | Test, driven |
+| Export the pages, and never older ones without a question: right after typing, during a build, after one that failed or was stopped, and after changes in another program | Test, driven, with the dialog of Windows |
+| Export the sources: the archive compiles in an empty folder, with the same text on the pages | Test, driven, with five papers |
+| Leave out data, hidden and generated files, and name what lies outside the project, your own LaTeX packages among it | Test, ordinary build |
+| Go on without latexmk, Biber or MakeIndex, and say what is left out | Test, with a folder that lacks them |
+| Start no program and read no settings of latexmk or Biber that lie in the folder of a paper | Tried with planted ones |
+| Show the PDF in File Explorer | Ordinary build |
+| Print by way of a PDF program that has no command for it: the pages open there | Ordinary build, with Chrome; nothing was printed |
+| Change compilers and compile again many times without leaving more files | Test, ordinary build |
+| Leave no LaTeX running when the window is ended from outside, and build again after it | Ordinary build |
 
 ### Writing LaTeX
 
@@ -219,7 +248,19 @@ Measured on 25 December 2026 with a development build, on one Windows 11 machine
 
 While the 90-page paper was rebuilt, the window answered a key press within 17 ms, the same as when idle.
 
-Later that day the 90-page paper was timed again, seven rebuilds at a time and in turns: 0.58 and 0.59 s with the earlier version, 0.59 and 0.59 s with this one. The machine was slower than before. The change did not make a measurable difference. Opening the paper again without compiling took 0.41 s.
+Typesetting, measured on 27 December with development builds of the version before and this one, in turns. The time is from saving a letter until the new pages are shown, the middle of ten edits:
+
+| Paper | Version before | This one | Of which LaTeX | Runs of LaTeX |
+|---|---|---|---|---|
+| Two pages | 0.10 s | 0.10 s | 0.08 s | 1 |
+| 90 pages of text | 0.45 s | 0.45 s | 0.18 s | 1 |
+| 100 pages, 400 formulas, TikZ | 0.58 s | 0.58 s | 0.45 s | 1 |
+| 200 citations, BibTeX | 0.13 s, without the bibliography | 0.32 s | 0.30 s with latexmk | 1 |
+| 200 citations, Biber | 0.47 s, without the bibliography | 0.96 s | 0.94 s with latexmk | 1 |
+
+A change in the bibliography itself takes 0.34 s with BibTeX and 3.0 s with Biber, and the first build of these papers 1.0 and 3.9 s. The window held as much memory as before: 0.45 GB with the 90 pages and 0.60 GB with the 100.
+
+On 25 December the 90-page paper was timed again, seven rebuilds at a time and in turns: 0.58 and 0.59 s with the earlier version, 0.59 and 0.59 s with this one. The machine was slower than before. The change did not make a measurable difference. Opening the paper again without compiling took 0.41 s.
 
 Reading, measured on 26 December 2026 with a development build on the same machine: while the wheel went through all 90 pages of the atlas as fast as it could, eight times in a row, the window never took longer than 30 ms to answer. The window then held about 0.8 GB, against 0.6 GB with only a small manuscript open, and did not grow after the third time.
 
@@ -295,11 +336,10 @@ Memory of Lean in the same project, whose files import parts of Mathlib:
 
 The window held about 0.4 GB.
 
-- All three papers have no figures and few packages. No real long paper has been measured.
+- These papers are generated and use few packages. No real long paper has been measured.
 - The first build after opening takes longer: 0.69 s for the 90 pages.
-- LaTeX runs up to four times when references change, and each run adds its full time.
+- LaTeX runs up to four times when references change, and each run adds its full time. With a bibliography, latexmk decides how often.
 - Pages are processed on half of the logical processors, so a smaller machine takes longer.
-- The memory that long papers need has not been measured.
 
 ## Limitations
 
@@ -328,14 +368,21 @@ The window held about 0.4 GB.
 **Papers**
 - References in LaTeX are never rewritten. After a file is renamed or moved, `\input` and the like are yours to change.
 - The main document cannot be renamed, moved or deleted from the list while the paper is built from it. Close the project and use File Explorer.
-- A file that LaTeX only asks about, as with `\InputIfFileExists`, and that is made later, is not noticed until the next build. **Rebuild** helps.
+- A file that LaTeX only asks about, as with `\InputIfFileExists`, and that is made later, is not noticed until the next build. F5 helps.
 - Files over 4 MB, such as figures, count as unchanged when their size and time are.
-- `pdflatex` only. BibTeX and Biber are not run, so citations stay unresolved unless the bibliography is in the file.
+- What another program changes is noticed when you come back to the window, not while you are away.
+- With a bibliography or an index, each build goes through latexmk, which adds about 0.2 s.
+- Settings for latexmk and Biber in the folder of a paper are not read, since they can run programs. Papers that need them, or shell escape, as `minted` does, do not compile here.
+- latexmk refuses a main document with `$`, `%` or `~` in its name. Such a paper is compiled without its bibliography.
+- BibTeX finds no citations in a chapter that is included with `\include` from a path with spaces. `\input` works.
+- TeX Live does not run pdfLaTeX and XeLaTeX from a folder with letters that are not ASCII. The window says so. The folder of your paper may have such letters.
+- Glossaries, and tools that a package asks to be run beside BibTeX, Biber and MakeIndex, are not run.
 - Files must be UTF-8.
-- Builds stop after two minutes.
+- A run of LaTeX is stopped after two minutes, and one of latexmk after ten.
 - A passage is not linked to its source when its length on the page times its length in the source, in characters, exceeds 40 million. This has not been seen in practice.
 - Text produced by macros, and some symbols, may have no exact source. Double-clicking there may do nothing.
-- Pages cannot be printed or exported.
+- eXposition has no dialog for printing of its own. If your PDF program has no command for it, as browsers do not, the pages open there.
+- The archive of the sources holds what the last run read. A file that is only used under a condition that was not met is not in it.
 
 **Reading**
 - Nothing can be written on a PDF: no highlights, notes or forms.
@@ -383,11 +430,14 @@ The window held about 0.4 GB.
 - Screen readers. Controls and messages have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
 - Other versions of TexLab than 5.26.0.
+- MiKTeX, and TeX Live other than 2026.
+- Making an index. MakeIndex is not installed on the machine used; only going on without it was tried.
+- Printing on paper, and handing pages to a program that prints by itself.
 - Bibliographies by real authors, and suggestions in their long papers. The large bibliography here was generated.
 - In one of many automated runs of fast typing, a single `\` did not arrive in the text. The cause was not found. It did not happen again in several thousand more keys.
 - Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
 - More than two Lean projects at once, and long work in two.
-- Long papers, beyond building and scrolling one of 90 pages made of plain text.
+- Long papers by real authors. Those here were generated.
 - Manuscripts of many chapters by real authors. The long one here was generated, in English, and uses few packages. Projects on a slow disk.
 - Deleting something larger than the Recycle Bin, which could empty the one of whoever tries it. It is refused before Windows is asked.
 - Paths longer than 260 characters.
