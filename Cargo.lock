@@ -807,6 +807,7 @@ dependencies = [
  "flate2",
  "hayro",
  "interprocess",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

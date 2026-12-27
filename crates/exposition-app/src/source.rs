@@ -1,4 +1,5 @@
-//! A source in Floem's editor: LaTeX, or plain text.
+//! A source in Floem's editor: LaTeX, or plain text. What helps with writing it
+//! is in `writing.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -6,8 +7,12 @@ use std::rc::Rc;
 
 use exposition_workspace::passage::floor_boundary;
 use exposition_workspace::project::Kind;
-use floem::kurbo::{Rect, Size, Vec2};
+use floem::ViewId;
+use floem::event::{EventCallbackConfig, EventPropagation, Phases};
+use floem::kurbo::{Point, Rect, Size, Vec2};
 use floem::prelude::*;
+use floem::ui_events::keyboard::Modifiers;
+use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::Editor;
 use floem::views::editor::command::Command;
 use floem::views::editor::core::command::EditCommand;
@@ -24,15 +29,20 @@ use serde::{Deserialize, Serialize};
 use crate::file::{OpenFile, SaveState};
 use crate::glow::Glow;
 use crate::latex_style::LatexStyle;
+use crate::popup;
+use crate::shell::Shell;
 use crate::theme;
 use crate::undo;
 use crate::widgets::{Emphasis, button, icon, keep_caret, maybe};
+use crate::writing::{self, Writing};
 
 /// A passage in the coordinates of the revision it was found in.
 #[derive(Clone)]
 struct Mark {
     range: Range<usize>,
     revision: u64,
+    /// Only this is meant, and not the lines it is in.
+    is_name: bool,
 }
 
 /// Where an editor was left: its caret, where the first line in view starts, and
@@ -63,12 +73,14 @@ pub struct SourceView {
     /// Text to be replaced by what is typed first.
     placeholder: RefCell<Option<Range<usize>>>,
     pointed_out: Glow<Mark>,
+    pub writing: Rc<Writing>,
 }
 
 impl SourceView {
     pub fn new(file: Rc<OpenFile>, kind: Kind) -> Rc<Self> {
         let (pointed_out, kind) = (Glow::new(file.scope), file.scope.create_rw_signal(kind));
-        Rc::new(Self {
+        Rc::new_cyclic(|this| Self {
+            writing: Writing::new(this.clone(), file.scope),
             file,
             kind,
             editor: RefCell::default(),
@@ -79,8 +91,22 @@ impl SourceView {
         })
     }
 
-    fn editor(&self) -> Option<Editor> {
+    pub fn editor(&self) -> Option<Editor> {
         self.editor.borrow().clone().filter(is_there)
+    }
+
+    pub fn caret(&self) -> usize {
+        self.editor().map_or(0, |editor| editor.cursor.with_untracked(Cursor::offset))
+    }
+
+    /// What is selected, or the caret.
+    pub fn selected(&self) -> Range<usize> {
+        let region = |cursor: &Cursor| match &cursor.mode {
+            CursorMode::Insert(selection) => selection.last_inserted().map(|region| region.min()..region.max()),
+            _ => None,
+        };
+        let caret = self.caret();
+        self.editor().and_then(|editor| editor.cursor.with_untracked(region)).unwrap_or(caret..caret)
     }
 
     /// Begin where the file was left. The text may be another by now.
@@ -103,11 +129,25 @@ impl SourceView {
     fn begin(&self, editor: &Editor) {
         let text = self.file.text();
         let caret = |selection| Cursor::new(CursorMode::Insert(selection), None, None);
-        if let Some(range) = self.placeholder.take().filter(|range| range.end <= text.len()) {
-            editor.cursor.set(caret(Selection::region(range.start, range.end, CursorAffinity::Backward)));
-        } else if let Some(left) = self.start.take() {
+        if let Some(left) = self.start.take() {
             editor.cursor.set(caret(Selection::caret(floor_boundary(&text, left.caret), CursorAffinity::Forward)));
             self.place.start_at(floor_boundary(&text, left.top), left.above.max(0.0));
+        }
+        if let Some(range) = self.placeholder.take().filter(|range| range.end <= text.len()) {
+            editor.cursor.set(caret(Selection::region(range.start, range.end, CursorAffinity::Backward)));
+        }
+    }
+
+    /// Select what was selected, and scroll to where that was seen.
+    pub fn return_to(&self, selected: Range<usize>, left: Left) {
+        let text = self.file.text();
+        let selected = floor_boundary(&text, selected.start)..floor_boundary(&text, selected.end);
+        self.start_at(left);
+        self.start_with(selected);
+        if let Some(editor) = self.editor() {
+            self.begin(&editor);
+            self.place.go_back(&editor, 8);
+            self.focus();
         }
     }
 
@@ -121,6 +161,34 @@ impl SourceView {
         bring_into_view(editor.clone(), passage.clone(), 4);
         self.focus();
         self.point_out(vec![passage]);
+    }
+
+    /// Select a stretch and bring it into view. The keyboard stays where it is.
+    pub fn select(&self, range: Range<usize>) {
+        let Some(editor) = self.editor() else { return };
+        self.place.leave();
+        let selection = Selection::region(range.start, range.end, CursorAffinity::Backward);
+        editor.cursor.set(Cursor::new(CursorMode::Insert(selection), None, None));
+        bring_into_view(editor, range, 4);
+    }
+
+    /// Follow the caret and what is selected.
+    pub fn moves(&self) {
+        if let Some(editor) = self.editor() {
+            editor.cursor.track();
+        }
+    }
+
+    pub fn has_keyboard(&self, focused: Option<ViewId>) -> bool {
+        let view = self.editor().and_then(|editor| editor.editor_view_id.get_untracked());
+        view.is_some() && view == focused
+    }
+
+    /// Put the caret at a name and point out the name alone.
+    pub fn reveal_name(&self, name: Range<usize>) {
+        self.reveal(name.start, name.clone());
+        let revision = self.file.revision.get_untracked();
+        self.pointed_out.show(vec![Mark { range: name, revision, is_name: true }]);
     }
 
     /// The text offset of the first line in view, and how much of it is above.
@@ -149,18 +217,29 @@ impl SourceView {
 
     pub fn point_out(&self, ranges: Vec<Range<usize>>) {
         let revision = self.file.revision.get_untracked();
-        self.pointed_out.show(ranges.into_iter().map(|range| Mark { range, revision }).collect());
+        self.pointed_out.show(ranges.into_iter().map(|range| Mark { range, revision, is_name: false }).collect());
     }
 
     /// Bands behind the lines of the passages pointed out.
     fn paint_bands(&self, cx: &mut floem::context::PaintCx, size: Size) {
         let marks = self.pointed_out.marks();
         let strength = self.pointed_out.strength();
-        let (Some(editor), false) = (self.editor(), marks.is_empty()) else { return };
+        let Some(editor) = self.editor() else { return };
         self.file.revision.track();
+        self.writing.paint_matches(cx, &editor);
+        self.writing.paint(cx, &editor);
         let view = editor.viewport.get();
         for mark in marks {
             let Ok(range) = self.file.log().translate(mark.range, mark.revision) else { continue };
+            if mark.is_name {
+                popup::each_row(&editor, self.writing.origin(), |row| {
+                    if let Some((from, to)) = row.span(&range) {
+                        let band = row.rect(from - 2.0, to + 2.0);
+                        cx.fill(&band.to_rounded_rect(4.0), theme::accent_strong().with_alpha(strength), 0.0);
+                    }
+                });
+                continue;
+            }
             let (first, last) = (editor.line_of_offset(range.start), editor.line_of_offset(range.end));
             editor.screen_lines.with(|lines| {
                 for line in lines.iter_line_info() {
@@ -350,35 +429,58 @@ pub fn follow_settings(editor: &Editor, place: &Rc<Place>, style: impl Fn() -> R
 const NARROW: f64 = 40.0;
 
 /// `shown` tells whether the source is in sight.
-pub fn view(source: Rc<SourceView>, shown: Memo<bool>) -> impl IntoView {
+pub fn view(shell: &Rc<Shell>, source: Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
     let painted = source.clone();
+    let writing = source.writing.clone();
+    writing.work_for(shell);
+    let (keys, placed) = (writing.clone(), writing.clone());
     Stack::vertical()
         .children((
             conflict(&source.file),
             Stack::new()
                 .children((
                     Canvas::new(move |cx, size| painted.paint_bands(cx, size)).style(|s| s.absolute().size_full()),
-                    editor(&source, shown),
+                    editor(shell, &source, shown),
+                    writing::menu(&writing),
+                    writing::card(&writing),
                 ))
+                .on_event_cont(listener::VisualChanged, move |_, change| placed.moved_to(change.visual_window_origin()))
+                // Floem's editor keeps every key it is given, so these come first.
+                .on_event_with_config(
+                    listener::KeyDown,
+                    EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+                    move |cx, e| {
+                        if !keys.key(&e.event) {
+                            return EventPropagation::Continue;
+                        }
+                        cx.prevent_default();
+                        EventPropagation::Stop
+                    },
+                )
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_height(0.0).width_full()),
         ))
         .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-fn editor(source: &Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
+fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
     let (file, kind) = (source.file.clone(), source.kind);
     let is_tex = kind.get_untracked() == Kind::Tex;
     let keys = KeypressMap::default();
+    let undone = source.writing.clone();
     let editor = TextEditor::with_key_handler("", move |editor, pressed: &KeypressKey| {
-        let control = pressed.modifiers.ctrl();
+        let (control, shift) = (pressed.modifiers.ctrl(), pressed.modifiers.shift());
         // Ctrl+Shift+Z as well as Ctrl+Y.
-        match &pressed.key {
-            Key::Character(c) if control && pressed.modifiers.shift() && c.eq_ignore_ascii_case("z") => {
-                let editor = editor.get_untracked();
-                editor.doc().run_command(&editor, &Command::Edit(EditCommand::Redo), None, pressed.modifiers)
-            }
-            _ => keys.handle_keypress(editor, pressed),
-        }
+        let is_redo = match &pressed.key {
+            Key::Character(c) if control && c.eq_ignore_ascii_case("z") => shift,
+            Key::Character(c) if control && !shift && c.eq_ignore_ascii_case("y") => true,
+            _ => return keys.handle_keypress(editor, pressed),
+        };
+        let editor = editor.get_untracked();
+        let command = if is_redo { EditCommand::Redo } else { EditCommand::Undo };
+        let before = String::from(&editor.doc().text());
+        let executed = editor.doc().run_command(&editor, &Command::Edit(command), None, pressed.modifiers);
+        undone.undone(&editor, is_redo, &before);
+        executed
     })
     .use_doc(file.document())
     .styling(LatexStyle::new(file.document(), is_tex))
@@ -411,7 +513,52 @@ fn editor(source: &Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
     });
     follow_settings(editor.editor(), &source.place, move || styling());
     undo::by_place(editor.editor(), &file.document());
-    keep_caret(editor).accessible_label(if is_tex { "LaTeX source" } else { "Text" }).style(|s| {
+    let (text, revision, settled) = (editor.editor().clone(), file.revision, source.writing.clone());
+    Effect::new(move |_| {
+        text.cursor.track();
+        revision.track();
+        Effect::untrack(|| settled.settle());
+    });
+    let (viewport, scrolled) = (editor.editor().viewport, source.writing.clone());
+    Effect::new(move |before: Option<Point>| {
+        let top = viewport.get().origin();
+        if before.is_some_and(|before| before != top) {
+            Effect::untrack(|| scrolled.put_away());
+        }
+        top
+    });
+    let (front, hidden) = (shell.clone(), source.clone());
+    Effect::new(move |was_in_front| {
+        let is_in_front = front.front_source().is_some_and(|front| Rc::ptr_eq(&front, &hidden));
+        if was_in_front == Some(true) && !is_in_front {
+            Effect::untrack(|| hidden.writing.put_away());
+        }
+        is_in_front
+    });
+    let (moved, left) = (source.writing.clone(), source.writing.clone());
+    let (shell, clicked) = (shell.clone(), source.clone());
+    let editor = keep_caret(editor)
+        .accessible_label(if is_tex { "LaTeX source" } else { "Text" })
+        .on_event_cont(listener::PointerMove, move |_, e| {
+            moved.pointer_moved(e.current.logical_point(), !e.current.buttons.is_empty());
+        })
+        .on_event_cont(listener::PointerLeave, move |_, _| left.pointer_moved(Point::new(-1.0, -1.0), false))
+        .on_event_cont(listener::PointerDown, move |_, e| {
+            clicked.writing.dismiss_card();
+            let point = e.state.logical_point();
+            if e.button == Some(PointerButton::Secondary) {
+                let at = clicked.writing.origin_now() + point.to_vec2();
+                let (shell, clicked) = (shell.clone(), clicked.clone());
+                // The caret goes there first.
+                Timer::next_frame(move || shell.source_menu(&clicked, at));
+            } else if e.state.modifiers == Modifiers::CONTROL
+                && clicked.kind.get_untracked() == Kind::Tex
+                && let Some(offset) = clicked.writing.offset_at(point)
+            {
+                shell.follow_name(&clicked, offset);
+            }
+        });
+    editor.style(|s| {
         s.absolute()
             .size_full()
             .color(theme::text())

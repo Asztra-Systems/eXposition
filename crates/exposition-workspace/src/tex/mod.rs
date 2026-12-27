@@ -9,6 +9,7 @@ pub mod normalize;
 pub mod page;
 pub mod pdf;
 pub mod synctex;
+pub mod syntax;
 pub mod toolchain;
 
 pub use engine::{Build, CancelFlag, Diagnostic, Engine, Job, Outcome, Place, Source};

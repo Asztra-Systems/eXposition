@@ -1,7 +1,7 @@
 //! What Lean says about a name under the pointer: its type, its documentation
 //! and where it comes from.
 
-use exposition_workspace::lean::session::Message;
+use exposition_workspace::lean::session::Severity;
 use floem::AnyView;
 use floem::prelude::*;
 use floem::text::{Attrs, AttrsList};
@@ -99,14 +99,14 @@ pub fn rule() -> AnyView {
 }
 
 /// A message about the text under the pointer.
-pub fn message(message: &Message) -> AnyView {
-    let color = severity_tone(message.severity).text;
+pub fn message(severity: Severity, text: &str) -> AnyView {
+    let color = severity_tone(severity).text;
     Stack::horizontal()
         .children((
             Stack::new()
-                .children(icon(severity_icon(message.severity), 14.0, move || color))
+                .children(icon(severity_icon(severity), 14.0, move || color))
                 .style(|s| s.padding_top(2.0).flex_shrink(0.0)),
-            Label::new(message.text.clone()).style(|s| {
+            Label::new(text.to_owned()).style(|s| {
                 s.flex_grow(1.0)
                     .flex_basis(0.0)
                     .min_width(0.0)

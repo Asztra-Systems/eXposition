@@ -21,10 +21,11 @@ use serde_json::{Value, json};
 use super::frames;
 use super::positions::{self, Lines, Position, Span};
 use super::project::Project;
-use super::server::{Expected, Inbox, Server};
+use super::server::{self, Expected, Inbox};
 use super::uri;
 use crate::changes::{ChangeLog, Splice};
 use crate::rehearsal::trace;
+use crate::server::Server;
 
 /// What to ask about a place in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +203,7 @@ impl Session {
     pub fn start(project: &Project, number: u64, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let expected = Expected::default();
         let inbox = Inbox::new(wake);
-        let (server, to) = Server::start(project, expected.clone(), inbox.clone())?;
+        let (server, to) = server::start(project, expected.clone(), inbox.clone())?;
         let mut session = Self::over(&project.root, number, to, expected, inbox);
         trace("lean session", &format!("{number} is process {} in {}", server.id(), project.root.display()));
         session.server = Some(server);

@@ -23,6 +23,7 @@ flate2 = "1"
 hayro = "0.9"
 interprocess = "2.4"
 png = "0.18"
+regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

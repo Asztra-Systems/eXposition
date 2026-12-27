@@ -245,10 +245,8 @@ impl Engine {
         self.output.join(format!("{}.{extension}", job.path.file_stem().unwrap_or_default().to_string_lossy()))
     }
 
-    /// Where the files of the last good build are kept. No folder that a paper
-    /// includes files from is called this.
     fn good(&self) -> PathBuf {
-        self.output.join(".good")
+        self.state.good_output(&self.paper)
     }
 
     /// The outcome of a job, with the lock under which it holds.

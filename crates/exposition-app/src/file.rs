@@ -18,6 +18,7 @@ use exposition_workspace::state::{Lock, PaperId, State, StateError};
 use floem::prelude::*;
 use floem::views::editor::core::cursor::CursorAffinity;
 use floem::views::editor::core::editor::EditType;
+use floem::views::editor::core::line_ending::{LineEnding, LineEndingDetermination};
 use floem::views::editor::core::selection::{SelRegion, Selection};
 use floem::views::editor::core::xi_rope::delta::DeltaElement;
 use floem::views::editor::core::xi_rope::{Rope, RopeDelta};
@@ -142,7 +143,8 @@ impl OpenFile {
         let text = document.text();
         let open = Rc::new(Self {
             path: RefCell::new(path.to_path_buf()),
-            line_ending: if file.text.contains("\r\n") { "\r\n" } else { "\n" },
+            // What the document makes of every line that is put into it.
+            line_ending: LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars(),
             scope,
             document_id: format!("{}-{}-{}", std::process::id(), PaperId::of(path).key, next_number()),
             document: document.clone(),

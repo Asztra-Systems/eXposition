@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use exposition_workspace::arrange::Project;
+use exposition_workspace::changes::Splice;
 use exposition_workspace::files::ContentHash;
 use exposition_workspace::project::{self, Kind};
 use exposition_workspace::state::State;
@@ -23,6 +24,8 @@ use crate::source::SourceView;
 /// What reached the disk: the file, its revision, its text and what that is on
 /// disk.
 type OnWritten = Rc<dyn Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash)>;
+/// An edit of a file: what changed, the text after it, and its revision.
+type OnEdited = Rc<dyn Fn(&Path, &[Splice], &str, u64)>;
 
 /// No source that a person writes is as large as this.
 const LARGEST: u64 = 16 << 20;
@@ -38,6 +41,7 @@ pub struct Sources {
     /// In the order of their tabs, the main document first.
     pub list: RwSignal<Vec<Rc<SourceView>>>,
     on_written: RefCell<Option<OnWritten>>,
+    on_edited: RefCell<Option<OnEdited>>,
 }
 
 impl Sources {
@@ -47,7 +51,12 @@ impl Sources {
             folder: scope.create_rw_signal(None),
             list: scope.create_rw_signal(Vec::new()),
             on_written: RefCell::default(),
+            on_edited: RefCell::default(),
         })
+    }
+
+    pub fn on_edited(&self, edited: impl Fn(&Path, &[Splice], &str, u64) + 'static) {
+        self.on_edited.replace(Some(Rc::new(edited)));
     }
 
     pub fn on_written(&self, written: impl Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash) + 'static) {
@@ -80,7 +89,16 @@ impl Sources {
                 written(&file, revision, text, hash);
             }
         });
-        Ok(SourceView::new(file, Kind::of(path)))
+        let source = SourceView::new(file, Kind::of(path));
+        let (this, edited) = (Rc::downgrade(&source), self.on_edited.borrow().clone());
+        source.file.on_edit(move |splices, after| {
+            let Some(source) = this.upgrade() else { return };
+            source.writing.note_edit(splices);
+            if let Some(edited) = &edited {
+                edited(&source.file.path(), splices, after, source.file.log().revision());
+            }
+        });
+        Ok(source)
     }
 
     pub fn add(&self, source: &Rc<SourceView>) {

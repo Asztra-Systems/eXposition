@@ -123,7 +123,7 @@ impl Shell {
         self.focus(Region::Tabs);
     }
 
-    fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
+    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
         match self.session.get_untracked() {
             Some(session) => session.front_of(source),
             None => Some(source.file.path()),

@@ -68,6 +68,30 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Keep two projects apart; ask before a message to Lemma is left behind | Test, driven |
 | Find a project that was moved, or take it off the list | Driven |
 
+### Writing LaTeX
+
+Checked with TexLab 5.26.0, with the two small papers of the assignment (five and three files) and, for speed, with a generated one of 41 files and 1,000 theorems. "Driven" was the real window with the real TexLab.
+
+| Capability | Checked by |
+|---|---|
+| Suggest labels with their title and number, citations with their reference, commands, environments and files | Driven |
+| Show no number that the text has overtaken, and the new ones after the next good build | Test of the rule, driven |
+| End an environment that was begun, once, and never one whose end is there | Test, driven |
+| Pairs of brackets, stepping over them, half-open intervals | Test of the rules, driven |
+| One undo for each of these, with the caret back where it was | Test of the place, driven |
+| Select the same word several times and write in all places, undone step by step | Driven |
+| Go to the definition, list uses, go back; two documents that share a chapter | Test of the choice, driven |
+| Drop late answers after typing, Escape, another tab, another project, or another search that was opened | Driven, with a TexLab that was made to answer 1.5 s late |
+| Show a line in the typeset paper with the zoom kept | Driven |
+| Outline over several files | Test, driven |
+| Find and replace with groups, Unicode, both line endings, matches of no length | Test, driven |
+| Find in the project, with unsaved text | Test, driven |
+| Underline an undefined reference, a label that is there twice and an environment with the wrong end, and stop when it is repaired | Driven |
+| Names after characters outside the basic plane, and a command at the end of a file without a last line ending | Driven |
+| Go on without TexLab, or after it was ended during a request; Retry with the text as it is | Driven |
+| Leave no TexLab running after the window was closed or ended by force | Driven |
+| Rename and delete folders while TexLab watches them | Driven |
+
 ### The window
 
 "By hand" means with the real mouse, keyboard or clipboard, moved by a script. Every other check used the driver of the automated build.
@@ -232,6 +256,21 @@ A generated manuscript of 106 pages in 26 files, with 168 theorems and reference
 | Double-click on a page in three chapters, until the window answered | 14, 24 and 28 ms |
 | Keys and changes of file while builds were running | at most 27 ms |
 
+Writing, measured on 27 December with development builds of the version before and this one, by a script that types. The time is what one letter takes from the script to the window and back, four times 25 letters each:
+
+| | Version before | This one |
+|---|---|---|
+| In a chapter of 127 lines, in a paper of 41 files | 12.3 to 13.7 ms | 11.8 to 14.3 ms |
+| In a source of 20,000 lines, 1.3 MB | 17.5 to 18.2 ms | 18.1 to 20.0 ms |
+| Builds and runs of LaTeX for the same work | 2 and 3 | 2 and 3 |
+| Processor time in 5 s at rest | 0.28 s | 0.00 to 0.20 s in three runs |
+
+An earlier run of this version took 25.6 ms for a letter in the long source once. Looked into later: most of these times is the script and its wait for the next frame. A key that does nothing takes it 14.5 ms in the chapter and 16 to 17.5 ms in the long source. Measured inside the window, a letter in the long source costs about 8 ms, at most 12: about 3 for counting wrapped lines, as before this version, 2 for the edit with what TexLab is told, 1 for colours. In a chapter it is well under 1 ms. Some of this work grows with the length of the file. It fits in a frame, and was left as it is.
+
+With a generated bibliography of 5,000 entries, suggestions for `\cite{` came within 0.2 s, and F12 found an entry in as much. A label used 4,000 times was listed with all its places in 0.4 s. A text file of 60 MB in the folder is passed over by the search, which says so.
+
+In the same large paper, once or twice each: the first suggestions were there 0.2 s after the last of 17 letters, for which the script took 1.6 s while TexLab started and read the paper. Later ones, the outline of 1,040 entries and a search through 2,000 notes took about 0.2 s, and the last line of the long source 0.4 s. About 0.2 s of each is the script's own look at the window, so these say only that nothing took much longer. TexLab held 36 to 100 MB. Ending it took 2 to 11 ms.
+
 Lean, on the same machine as above and on 25 December, with the project described above:
 
 | | Time |
@@ -308,7 +347,15 @@ The window held about 0.4 GB.
 - Animation, sound, video and scripts in a PDF are ignored.
 
 **Editor**
-- No search and no spelling check. Suggestions exist for Lean only.
+- No spelling check, folding, formatting or snippets of your own.
+- Lean files have no find and replace of their own. Finding in the project includes them.
+- Replacing, and changing the name of a label, is for one file at a time.
+- **TexLab** is not part of eXposition and is not installed by it. Version 5.26.0 stops as soon as the path of a file in the project contains `[`, `]` or `^`, also in the name of a subfolder. The window says so when you ask for something that needs it, and starts it again only with **Retry**. Writing, saving, building and finding in the project go on.
+- In a paper with very many labels, TexLab returns only those that it thinks fit best. A few more letters help.
+- A `\begin` alone, without any `\end`, is not underlined. The build reports it.
+- When the name of an environment is changed at its beginning, its end keeps the old one, which is then underlined.
+- Labels and environments made by your own macros are known only as far as TexLab understands them. What a macro numbers by itself cannot be told from the text, so the numbers may be old until the next build.
+- Text composed by an input method gets no closing brackets.
 - Undo history is lost when the application or the project closes. It also is when an open Lean file is renamed or moved, or when a file gets a name that is not text; you are asked first.
 - Mathematics in Lemma's messages is set in one line, with simple superscripts and subscripts. Fractions and displayed formulas are not supported. The equation in the demonstration is a picture made beforehand.
 - Mathematics in your own messages is shown as you typed it.
@@ -334,7 +381,10 @@ The window held about 0.4 GB.
 - A touchpad, and the side buttons of a mouse.
 - Real scanned books, papers with hundreds of pages, and PDFs from many different programs. In a few of many automated runs of the wheel, some of its steps never reached the window; the cause was not found, and it did not happen again.
 - Screen readers. Controls and messages have names, but none has been tried with one.
-- Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr.
+- Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
+- Other versions of TexLab than 5.26.0.
+- Bibliographies by real authors, and suggestions in their long papers. The large bibliography here was generated.
+- In one of many automated runs of fast typing, a single `\` did not arrive in the text. The cause was not found. It did not happen again in several thousand more keys.
 - Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
 - More than two Lean projects at once, and long work in two.
 - Long papers, beyond building and scrolling one of 90 pages made of plain text.

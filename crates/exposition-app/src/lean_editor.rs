@@ -15,14 +15,13 @@ use exposition_workspace::lean::abbreviations::{self, Step};
 use exposition_workspace::lean::names;
 use exposition_workspace::lean::session::{Asked, Asker, Completion, Message, Query, Reply, Severity};
 use floem::context::PaintCx;
-use floem::kurbo::{BezPath, Point, Rect, Size, Stroke};
+use floem::kurbo::{Point, Rect, Size, Stroke};
 use floem::prelude::*;
 use floem::views::editor::Editor;
 use floem::views::editor::command::{Command, CommandExecuted};
 use floem::views::editor::core::command::EditCommand;
 use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
 use floem::views::editor::core::editor::EditType;
-use floem::views::editor::core::mode::Mode;
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::WrapMethod;
@@ -32,6 +31,7 @@ use crate::glow::Glow;
 use crate::hover;
 use crate::lean::{Lean, LeanFile};
 use crate::lean_style::LeanStyle;
+use crate::popup::{self, wave};
 use crate::source::{self, Place, bring_into_view, is_there};
 use crate::theme::{self, StyleExt};
 use crate::undo;
@@ -374,17 +374,7 @@ impl LeanView {
 
     /// The offset at a point of the pane, if there is text.
     fn offset_at(&self, point: Point) -> Option<usize> {
-        let editor = self.editor()?;
-        let text = editor.window_origin.get_untracked() - self.origin.get_untracked().to_vec2();
-        let view = editor.viewport.get_untracked();
-        let point = point - text.to_vec2();
-        let below = f64::from(editor.last_vline().get() as u32 + 1) * f64::from(editor.line_height(0));
-        let point = Point::new(point.x + view.x0, point.y + view.y0);
-        if point.x < 0.0 || point.y > below {
-            return None;
-        }
-        let (offset, inside, _) = editor.offset_of_point(Mode::Insert, point);
-        inside.then_some(offset)
+        popup::offset_at(&self.editor()?, self.origin.get_untracked(), point)
     }
 
     fn pointer_moved(self: &Rc<Self>, point: Point, pressed: bool) {
@@ -515,90 +505,48 @@ impl LeanView {
     /// marks under messages and under an abbreviation.
     fn paint(&self, cx: &mut PaintCx, size: Size) {
         let (Some(editor), Some(file)) = (self.editor(), self.file.upgrade()) else { return };
-        let view = editor.viewport.get();
-        let left = editor.window_origin.get().x - self.origin.get().x - view.x0;
         file.file.revision.track();
         let (marks, strength) = (self.pointed_out.marks(), self.pointed_out.strength());
         let marked: Vec<usize> = marks.into_iter().map(|offset| editor.line_of_offset(offset)).collect();
         let checking = file.checking.get();
         let messages = file.messages.get();
         let abbreviation = self.abbreviation.get();
-        let row = f64::from(editor.line_height(0));
-        editor.screen_lines.with(|lines| {
-            for info in lines.iter_line_info() {
-                let (line, interval) = (info.vline_info.rvline.line, info.vline_info.interval);
-                let y = info.vline_y - view.y0;
-                if marked.contains(&line) {
-                    let band = Rect::new(0.0, y, size.width, y + row);
-                    cx.fill(&band, theme::accent_strong().with_alpha(strength), 0.0);
-                }
-                // Up to the last character of the row, not the line's ending.
-                let last = interval.end.min(editor.offset_of_line_col(line, editor.line_end_col(line, true)));
-                let span = |range: &Range<usize>| {
-                    let (start, end) = (range.start.max(interval.start), range.end.min(last));
-                    let touches = start <= last && range.end >= interval.start && start <= end;
-                    let whole = range.start >= interval.start || end > start;
-                    (touches && whole).then(|| {
-                        let from = editor.line_point_of_offset(start, CursorAffinity::Forward).x;
-                        let to = editor.line_point_of_offset(end, CursorAffinity::Backward).x;
-                        (left + from, left + to.max(from + 7.0))
-                    })
+        popup::each_row(&editor, self.origin.get(), |row| {
+            if marked.contains(&row.line) {
+                cx.fill(&row.rect(0.0, size.width), theme::accent_strong().with_alpha(strength), 0.0);
+            }
+            let mut worst = None;
+            for message in messages.iter().rev() {
+                let color = match message.severity {
+                    Severity::Error => theme::danger().text,
+                    Severity::Warning => theme::warning().text,
+                    Severity::Note => continue,
                 };
-                let mut worst = None;
-                for message in messages.iter().rev() {
-                    let color = match message.severity {
-                        Severity::Error => theme::danger().text,
-                        Severity::Warning => theme::warning().text,
-                        Severity::Note => continue,
-                    };
-                    let Some((from, to)) = span(&message.range) else { continue };
-                    worst = worst.min(Some(message.severity)).or(Some(message.severity));
-                    cx.stroke(&wave(from, to, y + row - 2.5), color, &Stroke::new(1.0));
-                }
-                if let Some((from, to)) = abbreviation.as_ref().and_then(span) {
-                    cx.fill(&Rect::new(from, y + row - 2.0, to, y + row - 1.0), theme::accent_line(), 0.0);
-                }
-                let busy = checking.iter().any(|lines| lines.contains(&(line as u32)));
-                let color = match worst {
-                    _ if busy => Some(theme::accent_line().with_alpha(0.7)),
-                    Some(Severity::Error) => Some(theme::danger().text),
-                    Some(_) => Some(theme::warning().text),
-                    None => None,
-                };
-                if let Some(color) = color {
-                    cx.fill(&Rect::new(0.0, y, 3.0, y + row), color, 0.0);
-                }
+                let Some((from, to)) = row.span(&message.range) else { continue };
+                worst = worst.min(Some(message.severity)).or(Some(message.severity));
+                cx.stroke(&wave(from, to, row.y + row.height - 2.5), color, &Stroke::new(1.0));
+            }
+            if let Some((from, to)) = abbreviation.as_ref().and_then(|range| row.span(range)) {
+                let foot = row.y + row.height;
+                cx.fill(&Rect::new(from, foot - 2.0, to, foot - 1.0), theme::accent_line(), 0.0);
+            }
+            let busy = checking.iter().any(|lines| lines.contains(&(row.line as u32)));
+            let color = match worst {
+                _ if busy => Some(theme::accent_line().with_alpha(0.7)),
+                Some(Severity::Error) => Some(theme::danger().text),
+                Some(_) => Some(theme::warning().text),
+                None => None,
+            };
+            if let Some(color) = color {
+                cx.fill(&row.rect(0.0, 3.0), color, 0.0);
             }
         });
     }
 
-    /// Where in the pane a popup of this size goes for a part of the text: below
-    /// it, or above when there is no room in the window.
     fn beside(&self, about: usize, width: f64, height: f64) -> Point {
         let (Some(editor), Some(lean)) = (self.editor(), self.lean.upgrade()) else { return Point::ZERO };
-        let (above, below) = editor.points_of_offset(about, CursorAffinity::Forward);
-        let to_window = editor.window_origin.get() - editor.viewport.get().origin();
-        let (above, below) = (above + to_window, below + to_window);
-        let window = lean.window.get();
-        let y = if below.y + height + 8.0 > window.height { above.y - height - 2.0 } else { below.y + 2.0 };
-        // Floem places a popup from the corner of the pane it belongs to.
-        Point::new(above.x.min(window.width - width - 12.0).max(8.0), y.max(8.0)) - self.origin.get().to_vec2()
+        popup::beside(&editor, about, self.origin.get(), lean.window.get(), Size::new(width, height))
     }
-}
-
-/// A wavy line from one place to another.
-fn wave(from: f64, to: f64, y: f64) -> BezPath {
-    const HALF: f64 = 2.5;
-    let mut path = BezPath::new();
-    path.move_to((from, y));
-    let mut x = from;
-    let mut up = true;
-    while x < to {
-        let next = x + HALF;
-        path.quad_to((x + HALF / 2.0, if up { y - 2.4 } else { y + 2.4 }), (next, y));
-        (x, up) = (next, !up);
-    }
-    path
 }
 
 /// `shown` tells whether the file is in sight.
@@ -790,7 +738,7 @@ fn card(view: &Rc<LeanView>) -> impl IntoView + use<> {
     let content = Stack::vertical()
         .children(move || {
             let Some(card) = card.get() else { return Vec::new() };
-            let messages = card.messages.iter().map(hover::message);
+            let messages = card.messages.iter().map(|message| hover::message(message.severity, &message.text));
             let ruled = !card.messages.is_empty() && !card.text.is_empty();
             messages.chain(ruled.then(hover::rule)).chain(hover::view(&card.text)).collect()
         })

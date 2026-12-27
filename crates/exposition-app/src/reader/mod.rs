@@ -819,25 +819,42 @@ impl Reader {
 
     /// Bring a match into view. All matches of one search are one jump.
     fn reveal_match(self: &Rc<Self>, span: PageSpan) {
-        let placement = self.placement.get_untracked();
-        let page = span.start.page;
-        let Some(rect) = self.rects_of(&span, page).first().copied() else { return };
-        let (view, pane) = (Rect::from_origin_size(self.goal(), placement.pane()), placement.pane());
-        let comfortable = Rect::new(view.x0, view.y0 + 0.1 * pane.height, view.x1, view.y1 - 0.15 * pane.height);
-        if comfortable.contains_rect(rect) {
-            return;
-        }
+        let Some((to, page)) = self.way_to(span) else { return };
         if !self.find.has_left.get() {
             self.leave();
             self.find.has_left.set(true);
         }
         self.stop();
+        self.arrive(to, page);
+    }
+
+    /// Bring a passage into view and point it out. The size of the pages and
+    /// what has the keyboard stay as they are.
+    pub fn reveal_passage(self: &Rc<Self>, span: PageSpan) {
+        if let Some((to, page)) = self.way_to(span) {
+            self.leave();
+            self.stop();
+            self.arrive(to, page);
+        }
+        self.point_out(vec![span]);
+    }
+
+    /// Where the view has to be to show a passage, unless it does.
+    fn way_to(&self, span: PageSpan) -> Option<(Point, usize)> {
+        let placement = self.placement.get_untracked();
+        let page = span.start.page;
+        let rect = self.rects_of(&span, page).first().copied()?;
+        let (view, pane) = (Rect::from_origin_size(self.goal(), placement.pane()), placement.pane());
+        let comfortable = Rect::new(view.x0, view.y0 + 0.1 * pane.height, view.x1, view.y1 - 0.15 * pane.height);
+        if comfortable.contains_rect(rect) {
+            return None;
+        }
         let x = placement.pages[page].x0 + self.spot.get_untracked().x * placement.scale - pane.width / 2.0;
         let mut to = placement.within(Point::new(x, rect.y0 - 0.35 * pane.height), page);
         if rect.x0 < to.x + 12.0 || rect.x1 > to.x + pane.width - 12.0 {
             to.x = rect.center().x - pane.width / 2.0;
         }
-        self.arrive(to, page);
+        Some((to, page))
     }
 
     /// The first text in view, where a search begins.

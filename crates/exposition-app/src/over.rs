@@ -10,6 +10,7 @@ use floem::{AnyView, ViewId};
 
 use crate::menu::Act;
 use crate::palette::{self, Palette};
+use crate::places::{self, Places};
 use crate::shell::Shell;
 use crate::start::{self, NewPaper};
 use crate::theme::{self, StyleExt};
@@ -20,6 +21,7 @@ pub enum Over {
     Question(Rc<Question>),
     NewPaper(Rc<NewPaper>),
     Palette(Rc<Palette>),
+    Places(Rc<Places>),
 }
 
 pub struct Choice {
@@ -57,6 +59,9 @@ impl Shell {
 
     pub fn show_over(self: &Rc<Self>, over: Over) {
         self.close_menu();
+        if let Some(source) = Effect::untrack(|| self.front_source()) {
+            source.writing.put_away();
+        }
         self.stops_over.take();
         self.over.set(Some(over));
     }
@@ -84,8 +89,12 @@ impl Shell {
                 }
             }
             Key::Named(key) => {
-                return matches!(over, Over::Palette(palette) if palette.key(self, *key))
-                    || matches!(key, NamedKey::F6 | NamedKey::F2 | NamedKey::F3 | NamedKey::F11);
+                let is_used = match over {
+                    Over::Palette(palette) => palette.key(self, *key),
+                    Over::Places(places) => places.key(self, *key),
+                    _ => false,
+                };
+                return is_used || matches!(key, NamedKey::F6 | NamedKey::F2 | NamedKey::F3 | NamedKey::F11);
             }
             Key::Character(key) if pressed.modifiers == Modifiers::CONTROL => {
                 if key.eq_ignore_ascii_case("q") {
@@ -103,7 +112,7 @@ impl Shell {
 pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let over = shell.over;
     let (made, around) = (shell.clone(), shell.clone());
-    let is_light = Memo::new(move |_| over.with(|over| matches!(over, Some(Over::Palette(_)))));
+    let is_light = Memo::new(move |_| over.with(|over| matches!(over, Some(Over::Palette(_) | Over::Places(_)))));
     Stack::new()
         .children(move || {
             let Some(over) = over.get() else { return Vec::new() };
@@ -112,6 +121,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 Over::Question(asked) => question(&shell, &asked).into_any(),
                 Over::NewPaper(form) => start::form(&shell, &form).into_any(),
                 Over::Palette(found) => palette::view(&shell, &found).into_any(),
+                Over::Places(found) => places::view(&shell, &found).into_any(),
             })]
         })
         // A click beside a list puts it away. A question waits for its answer.

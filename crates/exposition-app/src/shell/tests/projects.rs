@@ -317,6 +317,36 @@ fn a_name_is_typed_in_the_list() {
 }
 
 #[test]
+fn a_click_on_a_folder_gives_its_keys_to_the_list() {
+    let mut desk = desk();
+    let book = desk.book("Book");
+    desk.open(&book);
+    let shell = desk.test.shell.clone();
+    desk.test.focus(Region::Tabs);
+    // The first row is the folder `closed`.
+    let list = shell.tree_area.get().unwrap().visual_rect().origin();
+    desk.test.window.click(list.x + 60.0, list.y + 14.0);
+    desk.test.settle();
+    assert_eq!(shell.tree.cursor.get_untracked(), Some(book.join("closed")));
+    desk.test.press(NamedKey::F2);
+    assert!(shell.tree.naming.with_untracked(Option::is_some), "F2 asks for a name");
+    desk.test.type_in("shut");
+    desk.test.press(NamedKey::Enter);
+    assert!(book.join("shut").is_dir() && !book.join("closed").exists());
+    desk.test.window.click(list.x + 60.0, list.y + 14.0);
+    desk.test.settle();
+    desk.test.press(NamedKey::Delete);
+    assert!(shell.over.with_untracked(Option::is_some), "Delete asks first");
+    desk.test.press(NamedKey::Escape);
+    // In the text the same keys are about the text.
+    desk.test.focus(Region::Tabs);
+    desk.test.press(NamedKey::Delete);
+    desk.test.press(NamedKey::F2);
+    assert!(shell.over.with_untracked(Option::is_none) && shell.tree.naming.with_untracked(Option::is_none));
+    assert_eq!(desk.test.text(), MAIN[1..]);
+}
+
+#[test]
 fn leaving_a_project_asks_about_a_draft_and_takes_nothing_along() {
     let mut desk = desk();
     let (one, two) = (desk.book("One"), desk.book("Two"));

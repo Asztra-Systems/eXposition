@@ -59,10 +59,13 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Ctrl+Z | Undo |
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Enter, Shift+Enter | Send the message, or start a new line in it |
-| Ctrl+Space | Suggest names (Lean) |
-| Enter, Tab, Escape | Take the suggestion, or close the list (Lean) |
-| F12, Ctrl+click | Go to the definition (Lean) |
-| Alt+Left | Go back to where you came from (Lean) |
+| Ctrl+Space | Suggest names |
+| Enter, Tab, Escape | Take the suggestion, or close the list |
+| F12, Ctrl+click | Go to the definition |
+| Alt+Left | Go back to where you came from |
+| Ctrl+Shift+F | Find text in the whole project |
+
+More keys for LaTeX are under [Writing](#writing).
 
 **Where something is hidden, it says so.** If a build fails while the typeset paper is hidden, the status bar shows it, and a click there brings the pages and the errors. While Lemma works out of sight, the status bar shows **Lemma is working**. A file that cannot be saved shows that above its text and at the bottom left.
 
@@ -128,6 +131,62 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - A file can be open in one window at a time.
 - All of this holds for chapters, notes and Lean files as well. Ctrl+S and Ctrl+Z belong to the file that has the keyboard.
 
+## Writing
+
+LaTeX and bibliography files know the names in your paper: labels, citations, commands, environments and files. They come from [TexLab](https://github.com/latex-lsp/texlab), a program of its own that you install. It starts with the first question about a source, looks at the text on the screen, saved or not, and ends with the project. A PDF, a Lean file or the start view never starts it.
+
+| Key | Action |
+|---|---|
+| Ctrl+Space | Suggest what fits at the caret |
+| Up, Down, then Enter or Tab | Choose a suggestion and take it. Escape closes the list |
+| F12, Ctrl+click | Go to the definition of a label, a citation, a command or a file |
+| Shift+F12 | List where it is defined and used |
+| Alt+Left, Alt+Right | Go back or forward |
+| Ctrl+Enter | Show this line in the typeset paper |
+| Ctrl+Shift+O | Outline of the paper |
+| Ctrl+G | Go to a line |
+| Ctrl+F, Ctrl+H | Find, or find and replace, in this file |
+| F3, Shift+F3 | Next match, match before |
+| Ctrl+Shift+F | Find in the project |
+| Ctrl+D | Select the word, then the next same one as well |
+| Escape | Back to one caret |
+
+A right-click in the source offers most of these.
+
+### Suggestions
+
+- `\ref{` lists the labels of the paper with what they stand for, such as **Proposition 2 (Closed endpoint)**. Type a part of the label, the title or the number.
+- **A number is shown only while it is right.** It comes from the last build. Once you add, move or remove something that is numbered, names stand without numbers until the next good build.
+- `\cite{` lists author, title and year. Type a part of the key: author and title are shown, but not searched. The reference of the chosen one is below the list.
+- Labels of other documents in the folder come last and say **Not in this paper**.
+- `\begin{` adds the end of the environment when you take a name. So does Enter after a `\begin{…}` that has no end yet. If it is not certain that an end is missing, none is added.
+- Brackets, braces and `$` get their other half where nothing stands in the way. Typing the closing one steps over it, and Backspace between the two removes both. In a pair that was just put in, `[0,1)` can be typed as it is.
+- With several carets, what you type is only that: no suggestions and no brackets.
+
+Each of these is one step for undo.
+
+### Finding the way
+
+- If a name is defined in two documents that share a chapter, the one being built decides. If that does not settle it, you are asked.
+- Rest the pointer on a reference, a citation or a mistake to see what it is.
+- The outline has the sections, results and labelled equations in the order of the paper, whatever file they are in.
+- **Show in manuscript** keeps the zoom. If the line has no place on the pages, or the pages are older than the line, it says so.
+- What you do next counts. If you type or click before an answer is there, it is dropped.
+
+### Find and replace
+
+Small and capital letters, whole words and regular expressions can be switched on in the bar. In a replacement for a regular expression, `$1` is the first group, and `\$` is a dollar. **Replace all** is one step for undo. A pattern that is not valid is explained in the bar, and changes nothing.
+
+Finding in the project looks through LaTeX, Lean, bibliography and text files, as they are on the screen or else on disk. It shows the first 500 lines and changes nothing. It needs no TexLab.
+
+### Mistakes
+
+An undefined reference or citation, a label that is there twice, and an environment that ends under another name are underlined as you write. What LaTeX itself says is above the pages, as before.
+
+### Without TexLab
+
+Everything else works: typing, brackets, find, go to a line, find in the project, saving, building and **Show in manuscript**. Suggestions stay away without a message. Only when you ask for something that needs TexLab, the window says what is missing and offers **Retry**. It is the same if TexLab ends by itself, as it does in folders with `[`, `]` or `^` in their path. It is never started again without you.
+
 ## The paper
 
 - Saving the main document, or a file that it is made from, starts a build with `pdflatex` in the background. It always builds the main document: a chapter is never compiled alone. Edits made during a build lead to one more build, of the newest text. Saving a note that the paper does not use, or going to another tab, builds nothing.
@@ -161,7 +220,7 @@ A PDF that is not your paper is only read. Nothing is written to it or beside it
 | Ctrl+C | Copy the selected text |
 | Escape | Put away what is in front: a menu, the search, full screen, the selection |
 
-These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper in front. While you type in the source or to Lemma, all keys belong to the text.
+These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper in front. While you type in the source or to Lemma, all keys belong to the text, and Ctrl+F finds in the source.
 
 - **Links** inside the document are followed with a click, also on either page of a spread. The line they lead to lights up briefly. Dragging across a link selects its text. Links that lead out of the document, to websites, files or programs, do nothing.
 - **Back** returns to the exact place, zoom and layout from which you left. Links, bookmarks, page numbers, searches and long ways with Home and End can be taken back. Scrolling and zooming are not steps of their own. All matches of one search count as one step.

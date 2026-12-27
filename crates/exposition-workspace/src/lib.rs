@@ -10,11 +10,13 @@
 //! * [`project`] lists the files of a project and finds its main document, and
 //!   [`arrange`] makes, renames, moves and deletes them without losing any.
 //! * [`fence`] keeps builds for tests in a folder of their own.
+//! * [`search`] finds and replaces text in a source, and finds it in a project.
 //! * [`tex`] compiles LaTeX, reads the PDF and maps its glyphs to the source.
 //! * [`state`] is what the desktop and Lemma share on disk, with its locks.
 //! * [`runs`] records what was asked of Lemma and what became of it.
 //! * [`wire`] is the connection between the two.
-//! * [`lean`] talks to Lean's language server for the desktop.
+//! * [`lean`] talks to Lean's language server for the desktop, and [`texlab`] to
+//!   the one of LaTeX. [`server`] runs the process of either.
 //! * [`rehearsal`] holds and traces steps in development builds.
 //!
 //! Offsets are byte offsets into UTF-8 text throughout. A document *revision*
@@ -31,6 +33,9 @@ pub mod passage;
 pub mod project;
 pub mod rehearsal;
 pub mod runs;
+pub mod search;
+pub mod server;
 pub mod state;
 pub mod tex;
+pub mod texlab;
 pub mod wire;

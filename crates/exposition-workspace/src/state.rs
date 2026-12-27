@@ -94,6 +94,12 @@ impl State {
         self.folder.join("papers").join(&paper.key)
     }
 
+    /// Where the files of the last good build of a paper are kept. No folder that
+    /// a paper includes files from is called this.
+    pub fn good_output(&self, paper: &PaperId) -> PathBuf {
+        self.output(paper).join(".good")
+    }
+
     /// Held by the process that may write the paper: the desktop for as long
     /// as the paper is open in it, Lemma for the moment of one write.
     pub fn paper_lock(&self, paper: &PaperId) -> PathBuf {

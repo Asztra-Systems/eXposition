@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. Some of it needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -14,6 +14,7 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 - Windows 11, 64-bit. Nothing else has been tried.
 - [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
 - A LaTeX distribution with `pdflatex`: TeX Live, MiKTeX or TinyTeX. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
+- For suggestions, definitions and the outline in LaTeX files, [TexLab](https://github.com/latex-lsp/texlab/releases) 5.26.0, the version that was tried. Put `texlab.exe` in a folder on `PATH`, or set `EXPOSITION_TEXLAB` to its full path. eXposition does not install or update it. Without it, everything else works.
 - For Lean files, a Lake project that is ready to use: its Lean version installed with [elan](https://github.com/leanprover/elan), its packages fetched and, if it uses Mathlib, Mathlib's compiled files (`lake exe cache get`). eXposition checks this and says what is missing. It never installs, fetches or builds any of it. Everything else works without Lean.
 
 ## Run
@@ -55,6 +56,18 @@ eXposition compiles the papers it opens, and Lean runs code from the projects wh
 6. Press Ctrl+Q. Start `exposition.exe` again and press **Resume**: the same tabs are open, with the caret, the open folders and the page where they were.
 
 A folder you already have is opened with **Open folder**. Nothing is added to it.
+
+## Write with references
+
+In a paper with a few labelled theorems:
+
+1. Type `\ref{` and a word from the title of a theorem. The list shows its label, its number and its title. Tab takes it.
+2. Press F12 on it. The theorem opens, in whatever file it is. Ctrl+Enter shows it on the page, and Alt+Left brings you back.
+3. Type `\begin{proof}` and press Enter. The end is there, and the caret is between the two.
+4. Press Ctrl+Shift+O for the outline of the whole paper, and Ctrl+Shift+F to find a phrase in all files.
+5. Select a word with Ctrl+D, press Ctrl+D again for the next one, and type. Escape returns to one caret.
+
+All keys are in [What it does](docs/functionality.md#writing).
 
 ## Try the demo
 
@@ -140,7 +153,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 |---|---|
 | `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
-| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the client of Lean's language server, which only the window uses. No interface code. |
+| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of TexLab and of Lean's language server, which only the window uses. No interface code. |
 
 ```
 cargo check --workspace --all-targets

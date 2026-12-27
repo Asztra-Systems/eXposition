@@ -193,6 +193,7 @@ impl Shell {
         let closed = self.close(&open);
         let own: Vec<PathBuf> = kept.iter().map(|one| one.file.path()).collect();
         kept.iter().for_each(|one| one.file.leave());
+        self.texlab.retire();
         let done = project.reserve(&self.state, path, &own).and_then(|locks| {
             let done = project.relocate(path, folder, name);
             drop(locks);
@@ -359,10 +360,12 @@ impl Shell {
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         open.files().for_each(|file| file.leave());
+        self.texlab.hold();
         self.is_deleting.set(true);
         let (shell, home, gone) = (self.clone(), root.clone(), path.to_path_buf());
         let done = self.scope.create_sender(move |result: Result<(), ArrangeError>| {
             shell.is_deleting.set(false);
+            shell.texlab.release();
             shell.deleted(&home, &gone, &open, result);
         });
         let path = path.to_path_buf();

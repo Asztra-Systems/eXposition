@@ -19,6 +19,7 @@ use floem::{AnyView, Application, ViewId};
 
 use crate::explorer::Tree;
 use crate::file::{OpenFile, SaveState};
+use crate::finder::{self, Finder};
 use crate::frame::{self, Frame};
 use crate::layout::{self, Arrangement, Columns, FILES, Placement};
 use crate::lean::{Lean, LeanFile};
@@ -34,7 +35,9 @@ use crate::reader::{self, Desk, Views, is_same};
 use crate::session::{Panes, Session};
 use crate::source::SourceView;
 use crate::sources::Sources;
+use crate::texlab::TexLab;
 use crate::theme::{self, StyleExt};
+use crate::wayfinding::Trail;
 use crate::widgets::{
     Axis, file_icon, has_caret, icon, icon_button, icon_of, maybe, notice, press_button, spacer, splitter, text,
     with_live_tip,
@@ -79,6 +82,11 @@ pub struct Shell {
     /// Those that could be the main document, for the researcher to choose from.
     pub candidates: RwSignal<Vec<PathBuf>>,
     pub lean: Rc<Lean>,
+    pub texlab: Rc<TexLab>,
+    pub trail: RefCell<Trail>,
+    pub finder: Rc<Finder>,
+    /// Counts what was asked about names, so that a late answer is known.
+    pub asking: Cell<u64>,
     /// The PDFs that are open for reading.
     pub references: RwSignal<Vec<Rc<Reference>>>,
     pub desk: Desk,
@@ -138,7 +146,12 @@ impl Shell {
         let desk = Desk { views: Rc::new(Views::in_folder(state.folder())), stage: scope.create_rw_signal(None) };
         let sources = Sources::new(state.clone(), scope);
         let folder = sources.folder;
+        let session = scope.create_rw_signal(None);
         let shell = Rc::new(Self {
+            texlab: TexLab::new(state.clone(), scope, sources.clone(), session),
+            trail: RefCell::default(),
+            finder: Finder::new(scope),
+            asking: Cell::default(),
             lean: Lean::new(state.clone(), scope, panes, trouble),
             references: scope.create_rw_signal(Vec::new()),
             frame: Frame::new(scope, preferences.clone(), desk.stage),
@@ -150,7 +163,7 @@ impl Shell {
             stops_over: Stops::default(),
             folder,
             sources,
-            session: scope.create_rw_signal(None),
+            session,
             vanished: scope.create_rw_signal(None),
             candidates: scope.create_rw_signal(Vec::new()),
             projects: Projects::in_folder(state.folder()),
@@ -178,6 +191,7 @@ impl Shell {
             before_settings: Cell::default(),
         });
         shell.hear_of_writes();
+        shell.follow_finder();
         shell.keep_something_in_front();
         shell.remember();
         shell.record_changes();
@@ -589,6 +603,19 @@ impl Shell {
         }
     }
 
+    /// The source that has the keyboard.
+    pub fn source_with_keyboard(&self) -> Option<Rc<SourceView>> {
+        Effect::untrack(|| self.front_source().filter(|_| self.is_in_tabs()))
+    }
+
+    /// Whether the keyboard is in the file in front, or in what belongs to it.
+    pub fn is_in_tabs(&self) -> bool {
+        self.region.get_untracked() == Some(Region::Tabs)
+            && self.frame.popup.with_untracked(Option::is_none)
+            && !self.panes.settings.get_untracked()
+            && Effect::untrack(|| self.tabs_show())
+    }
+
     pub fn session(&self) -> Option<Rc<Session>> {
         self.session.get()
     }
@@ -648,6 +675,9 @@ impl Shell {
             return self.over_key(&over, focused, pressed);
         }
         let is_covered = self.desk.stage.with_untracked(Option::is_some);
+        if !is_covered && self.source_key(focused, pressed) {
+            return true;
+        }
         let key = match &pressed.key {
             Key::Named(key) => return !is_covered && self.named_key(focused, *key, pressed.modifiers),
             Key::Character(key) if pressed.modifiers == Modifiers::CONTROL => key.to_lowercase(),
@@ -761,6 +791,7 @@ impl Shell {
             // Something may have been typed while Lemma ended.
             if shell.may_close() {
                 shell.lean.stop();
+                shell.texlab.retire();
                 Application::quit();
             } else {
                 set(&shell, false);
@@ -840,7 +871,7 @@ impl Shell {
         self.has_paper() && (self.panes.is_lemma_expanded() || self.panes.layout.with(|layout| layout.dock))
     }
 
-    fn pages_show(&self) -> bool {
+    pub fn pages_show(&self) -> bool {
         self.has_paper() && self.panes.layout.with(|layout| layout.pages)
     }
 
@@ -868,6 +899,7 @@ impl Shell {
 
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
     let (closing, keys, focused, unclaimed) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
+    let pressed = shell.clone();
     let (size, is_marked) = (shell.lean.window, shell.is_marked);
     let window = Stack::vertical()
         .children((frame::title_bar(&shell), body(&shell), status_bar(&shell)))
@@ -877,6 +909,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
         .on_event_cont(listener::WindowCloseRequested, move |cx, _| {
             if closing.may_close() {
                 closing.lean.stop();
+                closing.texlab.retire();
             } else {
                 cx.prevent_default();
             }
@@ -891,14 +924,25 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             listener::KeyDown,
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |cx, e| {
+                keys.withdraw(&e.event);
                 let is_ours = keys.shortcut(cx.window_state.focused_view(), &e.event);
-                if is_ours { EventPropagation::Stop } else { EventPropagation::Continue }
+                if !is_ours {
+                    return EventPropagation::Continue;
+                }
+                // What was offered for the text is not what is wanted now.
+                if let Some(source) = Effect::untrack(|| keys.front_source()) {
+                    source.writing.close_menu();
+                }
+                // Floem moves the focus with some of them, even if they go no further.
+                cx.prevent_default();
+                EventPropagation::Stop
             },
         )
         .on_event_with_config(
             listener::PointerDown,
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |_, _| {
+                pressed.asking.set(pressed.asking.get() + 1);
                 is_marked.set(false);
                 EventPropagation::Continue
             },
@@ -1002,11 +1046,12 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
             let shell = shell.clone();
             move |source: Rc<SourceView>| {
                 let (shell, id) = (shell.clone(), source.file.document_id.clone());
+                let front = shell.clone();
                 let shown = Memo::new(move |_| {
-                    open.get() && shell.front_source().is_some_and(|front| front.file.document_id == id)
+                    open.get() && front.front_source().is_some_and(|front| front.file.document_id == id)
                 });
                 Stack::new()
-                    .children(source::view(source, shown))
+                    .children(source::view(&shell, source, shown))
                     .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
             }
         })
@@ -1064,7 +1109,7 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
             .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0));
         let edge = shell.edge(Region::Tabs);
         let column = Stack::vertical()
-            .children((start::no_main_strip(&shell), tabs(&shell), views))
+            .children((start::no_main_strip(&shell), tabs(&shell), finder::view(&shell), views))
             .style(|s| s.size_full().min_width(0.0));
         shell.region(Region::Tabs, column).style(move |s| {
             let s = s.sheet(theme::surface()).border_color(edge()).flex_grow(1.0).flex_basis(0.0);

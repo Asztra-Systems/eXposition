@@ -39,6 +39,27 @@ pub fn path_to_uri(path: &Path) -> String {
     uri
 }
 
+/// The same for TexLab, which compares URIs letter by letter with those it makes
+/// itself (`C:\A (b)` → `file:///C:/A%20(b)`). It never writes `[`, `]` or `^` in
+/// a way that it would accept from others, so a path with these is known to it
+/// only while the file is open.
+pub fn path_to_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let (start, rest) = match text.strip_prefix("//") {
+        Some(shared) => ("file://", shared),
+        None => ("file:///", text.trim_start_matches('/')),
+    };
+    let mut url = start.to_owned();
+    for b in rest.bytes() {
+        if b.is_ascii_graphic() && !br##"#%?"<>`{}[]^|"##.contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
 /// Decode a `file:` URI into a local path. Returns `None` for other schemes,
 /// invalid percent-encoding, or non-UTF-8 paths.
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {

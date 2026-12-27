@@ -1,32 +1,21 @@
-//! The process of a language server, and the reading of what it writes.
-//!
-//! Three threads serve its pipes. Everything is read into what it means there,
-//! since an answer can be megabytes long and the interface should not wait.
+//! How Lean's language server is started, and the reading of what it writes.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{self, BufReader, Read, Write};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::thread;
-use std::time::Duration;
+use std::io;
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde_json::Value;
 use serde_json::value::RawValue;
-use serde_json::{Value, json};
 
-use super::frames;
 use super::names;
 use super::positions::Span;
 use super::project::Project;
 use super::session::{Completion, INITIALIZE, Incoming, Place, Query, Reply, Severity};
 use super::uri;
-use crate::os::Family;
-
-fn hold<T: ?Sized>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
-}
+use crate::server::{Said, Server, hold};
 
 /// What was asked under each number, which tells how to read the answer.
 #[derive(Clone, Default)]
@@ -42,43 +31,21 @@ impl Expected {
     }
 }
 
-/// What arrived and was not looked at yet.
-#[derive(Clone)]
-pub struct Inbox {
-    waiting: Arc<Mutex<Vec<Incoming>>>,
-    wake: Arc<Mutex<dyn Fn() + Send>>,
-}
+pub type Inbox = crate::server::Inbox<Incoming>;
 
-impl Inbox {
-    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
-        Self { waiting: Arc::default(), wake: Arc::new(Mutex::new(wake)) }
-    }
-
-    pub fn take(&self) -> Vec<Incoming> {
-        std::mem::take(&mut *hold(&self.waiting))
-    }
-
+impl Said for Incoming {
     /// Lean reports its progress hundreds of times in a moment. A report that
     /// nobody read yet is replaced by the next one of the same file.
-    pub fn put(&self, incoming: Incoming) {
-        let was_empty = {
-            let mut waiting = hold(&self.waiting);
-            let was_empty = waiting.is_empty();
-            match &incoming {
-                Incoming::Progress { uri, .. } => {
-                    waiting.retain(|other| !matches!(other, Incoming::Progress { uri: of, .. } if of == uri));
-                }
-                Incoming::Messages { uri, .. } => {
-                    waiting.retain(|other| !matches!(other, Incoming::Messages { uri: of, .. } if of == uri));
-                }
-                _ => {}
-            }
-            waiting.push(incoming);
-            was_empty
-        };
-        if was_empty {
-            hold(&self.wake)();
+    fn replaces(&self, earlier: &Self) -> bool {
+        match (self, earlier) {
+            (Self::Progress { uri, .. }, Self::Progress { uri: of, .. })
+            | (Self::Messages { uri, .. }, Self::Messages { uri: of, .. }) => uri == of,
+            _ => false,
         }
+    }
+
+    fn ended(last_words: String) -> Self {
+        Self::Ended(last_words)
     }
 }
 
@@ -154,13 +121,6 @@ struct Envelope<'a> {
     #[serde(borrow)]
     result: Option<&'a RawValue>,
     error: Option<Refusal>,
-}
-
-/// What tells a request of the server from its other messages.
-#[derive(Deserialize)]
-struct Request {
-    id: Option<Value>,
-    method: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -246,91 +206,17 @@ struct Suggestion<'a> {
     tags: Vec<u8>,
 }
 
-pub struct Server {
-    process: u32,
-    to: mpsc::Sender<Vec<u8>>,
-    /// Told when the process has ended.
-    ended: mpsc::Receiver<()>,
-    /// The server and its workers, which end with this.
-    _family: Family,
-}
-
-impl Server {
-    pub fn start(project: &Project, expected: Expected, inbox: Inbox) -> io::Result<(Self, mpsc::Sender<Vec<u8>>)> {
-        let mut command = Command::new(&project.lake);
-        command.arg("serve").current_dir(&project.root);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let family = Family::new()?;
-        let mut child = command.spawn()?;
-        if let Err(error) = family.adopt(&child) {
-            let _ = child.kill();
-            return Err(error);
-        }
-        let process = child.id();
-        let (Some(mut input), Some(output), Some(mut errors)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err(io::Error::other("the language server has no pipes"));
-        };
-        let (to, queue) = mpsc::channel::<Vec<u8>>();
-        thread::spawn(move || {
-            for message in queue {
-                if input.write_all(&message).and_then(|()| input.flush()).is_err() {
-                    break;
-                }
-            }
-        });
-        let last_words = thread::spawn(move || {
-            let mut said = Vec::new();
-            let _ = errors.read_to_end(&mut said);
-            String::from_utf8_lossy(&said).trim().to_owned()
-        });
-        let (gone, ended) = mpsc::channel();
-        let answers = to.clone();
-        thread::spawn(move || {
-            let mut output = BufReader::new(output);
-            // A message that makes no sense ends the conversation like the end
-            // of the process.
-            while let Ok(Some(body)) = frames::read(&mut output) {
-                let Ok(request) = serde_json::from_slice::<Request>(&body) else { break };
-                if let (Some(id), Some(_)) = (request.id, request.method) {
-                    // The server offers to watch files or wants views redrawn.
-                    let _ = answers.send(frames::encode(&json!({ "jsonrpc": "2.0", "id": id, "result": null })));
-                }
-                match decode(&body, &expected) {
-                    Ok(Some(incoming)) => inbox.put(incoming),
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = gone.send(());
-            inbox.put(Incoming::Ended(last_words.join().unwrap_or_default()));
-        });
-        Ok((Self { process, to: to.clone(), ended, _family: family }, to))
-    }
-
-    pub fn id(&self) -> u32 {
-        self.process
-    }
-
-    /// Ask it to end, and make it if it takes longer than `limit`.
-    pub fn stop(self, limit: Duration) {
-        let _ = self.to.send(frames::encode(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "shutdown" })));
-        let _ = self.to.send(frames::encode(&json!({ "jsonrpc": "2.0", "method": "exit" })));
-        let _ = self.ended.recv_timeout(limit);
-    }
+/// Start the project's server, with a channel for what is written to it.
+pub fn start(project: &Project, expected: Expected, inbox: Inbox) -> io::Result<(Server, mpsc::Sender<Vec<u8>>)> {
+    let mut command = Command::new(&project.lake);
+    command.arg("serve").current_dir(&project.root);
+    Server::start(command, inbox, move |body| decode(body, &expected))
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::super::positions::Position;
     use super::*;
 

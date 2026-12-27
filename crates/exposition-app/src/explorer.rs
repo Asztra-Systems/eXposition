@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use exposition_workspace::project::{self, Entry, Kind};
+use floem::context::EventCx;
 use floem::event::EventPropagation;
 use floem::kurbo::Point;
 use floem::prelude::*;
@@ -474,7 +475,12 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     let list_id = list.id();
     let (keys, around) = (shell.clone(), shell.clone());
     let scroll = quiet_scroll(Scroll::new(list)).style(|s| s.size_full());
-    let area = Stack::new()
+    let area = Stack::new();
+    let area_id = area.id();
+    // A press goes to what is inside first, and Floem tells what gained the
+    // keyboard before what lost it. So neither is taken at its word.
+    let follow = move |cx: &EventCx| has_keyboard.set(cx.window_state.is_focus_within(area_id));
+    let area = area
         .children(scroll)
         .on_event(listener::KeyDown, move |_, e| {
             // A name that is being typed gets its own keys.
@@ -487,15 +493,15 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                 around.entry_menu(None, at + e.state.logical_point().to_vec2());
             }
         })
-        .on_event_cont(listener::FocusGained, move |_, _| has_keyboard.set(true))
-        .on_event_cont(listener::FocusLost, move |_, _| has_keyboard.set(false))
+        .on_event_cont(listener::FocusGained, move |cx, _| follow(cx))
+        .on_event_cont(listener::FocusLost, move |cx, _| follow(cx))
         .accessible_role(floem::accesskit::Role::Tree)
         .accessible_label("Files")
         .style(|s| {
             s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0).padding_horiz(6.0).keyboard_navigable()
         });
-    shell.tree_area.set(Some(area.id()));
-    shell.set_stop(Region::Files, area.id());
+    shell.tree_area.set(Some(area_id));
+    shell.set_stop(Region::Files, area_id);
     let empty = Label::new("This folder is empty.").style(move |s| {
         let is_empty = listed.with(|rows| rows.is_empty()) && folder.with(Option::is_some);
         s.color(theme::subtle()).padding_horiz(16.0).padding_vert(4.0).apply_if(!is_empty, |s| s.hide())
