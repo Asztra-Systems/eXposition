@@ -199,6 +199,8 @@ pub struct Reader {
     docked_view: Cell<Option<ViewId>>,
     full_view: Cell<Option<ViewId>>,
     saving: Cell<u64>,
+    /// Where to begin in the first document.
+    start: Cell<Option<Place>>,
 }
 
 impl Reader {
@@ -263,6 +265,7 @@ impl Reader {
             docked_view: Cell::new(None),
             full_view: Cell::new(None),
             saving: Cell::new(0),
+            start: Cell::new(None),
         });
         let this = Rc::downgrade(&reader);
         scope.create_effect(move |_| {
@@ -359,6 +362,10 @@ impl Reader {
             let spot = self.host().carry(&old.document, document, here.spot);
             let same = Spot { page: here.spot.page.min(last), ..here.spot };
             return Place { spot: spot.unwrap_or(same), aimed: here.aimed.min(last), ..here };
+        }
+        if let Some(start) = self.start.get() {
+            let page = start.spot.page.min(last);
+            return Place { spot: Spot { page, ..start.spot }, aimed: start.aimed.min(last), ..start };
         }
         let middle = document.sizes.first().map_or(0.0, |size| size.0 / 2.0);
         let start = Place { spot: Spot { page: 0, x: middle, y: -MARGIN }, aimed: 0, ..self.place() };
@@ -891,8 +898,19 @@ impl Reader {
 
     // Full screen
 
+    /// Begin where another reader is.
+    pub fn start_like(&self, other: &Self) {
+        self.start.set(Some(Place { is_full: false, ..other.place() }));
+    }
+
+    /// Whether these pages may fill the screen. Those that are only looked at stay
+    /// where it says what they are.
+    pub fn can_be_full(&self) -> bool {
+        !self.desk.views.is_nowhere()
+    }
+
     pub fn enter_full(self: &Rc<Self>) {
-        let is_taken = self.desk.stage.with_untracked(Option::is_some);
+        let is_taken = self.desk.stage.with_untracked(Option::is_some) || !self.can_be_full();
         if is_taken || self.is_full() || self.shown.with_untracked(Option::is_none) {
             return;
         }
@@ -923,6 +941,11 @@ impl Reader {
     }
 
     // Keyboard focus
+
+    /// What has the keyboard while the pages have it.
+    pub fn view(&self) -> Option<ViewId> {
+        self.canvas()
+    }
 
     fn canvas(&self) -> Option<ViewId> {
         if self.is_full() { self.full_view.get() } else { self.docked_view.get() }

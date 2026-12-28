@@ -400,7 +400,7 @@ impl Reader {
     }
 
     /// Put away what lies over the pages, the last first.
-    pub(super) fn escape(self: &Rc<Self>) -> bool {
+    pub fn escape(self: &Rc<Self>) -> bool {
         if self.panel.get_untracked().is_some() {
             self.panel.set(None);
             self.focus();

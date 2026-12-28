@@ -77,6 +77,9 @@ impl Shell {
             Naming::NewFile(folder) => project.new_file(folder, name),
             Naming::NewFolder(folder) => project.new_folder(folder, name),
         };
+        if let (Ok(path), Naming::NewFile(_), Some(timeline)) = (&made, &naming, self.state.tracked()) {
+            self.state.note_gap(timeline.made(path));
+        }
         let path = match made {
             Ok(path) => path,
             Err(error) => return self.trouble.set(Some(error.to_string())),
@@ -194,8 +197,13 @@ impl Shell {
         let own: Vec<PathBuf> = kept.iter().map(|one| one.file.path()).collect();
         kept.iter().for_each(|one| one.file.leave());
         self.texlab.retire();
+        let timeline = self.state.tracked();
         let done = project.reserve(&self.state, path, &own).and_then(|locks| {
+            let _alone = timeline.as_ref().map(|timeline| timeline.arrange());
             let done = project.relocate(path, folder, name);
+            if let (Ok(to), Some(timeline)) = (&done, &timeline) {
+                self.state.note_gap(timeline.moved(path, to));
+            }
             drop(locks);
             done
         });
@@ -369,8 +377,20 @@ impl Shell {
             shell.deleted(&home, &gone, &open, result);
         });
         let path = path.to_path_buf();
+        let (state, paper) = (self.state.clone(), self.paper_id());
         std::thread::spawn(move || {
+            let timeline = state.tracked();
+            // What goes is kept first, as it is now.
+            if let Some(timeline) = &timeline {
+                let inputs = paper.map(|paper| state.inputs_of(&paper)).unwrap_or_default();
+                state.note_gap(timeline.observe(&inputs, || false));
+            }
+            let alone = timeline.as_ref().map(|timeline| timeline.arrange());
             let result = Project { root: &root }.recycle(&path);
+            if let Some(timeline) = timeline.as_ref().filter(|_| path.symlink_metadata().is_err()) {
+                state.note_gap(timeline.removed(&path));
+            }
+            drop(alone);
             drop(locks);
             done(result);
         });

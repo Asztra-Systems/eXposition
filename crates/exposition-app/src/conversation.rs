@@ -364,6 +364,7 @@ impl Conversation {
     /// that the passage changed.
     fn ask(&self, prompt: String, passage: Option<runs::Passage>, range: Result<Option<Range<usize>>, ()>) {
         let mut run = Run::new(&self.paper.path(), prompt, passage);
+        run.project = self.state.tracked().map(|timeline| timeline.root.clone());
         let changed = "That passage has changed since you selected it. Select it again on the current pages, then \
                        ask once more.";
         if range.is_err() {
@@ -393,6 +394,18 @@ impl Conversation {
         let run = response.run.with_untracked(|run| run.id.clone());
         self.lean.give_up(&run);
         self.link.send(ToLemma::Stop { run });
+    }
+
+    /// Stop whatever Lemma is at.
+    pub fn stop_all(&self) {
+        let open: Vec<Rc<Response>> = self.messages.with_untracked(|messages| {
+            let runs = messages.iter().filter_map(|(_, message)| match message {
+                Message::Response(response) => Some(response.clone()),
+                _ => None,
+            });
+            runs.filter(|response| response.run.with_untracked(|run| run.end.is_none())).collect()
+        });
+        open.iter().for_each(|response| self.stop(response));
     }
 
     /// Start Lemma again after it was lost. Nothing is sent again.

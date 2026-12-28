@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use exposition_workspace::changes::{AppliedChange, ChangeLog, ChangeSet, Proposal, Rejection, Splice, TextSource};
 use exposition_workspace::files::{self, ContentHash, FileError, SaveTracker};
+use exposition_workspace::history::Author;
+use exposition_workspace::history::capture::Save;
 use exposition_workspace::runs::{Edit, EditError, Standing};
 use exposition_workspace::state::{Lock, PaperId, State, StateError, Typesetting};
 use floem::prelude::*;
@@ -95,6 +97,7 @@ struct OnDisk {
 
 pub struct OpenFile {
     path: RefCell<PathBuf>,
+    /// The document makes every line end like this.
     pub line_ending: &'static str,
     /// What the file owns lives as long as this scope, whichever views come
     /// and go.
@@ -102,7 +105,7 @@ pub struct OpenFile {
     /// Names this document, whose revisions count from zero, to Lemma.
     pub document_id: String,
     document: Rc<TextDocument>,
-    bom: bool,
+    bom: Cell<bool>,
     state: Arc<State>,
     /// Keeps Lemma and other windows from writing the file while it is open
     /// here. A file that is only read has none.
@@ -116,6 +119,9 @@ pub struct OpenFile {
     versions: RefCell<Vec<(ContentHash, u64)>>,
     responses: RefCell<Vec<RwSignal<ChangeSet>>>,
     unrecorded: RefCell<Option<Unrecorded>>,
+    /// Who edits just now, and who did since the last save began.
+    editing: Cell<Author>,
+    edited_by: RefCell<Vec<Author>>,
     on_edit: RefCell<Option<OnEdit>>,
     on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
@@ -157,7 +163,7 @@ impl OpenFile {
             scope,
             document_id: format!("{}-{}-{}", std::process::id(), PaperId::of(path).key, next_number()),
             document: document.clone(),
-            bom: file.bom,
+            bom: Cell::new(file.bom),
             state,
             lock: RefCell::new(lock),
             log: RefCell::default(),
@@ -166,6 +172,8 @@ impl OpenFile {
             versions: RefCell::new(vec![(file.hash, 0)]),
             responses: RefCell::default(),
             unrecorded: RefCell::default(),
+            editing: Cell::new(Author::You),
+            edited_by: RefCell::default(),
             on_edit: RefCell::default(),
             on_saving: RefCell::default(),
             on_written: RefCell::default(),
@@ -334,6 +342,7 @@ impl OpenFile {
             response.update(|changes| changes.follow(&splices, &RopeSource(&after)));
         }
         self.saves.borrow_mut().edited(revision);
+        self.edited_by_also(&[self.editing.get()]);
         if let Some(edited) = &*self.on_edit.borrow() {
             edited(&splices, &String::from(&after));
         }
@@ -342,6 +351,20 @@ impl OpenFile {
             self.save_state.set(SaveState::Unsaved);
             self.schedule_save();
         }
+    }
+
+    /// Make edits that are not the researcher's.
+    fn edit_as(&self, author: Author, edit: impl FnOnce()) {
+        let before = self.editing.replace(author);
+        edit();
+        self.editing.set(before);
+    }
+
+    fn edited_by_also(&self, authors: &[Author]) {
+        let mut by = self.edited_by.borrow_mut();
+        by.extend(authors);
+        by.sort();
+        by.dedup();
     }
 
     /// Keep the changes of a response up to date with every edit from now on.
@@ -366,7 +389,7 @@ impl OpenFile {
             // An edit made just now may have moved the next target.
             let range = self.log.borrow().translate(range, revision).expect("the targets do not overlap");
             let selection = Selection::region(range.start, range.end, CursorAffinity::Backward);
-            self.document.edit_single(selection, &edit.after, EditType::Other);
+            self.edit_as(Author::Lemma, || self.document.edit_single(selection, &edit.after, EditType::Other));
             response.update(|changes| changes.applied(edit, range.start..range.start + edit.after.len()));
         }
         Ok(())
@@ -459,17 +482,24 @@ impl OpenFile {
         }
         let Some(revision) = self.saves.borrow_mut().begin() else { return };
         self.announce(Saving::Begins);
-        let (text, bom) = (self.text.borrow().clone(), self.bom);
+        let (text, bom) = (self.text.borrow().clone(), self.bom.get());
+        let by = self.edited_by.take();
         let on_disk = self.on_disk.clone();
         let (state, edit) = (self.state.clone(), self.edit_to_record());
         let recorded = edit.is_some();
         let file = self.clone();
-        let finished = self.scope.create_sender(move |result| file.saved(revision, recorded, result));
+        let own = by.clone();
+        let finished = self.scope.create_sender(move |result| {
+            if !matches!(result, Some(Ok(_))) {
+                file.edited_by_also(&own);
+            }
+            file.saved(revision, recorded, result);
+        });
         std::thread::spawn(move || {
             let text: Arc<str> = Arc::from(String::from(&text));
             let mut disk = lock(&on_disk);
             let is_late = disk.is_away || disk.revision > revision;
-            let result = (!is_late).then(|| write(&state, &text, bom, &mut disk, revision, edit));
+            let result = (!is_late).then(|| write(&state, (&text, bom), &mut disk, revision, by, edit));
             drop(disk);
             finished(result.map(|result| result.map(|hash| (text, hash))));
         });
@@ -545,7 +575,8 @@ impl OpenFile {
         let recorded = edit.is_some();
         self.announce(Saving::Begins);
         // Waits for a save that is running.
-        let result = write(&self.state, &text, self.bom, &mut lock(&self.on_disk), revision, edit);
+        let by = self.edited_by.take();
+        let result = write(&self.state, (&text, self.bom.get()), &mut lock(&self.on_disk), revision, by.clone(), edit);
         match result {
             Ok(hash) => {
                 self.saves.borrow_mut().settled(revision);
@@ -553,6 +584,7 @@ impl OpenFile {
                 true
             }
             Err(error) => {
+                self.edited_by_also(&by);
                 self.not_saved(&error);
                 false
             }
@@ -597,9 +629,42 @@ impl OpenFile {
         self.save_state.set(SaveState::Unsaved);
         if take_theirs {
             let len = self.text.borrow().len();
-            self.document.edit_single(Selection::region(0, len, CursorAffinity::Backward), &file.text, EditType::Other);
+            let all = Selection::region(0, len, CursorAffinity::Backward);
+            self.edit_as(Author::External, || self.document.edit_single(all, &file.text, EditType::Other));
         }
         self.save();
+    }
+
+    /// Take over what a restore wrote, as one edit that can be undone. The caller
+    /// had the file `leave` before. False if this document cannot become that text,
+    /// because its lines end otherwise; then the file has to be opened again.
+    pub fn restored(self: &Rc<Self>, bytes: &[u8]) -> bool {
+        let Some(file) = files::decode(bytes.to_vec()) else { return false };
+        let before = self.text();
+        let (range, new) = difference(&before, &file.text);
+        let other =
+            if self.line_ending == "\n" { new.contains('\r') } else { new.replace("\r\n", "").contains(['\r', '\n']) };
+        if other {
+            return false;
+        }
+        if range.start != range.end || !new.is_empty() {
+            let selection = Selection::region(range.start, range.end, CursorAffinity::Backward);
+            self.edit_as(Author::Restored, || self.document.edit_single(selection, new, EditType::Other));
+        }
+        if let Some((timer, _)) = self.autosave.take() {
+            timer.cancel();
+        }
+        let revision = self.revision.get_untracked();
+        {
+            let mut disk = lock(&self.on_disk);
+            (disk.hash, disk.revision, disk.is_away) = (file.hash, revision, false);
+        }
+        self.bom.set(file.bom);
+        self.edited_by.take();
+        self.saves.borrow_mut().settled(revision);
+        self.versions.borrow_mut().push((file.hash, revision));
+        self.save_state.set(SaveState::Saved);
+        true
     }
 }
 
@@ -617,32 +682,52 @@ fn lock(on_disk: &Mutex<OnDisk>) -> MutexGuard<'_, OnDisk> {
     on_disk.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The one stretch in which two texts differ, and what the second has there.
+fn difference<'a>(before: &str, after: &'a str) -> (std::ops::Range<usize>, &'a str) {
+    let pairs = |(one, other): &(char, char)| one == other;
+    let same = |pairs: &mut dyn Iterator<Item = (char, char)>| pairs.map(|(sign, _)| sign.len_utf8()).sum::<usize>();
+    let mut start = same(&mut before.chars().zip(after.chars()).take_while(pairs));
+    if before[..start].ends_with('\r') {
+        start -= 1;
+    }
+    let (old, new) = (&before[start..], &after[start..]);
+    let mut end = same(&mut old.chars().rev().zip(new.chars().rev()).take_while(pairs));
+    if old[old.len() - end..].starts_with('\n') {
+        end -= 1;
+    }
+    (start..before.len() - end, &new[..new.len() - end])
+}
+
 /// Write the text if the file still is what it was when `on_disk` was taken,
-/// and put the edit of Lemma's that it holds on record.
+/// put the edit of Lemma's that it holds on record, and keep both texts in the
+/// history.
 fn write(
     state: &State,
-    text: &str,
-    bom: bool,
+    (text, bom): (&str, bool),
     on_disk: &mut OnDisk,
     revision: u64,
+    mut by: Vec<Author>,
     edit: Option<(String, Vec<AppliedChange>)>,
 ) -> Result<ContentHash, FileError> {
     let (path, before) = (on_disk.path.clone(), on_disk.hash);
     let save = || files::save(&path, text, bom, before);
-    let Some((run, changes)) = edit else {
-        on_disk.hash = save()?;
-        on_disk.revision = revision;
-        return Ok(on_disk.hash);
-    };
     let after = ContentHash::of(&files::encode(text, bom));
-    let edit = Edit { run, standing: Standing::Writing, before, after, changes };
-    on_disk.hash = match state.save_edit(&edit, save) {
-        Ok(hash) => hash,
-        Err(EditError::File(error)) => return Err(error),
-        // Without a record the text is saved all the same.
-        Err(EditError::State(_)) if files::load(&path).is_ok_and(|file| file.hash == after) => after,
-        Err(EditError::State(_)) => save()?,
-    };
+    if by.is_empty() {
+        by.push(Author::You);
+    }
+    let run = edit.as_ref().map(|(run, _)| run.clone());
+    let kept = Save { path: path.clone(), before, after, by, run };
+    on_disk.hash = state.save_kept(state.tracked().as_deref(), &kept, (text, bom), || {
+        let Some((run, changes)) = edit else { return save() };
+        let edit = Edit { run, standing: Standing::Writing, before, after, changes };
+        match state.save_edit(&edit, save) {
+            Ok(hash) => Ok(hash),
+            Err(EditError::File(error)) => Err(error),
+            // Without a record the text is saved all the same.
+            Err(EditError::State(_)) if files::load(&path).is_ok_and(|file| file.hash == after) => Ok(after),
+            Err(EditError::State(_)) => save(),
+        }
+    })?;
     on_disk.revision = revision;
     Ok(on_disk.hash)
 }

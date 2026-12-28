@@ -68,6 +68,34 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Keep two projects apart; ask before a message to Lemma is left behind | Test, driven |
 | Find a project that was moved, or take it off the list | Driven |
 
+### Version history
+
+Checked with a manuscript of four files, the sample paper, and a small Lean project without a paper. "Simulated" means that the failure was brought about on purpose: a trigger in the database that refuses to write, or the window ended by force while a restore was held after its first file.
+
+| Capability | Checked by |
+|---|---|
+| Keep the project as it was found before the first write, and one version for each stretch of writing | Test, driven |
+| Give Lemma's edit a version of its own, after one with what you typed before it | Test, driven |
+| Do the same when no window is open | Process test |
+| Tell you, Lemma and other programs apart, and say Unknown after a gap | Test, driven |
+| Name a version, rename it, remove the name; a second name for the same state does not replace the first | Test; naming driven |
+| Look at a version, compare it and copy from it: same files to the byte, tabs, unsent message, hidden source and page 4 at 80% afterwards | Test, driven |
+| Typeset a version from its own files, with the figure and bibliography it had; name what is missing and not take it from today | Test |
+| Show the files and the reason when LaTeX is missing or the source is broken | Test; without LaTeX driven |
+| Keep a compiled PDF byte for byte through a restart; keep none unless asked | Test, driven |
+| Restore one file, go back after a restart, and restore the whole project, each with one build | Test, driven, by the hashes of all files |
+| Restore into an open file as one step for undo | Test |
+| Leave files alone that were made later, and offer a new folder | Test, driven |
+| Refuse when a file changed after the question, and ask again with the new list | Test |
+| Restore nothing while Lemma works; wait or stop it | Test, driven |
+| Say what was cut short after the window ended in the middle of a restore; go back, or do it again | Test, driven (simulated) |
+| Not take a file for deleted that another program holds for a moment | Test |
+| Stop typesetting a version when another is chosen or the history is closed, with the live pages untouched | Test, driven with a slow bibliography |
+| Go on editing and saving when the history cannot be written, say so once, and refuse to restore | Test, driven (simulated) |
+| Thin out by age and stay below the ceiling, keeping what has a name, the newest and what a restore replaced | Test with a clock that is set |
+| Work with a project that has no paper | Test, driven |
+| Reach everything in the history with Tab and the arrow keys | Driven |
+
 ### Typesetting and export
 
 Checked with generated papers: 90 pages of text; 100 pages with 400 displayed formulas and TikZ figures; a manuscript of several files; and two with 200 citations each, one for BibTeX and one for Biber. All with TeX Live 2026 as TinyTeX installs it. The ordinary build was tried with small papers of several files, also with spaces and accents in the names of folders, chapters and figures.
@@ -264,6 +292,18 @@ On 25 December the 90-page paper was timed again, seven rebuilds at a time and i
 
 Reading, measured on 26 December 2026 with a development build on the same machine: while the wheel went through all 90 pages of the atlas as fast as it could, eight times in a row, the window never took longer than 30 ms to answer. The window then held about 0.8 GB, against 0.6 GB with only a small manuscript open, and did not grow after the third time.
 
+The version history, on 27 December. The same papers, eight edits each, with this version, which keeps the history, against the figures above: 0.11, 0.47, 0.60, 0.32 and 0.98 s, with one build for each edit and the same memory. A window at rest wrote nothing to the history in 20 seconds and used no more of the processor with the history open than without.
+
+What 500 small changes take, measured by a test in a development build:
+
+| | One file of 327 kB | One chapter of 26 kB among forty |
+|---|---|---|
+| All versions, as if copied | 162 MB | 404 MB |
+| Room on the disk | 2.8 MB | 1.9 MB |
+| After thinning | 1.8 MB | 1.4 MB |
+| Before a save | 0.3 ms | 0.7 ms |
+| After a save | 0.5 ms | 0.3 ms |
+
 Panes and typing, measured on 26 December with development builds of the version before and this one, by the processor time of the window: a key in the 8-page test paper took 2 to 17 ms in both, depending on when a build ran. A step of resizing the window took 47 to 50 ms before and 42 to 65 ms now.
 
 The conversation, on the same machine and on 26 December with a development build. The screen shows 164 frames in a second. Both columns are measured for the window's process alone: processor time as a share of one processor, and the time the graphics card (RTX 5070 Ti) worked for it, by the counters of Windows. The card runs at a low clock under so little load, so its share says little about other cards.
@@ -384,6 +424,17 @@ The window held about 0.4 GB.
 - eXposition has no dialog for printing of its own. If your PDF program has no command for it, as browsers do not, the pages open there.
 - The archive of the sources holds what the last run read. A file that is only used under a condition that was not met is not in it.
 
+**Version history**
+- It is on this computer only and is no backup.
+- What was typed and not yet saved is in no version. Autosave writes about every two seconds at the latest while you type.
+- What another program did is known only when eXposition looks: several of its changes may be one version, and what it changed and changed back is not seen.
+- Of figures over 8 MB, sources over 16 MB, and figures and data beyond 128 MB in one version, only the names are kept. Of a project, 20,000 files are looked at.
+- Pages of a version are typeset by the LaTeX of today and can differ from those of that day, unless they were preserved. This needs a data folder whose path has only ASCII letters, with pdfLaTeX and XeLaTeX of TeX Live.
+- After a project was moved or renamed outside eXposition, its history begins anew. The one before belongs to the old path and comes back with it.
+- It cannot be seen in the window how much room the history takes, and single versions cannot be deleted.
+- Versions of two projects cannot be compared, nor two earlier versions with each other. There are no branches, and nothing is merged.
+- Restoring brings back text and figures, not the conversation with Lemma.
+
 **Reading**
 - Nothing can be written on a PDF: no highlights, notes or forms.
 - A scanned page has no text to search or select. There is no text recognition.
@@ -430,6 +481,8 @@ The window held about 0.4 GB.
 - Screen readers. Controls and messages have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
 - Other versions of TexLab than 5.26.0.
+- The version history over weeks of real work, in projects with thousands of files, and with large figures. The passing of time was simulated.
+- A disk that is really full, and a power failure in the middle of a restore.
 - MiKTeX, and TeX Live other than 2026.
 - Making an index. MakeIndex is not installed on the machine used; only going on without it was tried.
 - Printing on paper, and handing pages to a program that prints by itself.

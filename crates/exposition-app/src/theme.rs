@@ -26,6 +26,17 @@ thread_local! {
     // These belong to no view, so that they outlive every one.
     static APPEARANCE: RwSignal<Appearance> = Scope::new().create_rw_signal(Appearance::default());
     static CODE: RwSignal<usize> = Scope::new().create_rw_signal(CODE_SIZE);
+    static BY_KEY: RwSignal<bool> = Scope::new().create_rw_signal(false);
+}
+
+/// The keyboard is used to get around, so it shows where it is. Floem knows this
+/// only of its own steps, and here most are taken by the window.
+pub fn set_by_key(is_by_key: bool) {
+    BY_KEY.with(|now| {
+        if now.get_untracked() != is_by_key {
+            now.set(is_by_key);
+        }
+    });
 }
 
 pub fn appearance() -> Appearance {
@@ -249,7 +260,9 @@ impl StyleExt for Style {
     }
 
     fn focus_ring(self) -> Self {
-        self.focus_visible(|s| s.outline(2.0).outline_color(focus()))
+        let ring = |s: Self| s.outline(2.0).outline_color(focus());
+        let is_by_key = BY_KEY.with(|now| now.get());
+        self.focus_visible(ring).apply_if(is_by_key, |s| s.focus(ring))
     }
 
     fn icon(self, size: f64) -> Self {

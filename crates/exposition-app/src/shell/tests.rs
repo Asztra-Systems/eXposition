@@ -9,6 +9,7 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod past;
 mod projects;
 mod typesetting;
 

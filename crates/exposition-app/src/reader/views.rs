@@ -34,17 +34,31 @@ pub fn is_same(one: &Path, other: &Path) -> bool {
 }
 
 pub struct Views {
-    file: PathBuf,
+    /// Nothing for readers whose places are not worth keeping.
+    file: Option<PathBuf>,
 }
 
 impl Views {
     pub fn in_folder(folder: &Path) -> Self {
-        Self { file: folder.join("reading.json") }
+        Self { file: Some(folder.join("reading.json")) }
+    }
+
+    /// For pages that are only looked at. Nothing is kept of them.
+    pub fn nowhere() -> Self {
+        Self { file: None }
+    }
+
+    pub fn is_nowhere(&self) -> bool {
+        self.file.is_none()
     }
 
     /// The last one is the latest. An entry that cannot be read is left out.
     fn all(&self) -> Vec<Left> {
-        let read = fs::read(&self.file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let read = self
+            .file
+            .as_ref()
+            .and_then(|file| fs::read(file).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let entries: Vec<serde_json::Value> = read.unwrap_or_default();
         entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect()
     }
@@ -56,12 +70,13 @@ impl Views {
     /// Another window may have written since, so only this entry changes. A
     /// place that cannot be saved is not worth a message.
     pub fn save(&self, path: &Path, fingerprint: &str, place: Place) {
+        let Some(file) = &self.file else { return };
         let mut all = self.all();
         all.retain(|left| !is_same(&left.path, path));
         all.push(Left { path: path.to_path_buf(), fingerprint: fingerprint.to_owned(), place });
         all.drain(..all.len().saturating_sub(KEPT));
         let Ok(bytes) = serde_json::to_vec(&all) else { return };
-        replace(&self.file, &bytes);
+        replace(file, &bytes);
     }
 }
 

@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. Some of it needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. Some of it needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -42,7 +42,7 @@ The first build compiles Floem and takes a few minutes. Later builds take second
 
 Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
 
-Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder.
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the earlier versions of your projects, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder. To remove only the earlier versions, of all projects, quit and delete `history.db` and the files whose names begin with it.
 
 eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read.
 
@@ -56,6 +56,16 @@ eXposition compiles the papers it opens, and Lean runs code from the projects wh
 6. Press Ctrl+Q. Start `exposition.exe` again and press **Resume**: the same tabs are open, with the caret, the open folders and the page where they were.
 
 A folder you already have is opened with **Open folder**. Nothing is added to it.
+
+## Go back to an earlier version
+
+1. Open a paper and press Ctrl+Shift+H. Click **Name…** beside **Now**, call it `Before the rewrite`, and press Escape.
+2. Change two files of the paper.
+3. Press Ctrl+Shift+H and choose **Before the rewrite**. Its pages appear, typeset from its own files. **Compare with now** puts today's beside them.
+4. Choose **Files**, then one of the two files, then **Restore file…**. You see what is replaced before anything is written. The other file stays as it is.
+5. Choose the newest **Before restore** and **Restore version…**: your changes are back.
+
+Text that you delete from a project stays in its history for a while. [What it does](docs/functionality.md#where-it-is-and-how-much-is-kept) says for how long, and how to be rid of it.
 
 ## Write with references
 

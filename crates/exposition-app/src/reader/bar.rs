@@ -16,8 +16,8 @@ use super::placement::{Fit, Layout, Placement, Spot};
 use super::{LANDING, Panel, Reader, Shown};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    self, file_icon, icon, icon_button, icon_button_of, icon_of, menu_row, menu_rule, press_button, quiet_scroll,
-    spacer, text, with_tip,
+    self, file_icon, icon, icon_button, icon_button_of, icon_of, maybe, menu_row, menu_rule, press_button,
+    quiet_scroll, spacer, text, with_tip,
 };
 
 /// All headings are open at first when there are no more than these.
@@ -140,7 +140,8 @@ pub fn controls<W: Fn() -> f64 + Copy + 'static>(reader: &Rc<Reader>, width: W) 
             move || reader.toggle_full(),
         )
     };
-    let full = Stack::new().children(full).style(move |s| s.apply_if(!wide(460.0), |s| s.hide()));
+    let can_be_full = reader.can_be_full();
+    let full = Stack::new().children(full).style(move |s| s.apply_if(!can_be_full || !wide(460.0), |s| s.hide()));
     let back = step_button(
         icon::ARROW_LEFT,
         "Back (Alt+Left)",
@@ -335,10 +336,8 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             ),
             menu_rule(),
         ))
-        .children((
-            menu_row("Contents", "Ctrl+Shift+O", Some(|| false), contents),
-            menu_row("Full screen", "F11", Some(|| false), full),
-        ))
+        .children((menu_row("Contents", "Ctrl+Shift+O", Some(|| false), contents),))
+        .children(maybe(reader.can_be_full().then(|| menu_row("Full screen", "F11", Some(|| false), full))))
         .style(|s| s.width(236.0).padding(6.0).gap(1.0));
     floating(reader, rows, is_full, move || panel.get() == Some(Panel::Menu)).style(|s| s.inset_right(12.0))
 }

@@ -93,6 +93,7 @@ impl Shell {
 
     /// Open something of the project, or bring it to the front.
     pub fn open_entry(self: &Rc<Self>, path: &Path, kind: Kind) {
+        self.close_history();
         self.trouble.set(None);
         self.note.set(None);
         match kind {
@@ -169,6 +170,7 @@ impl Shell {
                 shell.folder.set(None);
                 shell.tree.show(None, BTreeSet::new());
             });
+            shell.track(None);
             shell.load_recents();
         });
     }
@@ -202,6 +204,8 @@ impl Shell {
 
     /// Close everything of the project except `kept`, after noting how it was.
     fn put_away(self: &Rc<Self>, kept: Option<&Rc<SourceView>>) {
+        self.close_history();
+        self.end_stretch();
         self.save_places();
         self.record();
         self.last_source.take();
@@ -288,6 +292,7 @@ impl Shell {
             let front = front.and_then(|front| self.sources.find(&front));
             self.panes.front.set(front.and_then(|front| self.front_of(&front)));
         });
+        self.track(Some(folder));
         if self.is_recorded(folder) {
             self.projects.opened(folder);
             self.record();
@@ -322,7 +327,7 @@ impl Shell {
     }
 
     /// Build the paper from this source from now on.
-    fn begin(self: &Rc<Self>, source: &Rc<SourceView>) {
+    pub fn begin(self: &Rc<Self>, source: &Rc<SourceView>) {
         let (state, sources) = (self.state.clone(), self.sources.clone());
         let session = Session::open(state, source.clone(), sources, self.panes, self.desk.clone(), &self.lean);
         let (shell, asked) = (self.clone(), session.conversation.quit_asked);
@@ -341,6 +346,7 @@ impl Shell {
 
     /// Build the paper from another file. What is open stays open.
     pub fn set_main(self: &Rc<Self>, path: &Path) {
+        self.close_history();
         self.trouble.set(None);
         let Some(session) = self.session.get_untracked() else { return self.change_main(path) };
         if is_same(&session.paper.path(), path) {
@@ -394,6 +400,7 @@ impl Shell {
     /// made of.
     pub fn look_again(self: &Rc<Self>) {
         self.tree.refresh(self.scope);
+        self.look_through();
         for source in self.sources.list.get_untracked() {
             source.file.look_at_disk();
         }
@@ -423,6 +430,9 @@ impl Shell {
         let shell = Rc::downgrade(self);
         self.sources.on_written(move |file, revision, text, hash| {
             let Some(shell) = shell.upgrade() else { return };
+            if let Some(past) = shell.past.get_untracked() {
+                past.refresh();
+            }
             match shell.session.get_untracked() {
                 Some(session) if Rc::ptr_eq(&session.source.file, file) => {
                     session.paper.main_written(revision, text, hash);
@@ -514,6 +524,6 @@ impl Shell {
 
 /// Whether a file is of a kind that most manuscripts are made of. Others can be
 /// read by LaTeX too, but only a build knows.
-fn is_typeset(path: &Path) -> bool {
+pub fn is_typeset(path: &Path) -> bool {
     Kind::of(path) == Kind::Tex || path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("bib"))
 }

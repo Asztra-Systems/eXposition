@@ -5,20 +5,21 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use floem::ViewId;
 use floem::kurbo::{Point, Rect};
 use floem::prelude::*;
 use floem::window::ResizeDirection;
+use floem::{AnyView, ViewId};
 
 use crate::explorer;
 use crate::menu::{self, Popup};
+use crate::past::Past;
 use crate::preferences::{Preferences, WindowPlace, reachable};
 use crate::reader::{self, Reader};
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    Emphasis, button, icon, icon_button, icon_of, maybe, press_button, spacer, text, toggle_button, with_live_tip,
-    with_tip,
+    Emphasis, button, icon, icon_button, icon_button_of, icon_of, maybe, press_button, spacer, text, toggle_button,
+    with_live_tip, with_tip,
 };
 
 /// The place of the window, and what of it is remembered.
@@ -235,8 +236,15 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         s.semibold().font_size(13.0).flex_shrink(0.0).padding_left(8.0).apply_if(!no_folder.is_start(), |s| s.hide())
     });
     let layout = shell.panes.layout;
-    let [choose, files, lemma, lemma_on, pages, papers, papers_too, settings, settings_on, menu, quit_shell] =
+    let [choose, files, lemma, lemma_on, pages, papers, papers_too, settings, settings_on, menu, quit_shell, history] =
         std::array::from_fn(|_| shell.clone());
+    // What changes the workspace is of no use while the history lies over it.
+    let past = shell.past;
+    let uncovered = move |view: AnyView| {
+        Stack::new()
+            .children(view)
+            .style(move |s| s.flex_shrink(0.0).apply_if(past.with(Option::is_some), |s| s.hide()))
+    };
     let quitting = shell.quitting;
     let quit = {
         let label = move || if quitting.get() { "Quitting…" } else { "Quit eXposition" }.into();
@@ -273,6 +281,9 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 .style(move |s| s.apply_if(!papers_too.has_paper(), |s| s.hide())),
         ))
         .style(|s| s.flex_shrink(0.0).items_center());
+    let history = Stack::new()
+        .children(live_history(past, move || history.toggle_history()))
+        .style(move |s| s.flex_shrink(0.0).apply_if(folder.with(Option::is_none), |s| s.hide()));
     let view = button(None, || "View".into(), Emphasis::Quiet, || true, move || menu.toggle_menu());
     let gear = toggle_button(
         icon::SETTINGS,
@@ -292,16 +303,22 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                     name,
                     title,
                     spacer(),
-                    icon_button(icon::BOOK_OPEN, "Open a PDF to read (Ctrl+O)", move || explorer::choose_pdf(&choose)),
-                    panes,
+                    history,
+                    uncovered(
+                        icon_button(icon::BOOK_OPEN, "Open a PDF to read (Ctrl+O)", move || {
+                            explorer::choose_pdf(&choose);
+                        })
+                        .into_any(),
+                    ),
+                    uncovered(panes.into_any()),
                 ))
                 .style(|s| s.gap(7.0).items_center().flex_grow(1.0).min_width(0.0).height_full().padding_left(15.0)),
         )
         .children((
             gap(4.0),
-            view.style(|s| s.width(VIEW)),
+            uncovered(view.style(|s| s.width(VIEW)).into_any()),
             gap(2.0),
-            gear,
+            uncovered(gear.into_any()),
             gap(6.0),
             with_tip(quit, "Stop Lemma and close the window (Ctrl+Q)").style(|s| s.width(QUIT)),
             gap(6.0),
@@ -315,6 +332,13 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
             caption_button(|| icon::X, "Close", true, || Window::current().request_close()),
         ))
         .style(|s| s.flex_row().width_full().height(theme::TITLE_BAR).flex_shrink(0.0).items_center())
+}
+
+/// Opens the history, or closes it.
+fn live_history(past: RwSignal<Option<Rc<Past>>>, action: impl Fn() + 'static) -> impl IntoView {
+    let is_open = Memo::new(move |_| past.with(Option::is_some));
+    let name = move || if is_open.get() { "Close History (Esc)" } else { "History (Ctrl+Shift+H)" };
+    icon_button_of(|| icon::HISTORY, name, action)
 }
 
 /// The widths of what stands right of the menu, which opens below its button.

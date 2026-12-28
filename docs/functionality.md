@@ -64,6 +64,7 @@ Each of these can be put away and brought back with a key, with a button at the 
 | F12, Ctrl+click | Go to the definition |
 | Alt+Left | Go back to where you came from |
 | Ctrl+Shift+F | Find text in the whole project |
+| Ctrl+Shift+H | Open or close the version history |
 
 More keys for LaTeX are under [Writing](#writing).
 
@@ -130,6 +131,58 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
 - A file can be open in one window at a time.
 - All of this holds for chapters, notes and Lean files as well. Ctrl+S and Ctrl+Z belong to the file that has the keyboard.
+
+## Version history
+
+While you write, eXposition keeps earlier versions of the whole project. Nothing has to be switched on, and Lemma is not needed. The project is kept as it was found before anything is written into it.
+
+Open the history with the clock at the top right, with **History** in the menu of the project or of **View**, or with Ctrl+Shift+H. It covers the window and changes nothing below it: tabs, caret, unsent message, layout and page are as you left them when you press Escape.
+
+### When there is a version
+
+- What you write is gathered for up to five minutes and becomes one version. Closing the project or quitting ends it sooner.
+- An edit of Lemma's has a version of its own, and what was there right before it is one too. This also holds when the window is closed.
+- What another program changed is noticed when the project is opened, when you come back to the window, and when the history is opened. It is marked **Another program**, even if it was you with another editor.
+- Each version says who changed what: **You**, **Lemma**, **Another program** or **Restored**. If that is not known, it says **Unknown**.
+
+A version names all files of the project that are kept, not only the open ones. Those are the files you can edit here, further files that LaTeX projects are written in, and those that say how a Lean project is built. Figures and data are kept if the paper uses them and they are not larger than 8 MB each and 128 MB together. A source may have 16 MB. Not kept are hidden files and folders, what programs generate or install, anything behind a link, and files whose names suggest a password or a key. If something the paper needs is not kept, the version says so.
+
+### Look at a version
+
+The versions are listed by day, the newest first. **All**, **You**, **Lemma** and **Named** say which ones are shown. The arrow of a version lists its files.
+
+- **Manuscript** shows its pages. They are typeset again from the files of that version, in a folder of its own and with the same compiler, so your paper and its pages are not touched. The page and zoom you had are kept. If something was not kept, it is named and never taken from today's project.
+- **Files** shows the text of each file and whether it is the same today. It can be selected and copied, not edited.
+- **Compare with now** puts the pages of today beside the earlier ones, or marks the lines that differ in a file. F3 and Shift+F3 go from one change to the next. Escape ends the comparison first and then the history.
+
+If a version cannot be typeset, or there is no LaTeX, you see the reason and the files.
+
+### Keep a version
+
+**Name…** beside **Now** gives the project as it is a name, such as “Before the rewrite”. A version with a name is kept until you remove the name, under **More**. With **Preserve compiled PDF** its pages are kept as well, byte for byte. Otherwise they are typeset again whenever you look, by the LaTeX that is installed then.
+
+### Go back
+
+- **Restore file…** brings back one file. **Restore version…** brings back every file of that version that is different now.
+- Before anything is written, you see which files are replaced and which return. What is there now is kept as **Before restore**, so you can go forward again.
+- Nothing is deleted or moved. If the project has files that the version did not have, or files that were moved since, the window names them and offers a new folder instead. Single files can still be brought back.
+- An open file changes in its tab, as one step for undo. Its line endings may differ from today's; then it is opened anew.
+- If Lemma is at work in the project, you can wait or stop it. If the changes of both of you would go, the question says so.
+- If a file changed since you were asked, nothing is written and you see the new list.
+- **Recover to new folder…**, under **More**, makes a separate project from the version and leaves this one alone.
+
+If the window or the computer stops in the middle of a restore, you are told when the project is opened again, with the files that are back and those that are not. You can go back to before the restore, leave it so, or recover the version to a new folder.
+
+### Where it is, and how much is kept
+
+All versions are in `history.db` in your own data folder, never in the project, in exported sources or online. The same contents are stored once and compressed.
+
+- Of the last day every version is kept, of the last week one for each hour, of three months one for each day, and one for each week before that. Versions with a name, the newest one and what the last restore replaced always stay.
+- All projects together may take 512 MB. Beyond that the oldest go first.
+- **What you delete from a project stays in its history** for that time. So does text you removed because it was private. To be rid of it, quit eXposition and delete `history.db`, with `history.db-wal` and `history.db-shm` if they are there. That removes the versions of all projects, also those with a name, and changes no project.
+- If the history cannot be written, for example because the disk is full, you are told once. Editing and saving go on. Nothing is restored unless what is there now can be kept first.
+
+The history is no backup: it is on the same disk as the project.
 
 ## Writing
 

@@ -29,6 +29,7 @@ use crate::menu::Menu;
 use crate::over::{self, Over, Stops};
 use crate::palette::Purpose;
 use crate::paper::{BuildState, Paper};
+use crate::past::Past;
 use crate::preferences::{Look, Owner, Preferences};
 use crate::projects::{Project, Projects};
 use crate::reader::reference::{Reference, reference_view};
@@ -38,12 +39,13 @@ use crate::source::SourceView;
 use crate::sources::Sources;
 use crate::texlab::TexLab;
 use crate::theme::{self, StyleExt};
+use crate::tracking::Tracking;
 use crate::wayfinding::Trail;
 use crate::widgets::{
     Axis, file_icon, has_caret, icon, icon_button, icon_of, maybe, notice, press_button, spacer, splitter, text,
     with_live_tip,
 };
-use crate::{demo, explorer, infoview, lean_editor, lemma, manuscript, menu, settings, source, start};
+use crate::{demo, explorer, infoview, lean_editor, lemma, manuscript, menu, past_view, settings, source, start};
 
 /// The parts of the window that can have the keyboard, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,6 +109,9 @@ pub struct Shell {
     /// The main document that was chosen, when it could not be read.
     pub unread: RefCell<Option<PathBuf>>,
     pub recording: Cell<u64>,
+    pub tracking: Tracking,
+    /// The versions of the project, while they are looked at.
+    pub past: RwSignal<Option<Rc<Past>>>,
 
     pub tree: Rc<Tree>,
     pub tree_area: Cell<Option<ViewId>>,
@@ -173,6 +178,8 @@ impl Shell {
             last_source: RefCell::default(),
             unread: RefCell::default(),
             recording: Cell::default(),
+            tracking: Tracking::default(),
+            past: scope.create_rw_signal(None),
             note: scope.create_rw_signal(None),
             trouble,
             scope,
@@ -196,6 +203,7 @@ impl Shell {
         shell.keep_something_in_front();
         shell.remember();
         shell.record_changes();
+        shell.begin_tracking();
         shell.load_recents();
         shell
     }
@@ -404,7 +412,11 @@ impl Shell {
                 let is_expanded = self.panes.is_lemma_expanded();
                 menu = menu.choice("Expand Lemma", "Ctrl+E", is_expanded, Self::toggle_lemma_expanded);
             }
-            menu.choice("Reset Layout", "", false, Self::reset_layout)
+            menu = menu.choice("Reset Layout", "", false, Self::reset_layout);
+            if self.folder.with(Option::is_some) {
+                menu = menu.rule().choice("History", "Ctrl+Shift+H", false, Self::open_history);
+            }
+            menu
         });
         self.show_menu(menu, Frame::below_view(self.lean.window.get_untracked().width));
     }
@@ -433,6 +445,10 @@ impl Shell {
 
     /// Give a region the keyboard. What was hidden has to be laid out first.
     pub fn focus(self: &Rc<Self>, region: Region) {
+        if self.past.with_untracked(Option::is_some) {
+            // It goes there when the history is closed.
+            return self.region.set(Some(region));
+        }
         let shell = self.clone();
         Timer::next_frame(move || Effect::untrack(|| shell.focus_now(region)));
     }
@@ -467,6 +483,9 @@ impl Shell {
 
     /// What lay over the window is gone, and the keyboard returns to where it was.
     pub fn give_keyboard_back(self: &Rc<Self>) {
+        if let Some(past) = self.past.get_untracked() {
+            return past.focus_list();
+        }
         let is_shown = |region: &Region| Effect::untrack(|| self.shows(*region));
         if let Some(region) = self.region.get_untracked() {
             self.focus(Some(region).filter(is_shown).unwrap_or_else(|| self.main_region()));
@@ -651,6 +670,10 @@ impl Shell {
         if let Some(reader) = self.desk.stage.get_untracked() {
             return reader.take_key(cx, pressed);
         }
+        if let Some(past) = self.past.get_untracked() {
+            let is_paged = past.in_pages.get_untracked();
+            return if is_paged { past.reader.take_key(cx, pressed) } else { EventPropagation::Continue };
+        }
         if pressed.key == Key::Named(NamedKey::Escape) && self.panes.settings.get_untracked() {
             self.toggle_settings();
             return EventPropagation::Stop;
@@ -675,7 +698,16 @@ impl Shell {
         if let Some(over) = self.over.get_untracked() {
             return self.over_key(&over, focused, pressed);
         }
+        if let Some(past) = self.past.get_untracked() {
+            return past.key(self, focused, pressed);
+        }
         let is_covered = self.desk.stage.with_untracked(Option::is_some);
+        let is_history = matches!(&pressed.key, Key::Character(key) if key.eq_ignore_ascii_case("h"))
+            && pressed.modifiers == Modifiers::CONTROL.union(Modifiers::SHIFT);
+        if is_history && !is_covered && self.folder.with_untracked(Option::is_some) {
+            self.open_history();
+            return true;
+        }
         if !is_covered && self.source_key(focused, pressed) {
             return true;
         }
@@ -797,6 +829,7 @@ impl Shell {
         let ended = self.scope.create_sender(move |()| {
             // Something may have been typed while Lemma ended.
             if shell.may_close() {
+                shell.end_stretch();
                 shell.lean.stop();
                 shell.texlab.retire();
                 Application::quit();
@@ -915,6 +948,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
         .children((menu::view(&shell), frame::stage(&shell.frame), over::view(&shell)))
         .on_event_cont(listener::WindowCloseRequested, move |cx, _| {
             if closing.may_close() {
+                closing.end_stretch();
                 closing.lean.stop();
                 closing.texlab.retire();
             } else {
@@ -932,6 +966,9 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |cx, e| {
                 keys.withdraw(&e.event);
+                if e.event.key == Key::Named(NamedKey::Tab) {
+                    theme::set_by_key(true);
+                }
                 let is_ours = keys.shortcut(cx.window_state.focused_view(), &e.event);
                 if !is_ours {
                     return EventPropagation::Continue;
@@ -949,6 +986,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             listener::PointerDown,
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |_, _| {
+                theme::set_by_key(false);
                 pressed.asking.set(pressed.asking.get() + 1);
                 is_marked.set(false);
                 EventPropagation::Continue
@@ -1029,7 +1067,7 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
         .children(start::view(shell))
         .style(move |s| s.size_full().padding_horiz(theme::GAP).apply_if(!begun.is_start(), |s| s.hide()));
     Stack::vertical()
-        .children((project, start))
+        .children((project, start, past_view::view(shell)))
         .on_event_cont(listener::LayoutChanged, move |_, e| size.set(e.new_box.size()))
         .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0))
 }

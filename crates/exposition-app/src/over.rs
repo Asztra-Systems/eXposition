@@ -13,6 +13,7 @@ use crate::menu::Act;
 use crate::output::{self, Output};
 use crate::palette::{self, Palette};
 use crate::places::{self, Places};
+use crate::restoring::{self, NameForm, RecoverForm, Restoring};
 use crate::shell::Shell;
 use crate::start::{self, NewPaper};
 use crate::theme::{self, StyleExt};
@@ -25,6 +26,9 @@ pub enum Over {
     Palette(Rc<Palette>),
     Places(Rc<Places>),
     Output(Rc<Output>),
+    Restore(Rc<Restoring>),
+    Name(Rc<NameForm>),
+    Recover(Rc<RecoverForm>),
 }
 
 pub struct Choice {
@@ -48,6 +52,12 @@ impl Question {
 
     pub fn or(mut self, label: &str, action: impl Fn(&Rc<Shell>) + 'static) -> Self {
         self.choices.push(Choice { label: label.into(), emphasis: Emphasis::Primary, action: Rc::new(action) });
+        self
+    }
+
+    /// One of several other choices.
+    pub fn also(mut self, label: &str, action: impl Fn(&Rc<Shell>) + 'static) -> Self {
+        self.choices.push(Choice { label: label.into(), emphasis: Emphasis::Plain, action: Rc::new(action) });
         self
     }
 }
@@ -80,6 +90,8 @@ impl Shell {
     /// Keys while something lies over the window. Nothing below hears of any.
     pub fn over_key(self: &Rc<Self>, over: &Over, focused: Option<ViewId>, pressed: &KeyboardEvent) -> bool {
         match &pressed.key {
+            // Files are being written, which is over in a moment.
+            _ if matches!(over, Over::Restore(restoring) if restoring.is_writing()) => {}
             Key::Named(NamedKey::Escape) => self.close_over(),
             Key::Named(NamedKey::Tab) => {
                 let stops = self.stops_over.borrow();
@@ -129,6 +141,9 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 Over::Palette(found) => palette::view(&shell, &found).into_any(),
                 Over::Places(found) => places::view(&shell, &found).into_any(),
                 Over::Output(said) => output::view(&shell, &said).into_any(),
+                Over::Restore(asked) => restoring::restore_view(&shell, &asked).into_any(),
+                Over::Name(form) => restoring::name_view(&shell, &form).into_any(),
+                Over::Recover(form) => restoring::recover_view(&shell, &form).into_any(),
             })]
         })
         // A click beside a list puts it away. A question waits for its answer.
@@ -186,8 +201,9 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
     let title = Label::new(asked.title.clone()).style(|s| s.semibold().font_size(15.0).line_height(1.35).text_wrap());
     let text = Label::new(asked.text.clone())
         .style(|s| s.color(theme::muted()).font_size(13.0).line_height(1.5).text_wrap().max_width_full());
+    let width = if buttons.len() > 2 { 540.0 } else { 440.0 };
     let row = Stack::horizontal().children(buttons).style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
-    sheet(vec![title.into_any(), text.into_any(), row.into_any()], 440.0)
+    sheet(vec![title.into_any(), text.into_any(), row.into_any()], width)
         .accessible_role(floem::accesskit::Role::AlertDialog)
         .accessible_label(asked.title.clone())
         .style(|s| s.padding(20.0).gap(8.0))
