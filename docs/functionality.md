@@ -173,6 +173,8 @@ If a version cannot be typeset, or there is no LaTeX, you see the reason and the
 
 If the window or the computer stops in the middle of a restore, you are told when the project is opened again, with the files that are back and those that are not. You can go back to before the restore, leave it so, or recover the version to a new folder.
 
+If another program holds one of these files at that moment, eXposition cannot tell whether it was brought back, and says so. What was there before the restore stays protected, and you are asked again the next time the project is opened.
+
 ### Where it is, and how much is kept
 
 All versions are in `history.db` in your own data folder, never in the project, in exported sources or online. The same contents are stored once and compressed.

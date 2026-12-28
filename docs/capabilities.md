@@ -89,6 +89,8 @@ Checked with a manuscript of four files, the sample paper, and a small Lean proj
 | Refuse when a file changed after the question, and ask again with the new list | Test |
 | Restore nothing while Lemma works; wait or stop it | Test, driven |
 | Say what was cut short after the window ended in the middle of a restore; go back, or do it again | Test, driven (simulated) |
+| Say so if a file cannot be read then, and keep what is needed to go back until it can | Test, driven with a file that another program held |
+| Have the record of a restore on the disk before the first file is replaced | Test that goes on with only what Windows was told to write to the disk |
 | Not take a file for deleted that another program holds for a moment | Test |
 | Stop typesetting a version when another is chosen or the history is closed, with the live pages untouched | Test, driven with a slow bibliography |
 | Go on editing and saving when the history cannot be written, say so once, and refuse to restore | Test, driven (simulated) |
@@ -432,6 +434,7 @@ The window held about 0.4 GB.
 - Pages of a version are typeset by the LaTeX of today and can differ from those of that day, unless they were preserved. This needs a data folder whose path has only ASCII letters, with pdfLaTeX and XeLaTeX of TeX Live.
 - After a project was moved or renamed outside eXposition, its history begins anew. The one before belongs to the old path and comes back with it.
 - It cannot be seen in the window how much room the history takes, and single versions cannot be deleted.
+- While a file cannot be read after a restore was cut short, the question comes back each time the project is opened. It can be ended only when every file can be read.
 - Versions of two projects cannot be compared, nor two earlier versions with each other. There are no branches, and nothing is merged.
 - Restoring brings back text and figures, not the conversation with Lemma.
 
@@ -482,7 +485,7 @@ The window held about 0.4 GB.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
 - Other versions of TexLab than 5.26.0.
 - The version history over weeks of real work, in projects with thousands of files, and with large figures. The passing of time was simulated.
-- A disk that is really full, and a power failure in the middle of a restore.
+- A disk that is really full, and a real power failure in the middle of a restore. The test for it cannot tell whether a disk keeps what it says it has written.
 - MiKTeX, and TeX Live other than 2026.
 - Making an index. MakeIndex is not installed on the machine used; only going on without it was tried.
 - Printing on paper, and handing pages to a program that prints by itself.

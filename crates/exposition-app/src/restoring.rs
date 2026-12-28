@@ -282,7 +282,7 @@ impl Shell {
         match outcome {
             Outcome::Done(number) => {
                 if let Some(ended) = restoring.ends {
-                    self.state.note_gap(restoring.timeline.dismiss(ended));
+                    self.end_interrupted(&restoring.timeline, ended);
                 }
                 self.close_over();
                 let from = restoring.called();
@@ -386,7 +386,8 @@ impl Shell {
             text += &format!("{} ", trouble.trim_end());
         }
         text += &match stopped.written.as_slice() {
-            [] => "No file was changed.".to_owned(),
+            [] if stopped.unread.is_empty() => "No file was changed.".to_owned(),
+            [] => "No file is known to be changed.".to_owned(),
             written => format!("{} as it was then.", are(written)),
         };
         if !stopped.waiting.is_empty() {
@@ -394,6 +395,14 @@ impl Shell {
         }
         if !stopped.other.is_empty() {
             text += &format!(" {} changed since by something else.", were(&stopped.other));
+        }
+        let is_known = stopped.unread.is_empty();
+        if !is_known {
+            text += &format!(
+                " {} be read now, so it is not known how far the restore came. This is asked again when the \
+                 project is opened the next time.",
+                cannot(&stopped.unread)
+            );
         }
         // Going back deletes nothing.
         let can_go_back = stopped.written.len() > stopped.made.len();
@@ -405,9 +414,9 @@ impl Shell {
         let number = stopped.number;
         let mut question = Question::new("A restore was cut short", text, "Decide later");
         let (dismissed, written) = (timeline.clone(), stopped.written.clone());
-        question = question.also("Leave it so", move |shell| {
-            shell.state.note_gap(dismissed.dismiss(number));
-        });
+        if is_known {
+            question = question.also("Leave it so", move |shell| shell.end_interrupted(&dismissed, number));
+        }
         if let Some(target) = target.map(Rc::new) {
             question = question.also("Recover to new folder…", move |shell| shell.ask_to_recover(&target));
         }
@@ -418,6 +427,17 @@ impl Shell {
             });
         }
         self.ask(question);
+    }
+
+    /// A restore that was cut short is settled, unless a file cannot be read by now.
+    fn end_interrupted(&self, timeline: &Timeline, number: i64) {
+        if self.state.note_gap(timeline.dismiss(number)) == Some(false) {
+            self.trouble.set(Some(
+                "A file of the restore that was cut short cannot be read now. This is asked again when the project is \
+                 opened the next time."
+                    .into(),
+            ));
+        }
     }
 
     // Names
@@ -598,6 +618,10 @@ fn are(paths: &[String]) -> String {
 
 fn were(paths: &[String]) -> String {
     counted(paths, "was", "were")
+}
+
+fn cannot(paths: &[String]) -> String {
+    counted(paths, "cannot", "cannot")
 }
 
 fn counted(paths: &[String], one_is: &str, they_are: &str) -> String {

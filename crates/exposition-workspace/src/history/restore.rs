@@ -101,6 +101,8 @@ pub struct Interrupted {
     pub waiting: Vec<String>,
     /// Something else wrote these since.
     pub other: Vec<String>,
+    /// They cannot be read now, so nobody knows whether they were written.
+    pub unread: Vec<String>,
     pub trouble: Option<String>,
 }
 
@@ -387,7 +389,8 @@ impl Timeline {
     fn stop_restore(&self, number: i64, done: &[(&Step, &Kept)], trouble: &str) -> Outcome {
         crate::rehearsal::trace("restore stopped", &format!("{number} after {}", done.len()));
         if done.is_empty() {
-            let _ = self.dismiss(number);
+            // The first file is as it was, whether it can be read or not.
+            let _ = self.end_stopped(number, true);
             return Outcome::Refused(format!("{trouble} Nothing was changed."));
         }
         let note = || -> super::Result<()> {
@@ -415,6 +418,7 @@ impl Timeline {
             made: Vec::new(),
             waiting: Vec::new(),
             other: Vec::new(),
+            unread: Vec::new(),
             trouble: None,
         };
         Interrupted { trouble, ..known.unwrap_or(nothing) }
@@ -435,33 +439,44 @@ impl Timeline {
         let Some(body) = body else { return Ok(None) };
         let Journal { before, target, steps, trouble, .. } = serde_json::from_str(&body)?;
         let (mut written, mut made, mut waiting, mut other) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut unread = Vec::new();
         for step in steps {
             // The files say how far it came, whatever was written down.
-            let now = match retry(|| fs::read(self.path(&step.path))) {
-                Ok(bytes) => Some(ContentHash::of(&bytes)),
-                Err(_) => None,
-            };
-            let place = match now {
-                now if now == Some(step.after) => &mut written,
-                now if now == step.before => &mut waiting,
+            let place = match look_at(&self.path(&step.path)) {
+                There::Unread => &mut unread,
+                There::File(now) if now == step.after => {
+                    if step.before.is_none() {
+                        made.push(step.path.clone());
+                    }
+                    &mut written
+                }
+                There::File(now) if Some(now) == step.before => &mut waiting,
+                There::Nothing if step.before.is_none() => &mut waiting,
                 _ => &mut other,
             };
-            place.push(step.path.clone());
-            if step.before.is_none() && now == Some(step.after) {
-                made.push(step.path);
-            }
+            place.push(step.path);
         }
-        Ok(Some(Interrupted { number, before, target, written, made, waiting, other, trouble }))
+        Ok(Some(Interrupted { number, before, target, written, made, waiting, other, unread, trouble }))
     }
 
     /// Leave a restore that was cut short as it is. If it replaced nothing, or that
-    /// was taken back, the version before it is one like any other again.
-    pub fn dismiss(&self, number: i64) -> super::Result<()> {
-        let Some(stopped) = self.interrupted_in(number)? else { return Ok(()) };
+    /// was taken back, the version before it is one like any other again. Returns
+    /// false, and changes nothing, while a file cannot be read: what it replaced and
+    /// which files it wrote is still needed then.
+    pub fn dismiss(&self, number: i64) -> super::Result<bool> {
+        let Some(stopped) = self.interrupted_in(number)? else { return Ok(true) };
+        if !stopped.unread.is_empty() {
+            return Ok(false);
+        }
+        self.end_stopped(number, stopped.written.is_empty() && stopped.other.is_empty())?;
+        Ok(true)
+    }
+
+    fn end_stopped(&self, number: i64, has_replaced_nothing: bool) -> super::Result<()> {
         let mut db = self.history.db();
         let transaction = begin(&mut db)?;
         transaction.execute("UPDATE restores SET ended = 'stopped' WHERE number = ?1", [number])?;
-        if stopped.written.is_empty() && stopped.other.is_empty() {
+        if has_replaced_nothing {
             let query = "SELECT body FROM restores WHERE number = ?1";
             let body: String = transaction.query_row(query, [number], |row| row.get(0))?;
             let journal: Journal = serde_json::from_str(&body)?;
@@ -516,6 +531,25 @@ impl Timeline {
         }
         crate::rehearsal::trace("recovered", &tree.len().to_string());
         Ok(new)
+    }
+}
+
+/// What is at the place of a file.
+enum There {
+    Nothing,
+    File(ContentHash),
+    /// A folder, for one.
+    Other,
+    /// Something is or may be there, and it cannot be read.
+    Unread,
+}
+
+fn look_at(path: &Path) -> There {
+    match retry(|| fs::read(path)) {
+        Ok(bytes) => There::File(ContentHash::of(&bytes)),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => There::Nothing,
+        Err(_) if path.is_dir() => There::Other,
+        Err(_) => There::Unread,
     }
 }
 

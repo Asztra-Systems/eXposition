@@ -568,6 +568,79 @@ fn a_file_that_another_program_holds_is_not_gone() {
     assert!(desk.plan(first, file("afterword.tex")).is_possible());
 }
 
+/// Nobody else can open this file for as long as the value lives.
+#[cfg(windows)]
+fn shut(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+    assert!(fs::read(path).is_err());
+    file
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_read_says_nothing_about_how_far_a_restore_came() {
+    for is_made in [true, false] {
+        let desk = study();
+        let first = desk.newest().number;
+        if is_made {
+            fs::remove_file(desk.root.join("afterword.tex")).unwrap();
+        } else {
+            desk.save("afterword.tex", "B.");
+        }
+        desk.save(CLOSED, "B too.");
+        let plan = desk.plan(first, Scope::Project);
+        let stopped = cut_short(&desk, &plan);
+        assert_eq!(stopped.written, ["afterword.tex"]);
+
+        let desk = desk.restart();
+        let held = shut(&desk.root.join("afterword.tex"));
+        desk.look();
+        let stopped = desk.timeline.interrupted().unwrap().unwrap();
+        assert_eq!(stopped.waiting, [CLOSED], "it is not known that afterword.tex was not written");
+        assert_eq!(stopped.other, Vec::<String>::new(), "nor that something else wrote it");
+        assert_eq!(stopped.unread, ["afterword.tex"]);
+        // It cannot be ended on a guess, and what it replaced stays protected.
+        assert!(!desk.timeline.dismiss(stopped.number).unwrap());
+        assert!(desk.timeline.version(stopped.before).unwrap().is_before_restore);
+        assert_eq!(desk.timeline.interrupted().unwrap().as_ref(), Some(&stopped));
+
+        drop(held);
+        desk.look();
+        let known = desk.timeline.interrupted().unwrap().unwrap();
+        assert_eq!((&known.written[..], known.made.is_empty()), (&["afterword.tex".to_owned()][..], !is_made));
+        assert_eq!(known.unread, Vec::<String>::new());
+        assert_eq!(desk.newest().authors(), [Author::Restored]);
+        assert!(desk.timeline.dismiss(known.number).unwrap());
+        assert!(desk.timeline.version(known.before).unwrap().is_before_restore);
+        assert_eq!(desk.timeline.interrupted().unwrap(), None);
+        // It is still the file that it was in the first version.
+        desk.save("afterword.tex", "More.");
+        assert!(desk.plan(first, file("afterword.tex")).is_possible());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_restore_that_a_held_file_stopped_at_once_protects_nothing() {
+    let desk = study();
+    let first = desk.newest().number;
+    desk.save(CLOSED, "B.");
+    desk.restore(first, file(CLOSED));
+    let replaced = desk.versions().into_iter().find(|version| version.is_before_restore).unwrap().number;
+    desk.save("afterword.tex", "Later.");
+    let plan = desk.plan(first, file("afterword.tex"));
+    let mut held = None;
+    let outcome = desk.timeline.restore(&plan, &[], |path, step, bytes| {
+        held = Some(shut(path));
+        write_file(path, step, bytes)
+    });
+    assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
+    let marked: Vec<i64> = desk.versions().iter().filter(|one| one.is_before_restore).map(|one| one.number).collect();
+    assert_eq!(marked, [replaced]);
+    assert_eq!(desk.timeline.interrupted().unwrap(), None);
+}
+
 #[test]
 fn a_write_that_only_could_not_be_recorded_keeps_its_author() {
     let desk = study();
@@ -611,6 +684,109 @@ fn a_restore_that_was_cut_short_is_known_the_next_time() {
     desk.timeline.dismiss(stopped.number).unwrap();
     assert_eq!((desk.read("afterword.tex"), desk.read(CLOSED)), ("B too.".into(), "B.".into()));
     assert_eq!(desk.timeline.interrupted().unwrap(), None);
+}
+
+/// What of the history would be left if the power failed: each file as it was when
+/// it was last written through to the disk.
+#[cfg(windows)]
+mod power {
+    #![allow(unsafe_code)]
+
+    use std::cell::RefCell;
+    use std::ffi::{CStr, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::sync::Once;
+
+    use rusqlite::ffi;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, GetFinalPathNameByHandleW};
+
+    use super::*;
+
+    const FLUSH: &CStr = c"FlushFileBuffers";
+
+    thread_local! {
+        /// Where copies go of what this thread writes through.
+        static SAFE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn flush(file: HANDLE) -> i32 {
+        // SAFETY: SQLite passes the handle of a file that it has open, and the
+        // buffer is as long as is said.
+        let (done, path) = unsafe {
+            let done = FlushFileBuffers(file);
+            let mut name = [0u16; 1024];
+            let length = GetFinalPathNameByHandleW(file, name.as_mut_ptr(), name.len() as u32, 0) as usize;
+            (done, PathBuf::from(OsString::from_wide(&name[..length.min(name.len())])))
+        };
+        SAFE.with_borrow(|safe| {
+            if let Some(safe) = safe {
+                fs::copy(&path, safe.join(path.file_name().unwrap())).unwrap();
+            }
+        });
+        done
+    }
+
+    /// From now on, for this thread. What is there already counts as safe.
+    pub fn watch(state: &Path, safe: &Path) {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: the file system of SQLite outlives the process, and the function
+            // has the signature of the one that it stands for.
+            unsafe {
+                let system = ffi::sqlite3_vfs_find(std::ptr::null());
+                let set = (*system).xSetSystemCall.unwrap();
+                let flush: unsafe extern "system" fn(HANDLE) -> i32 = flush;
+                let flush =
+                    std::mem::transmute::<unsafe extern "system" fn(HANDLE) -> i32, unsafe extern "C" fn()>(flush);
+                assert_eq!(set(system, FLUSH.as_ptr(), Some(flush)), ffi::SQLITE_OK);
+            }
+        });
+        fs::create_dir_all(safe).unwrap();
+        for name in ["history.db", "history.db-wal"] {
+            fs::copy(state.join(name), safe.join(name)).unwrap();
+        }
+        SAFE.set(Some(safe.to_path_buf()));
+    }
+
+    pub fn fail() {
+        SAFE.set(None);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_restore_is_on_the_disk_before_the_first_file_is_replaced() {
+    let desk = study();
+    let first = desk.newest().number;
+    desk.save(CLOSED, "B.");
+    desk.save("afterword.tex", "B too.");
+    let plan = desk.plan(first, Scope::Project);
+    let safe = desk.state.parent().unwrap().join("safe");
+    power::watch(&desk.state, &safe);
+    let mut count = 0;
+    let outcome = desk.timeline.restore(&plan, &[], |path, step, bytes| {
+        count += 1;
+        if count == 1 {
+            return write_file(path, step, bytes);
+        }
+        // The power fails here: nothing after this gets anywhere.
+        power::fail();
+        Err(FileError::Io { path: path.to_path_buf(), source: std::io::Error::other("the power is gone") })
+    });
+    assert!(matches!(outcome, Outcome::Stopped(_)), "{outcome:?}");
+
+    let history = History::open(&safe).unwrap();
+    let timeline = history.timeline(&desk.root).unwrap();
+    let stopped = timeline.interrupted().unwrap().expect("nobody would know that a file was replaced");
+    assert_eq!(
+        (&stopped.written[..], &stopped.waiting[..]),
+        (&["afterword.tex".to_owned()][..], &[CLOSED.to_owned()][..])
+    );
+    let before = timeline.version(stopped.before).unwrap();
+    assert!(before.is_before_restore);
+    let tree = timeline.tree(before.number).unwrap();
+    assert_eq!(history.bytes(&tree["afterword.tex"]).unwrap(), b"B too.", "what was replaced is safe");
 }
 
 #[test]
