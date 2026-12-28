@@ -83,38 +83,58 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> FileError {
 
 pub fn load(path: &Path) -> Result<LoadedFile, FileError> {
     let bytes = fs::read(path).map_err(io_error(path))?;
+    decode(bytes).ok_or_else(|| FileError::NotUtf8(path.to_path_buf()))
+}
+
+/// The text of a file with these bytes, if it is text.
+pub fn decode(bytes: Vec<u8>) -> Option<LoadedFile> {
     let hash = ContentHash::of(&bytes);
     let bom = bytes.starts_with(BOM);
     let body = if bom { bytes[BOM.len()..].to_vec() } else { bytes };
-    let text = String::from_utf8(body).map_err(|_| FileError::NotUtf8(path.to_path_buf()))?;
-    Ok(LoadedFile { text, bom, hash })
+    Some(LoadedFile { text: String::from_utf8(body).ok()?, bom, hash })
 }
 
 /// Replace the contents of `path`, provided they still are the `expected`
 /// ones. The new contents are written beside the file and renamed over it, so
 /// a reader sees the old file or the new one, never part of one.
 pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result<ContentHash, FileError> {
-    crate::fence::check(path).map_err(io_error(path))?;
-    let bytes = encode(text, bom);
+    replace(path, &encode(text, bom), expected)
+}
 
+/// The same for contents that need not be text.
+pub fn replace(path: &Path, bytes: &[u8], expected: ContentHash) -> Result<ContentHash, FileError> {
+    crate::fence::check(path).map_err(io_error(path))?;
     let on_disk = ContentHash::of(&retry(|| fs::read(path)).map_err(io_error(path))?);
     if on_disk != expected {
         return Err(FileError::ChangedOnDisk(path.to_path_buf()));
     }
-    let hash = ContentHash::of(&bytes);
+    let hash = ContentHash::of(bytes);
     if hash == on_disk {
         return Ok(hash);
     }
-
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{name}.{}.saving", std::process::id()));
-    let written = write_new(&temporary, &bytes).and_then(|()| retry(|| fs::rename(&temporary, path)));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(io_error(path)(error));
-    }
+    write_beside(path, bytes, |temporary| fs::rename(temporary, path))?;
     crate::rehearsal::trace("write", &format!("{hash:?}"));
     Ok(hash)
+}
+
+/// Write a file where there is none. One that comes there at the last moment is
+/// not replaced.
+pub fn create(path: &Path, bytes: &[u8]) -> Result<ContentHash, FileError> {
+    crate::fence::check(path).map_err(io_error(path))?;
+    write_beside(path, bytes, |temporary| crate::os::move_without_replacing(temporary, path))?;
+    let hash = ContentHash::of(bytes);
+    crate::rehearsal::trace("write", &format!("{hash:?} new"));
+    Ok(hash)
+}
+
+fn write_beside(path: &Path, bytes: &[u8], arrive: impl Fn(&Path) -> io::Result<()>) -> Result<(), FileError> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temporary = path.with_file_name(format!(".{name}.{}.saving", std::process::id()));
+    let written = write_new(&temporary, bytes).and_then(|()| retry(|| arrive(&temporary)));
+    written.map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        io_error(path)(error)
+    })
 }
 
 /// The bytes a text is saved as.

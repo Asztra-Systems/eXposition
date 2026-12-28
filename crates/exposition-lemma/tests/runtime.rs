@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use exposition_workspace::files::{self, ContentHash};
+use exposition_workspace::history::{Author, Version};
 use exposition_workspace::rehearsal::Hold;
 use exposition_workspace::runs::{Cause, Check, Edit, End, Inspection, REQUEST, Run, Stage, Standing};
 use exposition_workspace::state::{Lock, PaperId, State};
@@ -292,6 +293,31 @@ fn a_write_that_was_never_confirmed_is_recognised_and_not_repeated() {
     let ToDesktop::Run(run) = window.next() else { panic!("the interrupted run") };
     assert_eq!(run.end, Some(End::Interrupted(Cause::LemmaEnded)));
     assert_eq!((bench.trace("write").len(), bench.trace("accepted").len()), (1, 1));
+}
+
+#[test]
+fn what_lemma_writes_with_no_window_is_in_the_history_of_the_project() {
+    let bench = Bench::new(&paper());
+    // The window kept the project before, and was closed since.
+    let project = bench.paper.parent().unwrap().to_path_buf();
+    let timeline = bench.state.timeline(&project).unwrap();
+    assert!(timeline.observe(&[], || false).unwrap());
+    let mut ask = bench.request();
+    ask.run.project = Some(project.clone());
+    let window = bench.open();
+    window.ask(&ask);
+    drop(window);
+    assert!(bench.ended(&ask.run.id).edit.is_some());
+    timeline.close().unwrap();
+    let versions = timeline.versions().unwrap();
+    let [after, before] = &versions[..] else { panic!("{versions:#?}") };
+    assert_eq!((after.authors(), &after.runs), (vec![Author::Lemma], &vec![ask.run.id.clone()]));
+    let text = |version: &Version| {
+        let tree = timeline.tree(version.number).unwrap();
+        let main = tree.values().find(|kept| kept.path == "main.tex").unwrap();
+        String::from_utf8(timeline.history.bytes(main).unwrap()).unwrap()
+    };
+    assert_eq!((text(before), text(after)), (paper(), bench.text()));
 }
 
 #[test]

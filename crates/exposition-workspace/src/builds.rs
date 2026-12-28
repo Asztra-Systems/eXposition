@@ -151,6 +151,11 @@ impl Input {
         self.stamp.is_some()
     }
 
+    /// What was in it when it was read, or is in it now if that is all that is known.
+    pub fn hash(&self) -> Option<ContentHash> {
+        self.content.or_else(|| Some(ContentHash::of(&std::fs::read(&self.path).ok()?)))
+    }
+
     /// Whether it was certainly last changed before `time`. The clock that files
     /// are dated by is less exact than the one that is asked for the time.
     pub fn is_older_than(&self, time: SystemTime) -> bool {
@@ -244,6 +249,13 @@ impl State {
             "SELECT inputs FROM builds WHERE paper = ?1 AND outcome LIKE '{\"Built\"%' ORDER BY number DESC LIMIT 1";
         let inputs: Option<String> = self.db().query_row(query, [&paper.key], |row| row.get(0)).optional()?;
         Ok(inputs.map(|inputs| serde_json::from_str(&inputs)).transpose()?.unwrap_or_default())
+    }
+
+    /// The files that a paper is made of as far as builds know, without the main
+    /// document.
+    pub fn inputs_of(&self, paper: &PaperId) -> Vec<PathBuf> {
+        let inputs = self.last_good_inputs(paper).unwrap_or_default();
+        inputs.into_iter().filter(Input::is_there).map(|input| input.path).collect()
     }
 
     /// How many builds of this source ran to an end, and how often the

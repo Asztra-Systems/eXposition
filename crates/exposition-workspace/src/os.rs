@@ -23,6 +23,66 @@ pub fn logon_session() -> u32 {
     0
 }
 
+/// A time as the clock on the wall shows it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u16,
+    /// From 1.
+    pub month: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+}
+
+/// A time in milliseconds since 1970, where the user is.
+#[cfg(windows)]
+pub fn local_time(millis: u64) -> LocalTime {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    /// Between 1601 and 1970, in steps of 100 ns.
+    const BEFORE: u64 = 116_444_736_000_000_000;
+    let ticks = millis.saturating_mul(10_000).saturating_add(BEFORE);
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let zero = SYSTEMTIME {
+        wYear: 1970,
+        wMonth: 1,
+        wDayOfWeek: 4,
+        wDay: 1,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let (mut whole, mut local) = (zero, zero);
+    // SAFETY: all of them are live, and without a zone it is that of the user.
+    unsafe {
+        if FileTimeToSystemTime(&file, &mut whole) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &whole, &mut local) == 0
+        {
+            local = whole;
+        }
+    }
+    LocalTime { year: local.wYear, month: local.wMonth, day: local.wDay, hour: local.wHour, minute: local.wMinute }
+}
+
+#[cfg(not(windows))]
+pub fn local_time(millis: u64) -> LocalTime {
+    // The days since 1970 as a date, after Howard Hinnant.
+    let (days, seconds) = (millis / 86_400_000 + 719_468, millis / 1000 % 86_400);
+    let (era, of_era) = (days / 146_097, days % 146_097);
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    LocalTime {
+        year: (year + era * 400 + u64::from(month <= 2)) as u16,
+        month: month as u16,
+        day: (of_year - (153 * shifted + 2) / 5 + 1) as u16,
+        hour: (seconds / 3600) as u16,
+        minute: (seconds / 60 % 60) as u16,
+    }
+}
+
 /// Whether the user turned the animations of Windows off.
 #[cfg(windows)]
 pub fn reduces_motion() -> bool {

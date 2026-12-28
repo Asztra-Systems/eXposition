@@ -9,6 +9,8 @@
 //!   which can be used again.
 //! * [`project`] lists the files of a project and finds its main document, and
 //!   [`arrange`] makes, renames, moves and deletes them without losing any.
+//! * [`history`] keeps what the files of a project were like before, and brings it
+//!   back.
 //! * [`export`] packs the sources of a paper, and saves what leaves a project.
 //! * [`fence`] keeps builds for tests in a folder of their own.
 //! * [`search`] finds and replaces text in a source, and finds it in a project.
@@ -29,6 +31,7 @@ pub mod changes;
 pub mod export;
 pub mod fence;
 pub mod files;
+pub mod history;
 pub mod lean;
 pub mod os;
 pub mod passage;

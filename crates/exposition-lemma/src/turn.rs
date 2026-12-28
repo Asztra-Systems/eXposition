@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use exposition_workspace::builds::BuildOutcome;
 use exposition_workspace::changes::Rejection;
 use exposition_workspace::files::{self, ContentHash, FileError};
+use exposition_workspace::history::Author;
+use exposition_workspace::history::capture::Save;
 use exposition_workspace::rehearsal::Hold;
 use exposition_workspace::runs::{Cause, Check, Edit, EditError, End, Plan, Run, Stage, Standing};
 use exposition_workspace::state::{Lock, PaperId};
@@ -197,7 +199,17 @@ impl Turn<'_> {
             changes: set.changes().to_vec(),
         };
         self.go_on()?;
-        match state.save_edit(&edit, || files::save(self.path, &text, file.bom, file.hash)) {
+        let project = state.run(self.id).ok().flatten().and_then(|run| run.project);
+        let timeline = project.and_then(|project| state.note_gap(state.timeline(&project)));
+        let save = Save {
+            path: self.path.to_path_buf(),
+            before: edit.before,
+            after: edit.after,
+            by: vec![Author::Lemma],
+            run: Some(self.id.to_owned()),
+        };
+        let write = || state.save_edit(&edit, || files::save(self.path, &text, file.bom, file.hash));
+        match state.save_kept(timeline.as_ref(), &save, (&text, file.bom), write) {
             Ok(_) => Ok(true),
             Err(EditError::File(FileError::ChangedOnDisk(_))) => Ok(false),
             Err(error) => Err(trouble(error)),

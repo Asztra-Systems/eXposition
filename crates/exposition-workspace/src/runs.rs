@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::changes::{AppliedChange, Proposal};
 use crate::files::{ContentHash, FileError};
 use crate::rehearsal::{Hold, trace};
-use crate::state::{PaperId, State, StateError};
+use crate::state::{Lock, PaperId, State, StateError};
 use crate::tex::Diagnostic;
 
 /// The two prompts Lemma's script knows.
@@ -114,6 +114,9 @@ pub struct Run {
     pub id: String,
     pub seq: u64,
     pub paper: PathBuf,
+    /// The folder whose history the edits belong to.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
     pub prompt: String,
     pub passage: Option<Passage>,
     pub stage: Stage,
@@ -133,6 +136,7 @@ impl Run {
             id: uuid::Uuid::new_v4().to_string(),
             seq: 0,
             paper: paper.to_path_buf(),
+            project: None,
             prompt,
             passage,
             stage: Stage::Sent,
@@ -230,6 +234,16 @@ impl State {
         let db = self.db();
         let ids = db.prepare(query)?.query_map([parameter], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
         ids.iter().filter_map(|id| read(&db, id).transpose()).collect()
+    }
+
+    /// Whether Lemma is at work on something in this folder.
+    pub fn is_worked_on(&self, folder: &Path) -> Result<bool, StateError> {
+        // Taking Lemma's lock proves that it is not running.
+        if let Ok(Some(_ended)) = Lock::try_take(&self.lemma_lock()) {
+            self.end_abandoned_runs()?;
+        }
+        let open = self.read_runs("SELECT id FROM runs WHERE ended = 0 AND ?1 = ''", "")?;
+        Ok(open.iter().any(|run| run.stage != Stage::Sent && crate::project::is_within(folder, &run.paper)))
     }
 
     /// End the runs that nobody works on any more. The caller holds Lemma's
@@ -436,6 +450,21 @@ mod tests {
         let run = state.run(&run.id).unwrap().unwrap();
         assert_eq!((run.stage, run.end), (Stage::Prepared, Some(End::Interrupted(Cause::LemmaEnded))));
         assert_eq!(state.run(&sent.id).unwrap().unwrap().end, None);
+    }
+
+    #[test]
+    fn a_folder_is_worked_on_until_the_run_in_it_ends() {
+        let desk = desk();
+        let Desk { state, run, path, .. } = &desk;
+        let (folder, other) = (path.parent().unwrap(), path.with_file_name("other"));
+        // Somebody holds the lock of Lemma, so it is there.
+        let lemma = Lock::try_take(&state.lemma_lock()).unwrap().unwrap();
+        state.change_run(&run.id, |run| run.stage = Stage::Prepared).unwrap();
+        assert!(state.is_worked_on(folder).unwrap() && !state.is_worked_on(&other).unwrap());
+        // It is gone, and its run with it.
+        drop(lemma);
+        assert!(!state.is_worked_on(folder).unwrap());
+        assert_eq!(state.run(&run.id).unwrap().unwrap().end, Some(End::Interrupted(Cause::LemmaEnded)));
     }
 
     #[test]

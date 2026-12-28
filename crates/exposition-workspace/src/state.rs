@@ -14,7 +14,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::files::ContentHash;
+use crate::files::{self, ContentHash};
+use crate::history::capture::Save;
+use crate::history::{self, History, HistoryError, Timeline};
 use crate::tex::Compiler;
 
 /// Names the folder of the shared state. The desktop passes it on to Lemma.
@@ -61,6 +63,17 @@ pub enum StateError {
 pub struct State {
     folder: PathBuf,
     db: Mutex<Connection>,
+    history: Mutex<Option<Arc<History>>>,
+    /// The project whose files this process has open.
+    project: Mutex<Option<(PathBuf, Option<Arc<Timeline>>)>>,
+    gap: Mutex<Gap>,
+}
+
+/// The history cannot be written. This is said once, until it can be again.
+#[derive(Default)]
+struct Gap {
+    is_said: bool,
+    hear: Option<Box<dyn Fn(String) + Send>>,
 }
 
 impl State {
@@ -80,7 +93,13 @@ impl State {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
         crate::rehearsal::trace_into(&folder);
-        Ok(Arc::new(Self { folder, db: Mutex::new(db) }))
+        Ok(Arc::new(Self {
+            folder,
+            db: Mutex::new(db),
+            history: Mutex::default(),
+            project: Mutex::default(),
+            gap: Mutex::default(),
+        }))
     }
 
     pub fn folder(&self) -> &Path {
@@ -89,6 +108,91 @@ impl State {
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // What files were like before
+
+    /// The versions of all projects. As long as they cannot be opened, this is
+    /// tried again.
+    pub fn history(&self) -> history::Result<Arc<History>> {
+        let mut history = held(&self.history);
+        if history.is_none() {
+            *history = Some(History::open(&self.folder)?);
+        }
+        history.clone().ok_or(HistoryError::NoVersion)
+    }
+
+    pub fn timeline(&self, root: &Path) -> history::Result<Timeline> {
+        self.history()?.timeline(root)
+    }
+
+    /// Keep the history of this project from now on, or of none.
+    pub fn track(&self, root: Option<&Path>) {
+        *held(&self.project) = root.map(|root| (root.to_path_buf(), None));
+        self.tracked();
+    }
+
+    /// The history of the project that is open.
+    pub fn tracked(&self) -> Option<Arc<Timeline>> {
+        let mut project = held(&self.project);
+        let (root, timeline) = project.as_mut()?;
+        if timeline.is_none() {
+            *timeline = self.note_gap(self.timeline(root)).map(Arc::new);
+        }
+        timeline.clone()
+    }
+
+    /// Call `hear` when the history cannot be written, once for each time.
+    pub fn on_gap(&self, hear: impl Fn(String) + Send + 'static) {
+        held(&self.gap).hear = Some(Box::new(hear));
+    }
+
+    /// What was saved last is not in the history.
+    pub fn has_gap(&self) -> bool {
+        held(&self.gap).is_said
+    }
+
+    /// Say that the history has a gap, if this is an error. Files are saved all the
+    /// same.
+    pub fn note_gap<T>(&self, result: history::Result<T>) -> Option<T> {
+        let mut gap = held(&self.gap);
+        match result {
+            Ok(value) => {
+                gap.is_said = false;
+                Some(value)
+            }
+            Err(error) => {
+                crate::rehearsal::trace("no history", &error.to_string());
+                if !std::mem::replace(&mut gap.is_said, true)
+                    && let Some(hear) = &gap.hear
+                {
+                    hear(error.to_string());
+                }
+                None
+            }
+        }
+    }
+
+    /// Write a text, with what was there and what is there now kept in the history.
+    pub fn save_kept<E>(
+        &self,
+        timeline: Option<&Timeline>,
+        save: &Save,
+        (text, bom): (&str, bool),
+        write: impl FnOnce() -> Result<ContentHash, E>,
+    ) -> Result<ContentHash, E> {
+        let Some(timeline) = timeline else { return write() };
+        self.note_gap(timeline.announce(save));
+        let written = write();
+        self.note_gap(match &written {
+            Ok(_) => timeline.confirm(save, &files::encode(text, bom)),
+            // It may be on disk all the same, if only the record of it failed.
+            Err(_) => match files::encode(text, bom) {
+                bytes if fs::read(&save.path).is_ok_and(|there| there == bytes) => timeline.confirm(save, &bytes),
+                _ => timeline.withdraw(save),
+            },
+        });
+        written
     }
 
     /// Where the generated files of a paper go.
@@ -142,6 +246,10 @@ impl State {
     pub fn set_typesetting(&self, paper: &PaperId, wanted: Typesetting) -> Result<(), StateError> {
         self.set_note(&format!("typesetting {}", paper.key), &serde_json::to_string(&wanted)?)
     }
+}
+
+fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How the researcher wants a paper typeset. Both processes go by it.

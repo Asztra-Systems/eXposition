@@ -267,6 +267,22 @@ Begin writing here.
 ";
 pub const PLACE_TO_WRITE: &str = "Begin writing here.";
 
+/// Where a new folder of this name goes. There is nothing yet.
+pub fn new_place(location: &Path, name: &str) -> Result<PathBuf> {
+    check_folder_name(name)?;
+    let folder = location.join(name);
+    let place = Project { root: location };
+    fence::check(&folder).map_err(|error| ArrangeError::Io(location.display().to_string(), error))?;
+    if !location.is_dir() {
+        return Err(ArrangeError::Gone(location.display().to_string()));
+    }
+    match fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(folder),
+        Err(error) => Err(place.trouble(&folder, error)),
+        Ok(_) => Err(ArrangeError::Taken(place.name(&folder))),
+    }
+}
+
 /// Make a folder with a small paper in it. Returns the paper. A folder that is
 /// there already is left as it is.
 pub fn new_paper(location: &Path, name: &str) -> Result<PathBuf> {
