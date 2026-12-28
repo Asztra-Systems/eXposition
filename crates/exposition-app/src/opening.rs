@@ -17,6 +17,7 @@ use floem::prelude::*;
 
 use crate::demo;
 use crate::file::{OpenError, Saving};
+use crate::manuscript;
 use crate::over::Question;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
@@ -330,6 +331,7 @@ impl Shell {
     pub fn begin(self: &Rc<Self>, source: &Rc<SourceView>) {
         let (state, sources) = (self.state.clone(), self.sources.clone());
         let session = Session::open(state, source.clone(), sources, self.panes, self.desk.clone(), &self.lean);
+        manuscript::follow(self, &session);
         let (shell, asked) = (self.clone(), session.conversation.quit_asked);
         session.paper.scope.create_effect(move |before: Option<()>| {
             asked.track();

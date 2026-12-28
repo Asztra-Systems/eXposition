@@ -13,6 +13,7 @@ mod drawing;
 mod find;
 mod history;
 mod links;
+mod peek;
 mod placement;
 pub mod reference;
 mod text;
@@ -35,10 +36,13 @@ use serde::{Deserialize, Serialize};
 use self::bar::Contents;
 pub use self::bar::controls;
 pub use self::document::Document;
+pub use self::drawing::Crop;
 use self::drawing::{Picture, Pictures, Scene};
 use self::find::Find;
 use self::history::History;
-use self::links::Target;
+pub use self::links::Target;
+use self::peek::Peek;
+pub use self::peek::{Place as Sight, piece};
 pub use self::placement::Spot;
 use self::placement::{Fit, Layout, MARGIN, Placement};
 pub use self::view::{full_view, view};
@@ -67,6 +71,19 @@ pub struct Place {
     pub is_full: bool,
 }
 
+/// Something on the pages that is asked about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointed {
+    /// What a link leads to.
+    Link(Target),
+    Text {
+        page: usize,
+        x: f64,
+        y: f64,
+    },
+    Passage(PageSpan),
+}
+
 /// What the owner of a reader adds to it.
 pub trait Host {
     /// A double-click on text. Returns whether that meant something here.
@@ -79,6 +96,13 @@ pub trait Host {
     fn reveals(&self) -> bool {
         false
     }
+
+    /// Look for what refers to something on the pages. Only asked of who reveals
+    /// where a passage comes from.
+    fn find_references(&self, _pointed: &Pointed) {}
+
+    /// Say what can be done with what is at a point of the window.
+    fn open_menu(&self, _pointed: Option<Pointed>, _at: Point) {}
 
     /// The reader selected something.
     fn selected(&self) {}
@@ -149,6 +173,7 @@ pub struct Reader {
     desk: Desk,
     path: PathBuf,
     host: RefCell<Rc<dyn Host>>,
+    touched: Cell<u64>,
 
     pub shown: RwSignal<Option<Rc<Shown>>>,
     fit: RwSignal<Fit>,
@@ -169,6 +194,8 @@ pub struct Reader {
     page_asked: RwSignal<bool>,
     pub panel: RwSignal<Option<Panel>>,
     contents: Contents,
+    /// Where a link leads.
+    peek: Peek,
 
     selection: RwSignal<Option<PageSpan>>,
     glow: Glow<PageSpan>,
@@ -230,6 +257,7 @@ impl Reader {
             desk,
             path,
             host: RefCell::new(Rc::new(Plain)),
+            touched: Cell::new(0),
             shown,
             fit,
             layout,
@@ -245,6 +273,7 @@ impl Reader {
             page_asked: scope.create_rw_signal(false),
             panel,
             contents,
+            peek: Peek::new(scope),
             selection: scope.create_rw_signal(None),
             glow: Glow::new(scope),
             target: Cell::new(None),
@@ -287,6 +316,20 @@ impl Reader {
                 Effect::untrack(|| this.save_soon());
             }
         });
+        // What is shown about a link belongs to the pages as they lie there.
+        let this = Rc::downgrade(&reader);
+        scope.create_effect(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            placement.track();
+            spot.track();
+            shown.track();
+            panel.track();
+            this.visible.track();
+            this.selection.track();
+            this.find.is_open.track();
+            this.desk.stage.track();
+            Effect::untrack(|| this.close_peek());
+        });
         reader
     }
 
@@ -312,9 +355,12 @@ impl Reader {
         self.prepare(&Rc::new(Shown { document, pictures }), turn);
     }
 
-    /// Let go of the document. What is still under way for it is dropped.
+    /// Let go of the document, and of whom it is read for. What is still under way
+    /// for it is dropped.
     pub fn close(&self) {
         self.save_place();
+        // The host has this reader too.
+        self.set_host(Rc::new(Plain));
         self.turn.set(self.turn.get() + 1);
         self.saving.set(self.saving.get() + 1);
         self.glide.replace(None);
@@ -776,7 +822,7 @@ impl Reader {
 
     /// Go to a place that a link or a bookmark names. Returns whether that is
     /// elsewhere, so that there is a way back.
-    fn follow(self: &Rc<Self>, target: Target) -> bool {
+    pub fn follow(self: &Rc<Self>, target: Target) -> bool {
         if target.page >= self.placement.with_untracked(|placement| placement.pages.len()) {
             return false;
         }
@@ -949,6 +995,26 @@ impl Reader {
 
     fn canvas(&self) -> Option<ViewId> {
         if self.is_full() { self.full_view.get() } else { self.docked_view.get() }
+    }
+
+    /// Changes with everything that somebody does with the pages. Who waits for an
+    /// answer about them does not want it any more then.
+    pub fn attention(&self) -> u64 {
+        self.touched.get()
+    }
+
+    fn touch(&self) {
+        self.touched.set(self.touched.get() + 1);
+    }
+
+    /// Pixels of the screen for one of the layout.
+    pub fn scale_of_screen(&self) -> f64 {
+        self.device.get_untracked()
+    }
+
+    /// Show where the text at a place comes from.
+    pub fn show_source(&self, page: usize, x: f64, y: f64) {
+        self.host().double_click(page, x, y);
     }
 
     /// Give the keyboard to the pages.

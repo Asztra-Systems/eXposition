@@ -124,6 +124,8 @@ impl Shell {
             menu = menu
                 .row("Find a file…", "Ctrl+P", |shell| shell.find_file(Purpose::Open))
                 .row("Choose the main document…", "", |shell| shell.find_file(Purpose::Main))
+                .row("Find a statement…", "Ctrl+T", |shell| shell.find_statement())
+                .row("Find a formula…", "Ctrl+Shift+M", |shell| shell.find_formula())
                 .row("History", "Ctrl+Shift+H", |shell| shell.open_history())
                 .row("Reveal project in File Explorer", "", move |_| _ = os::reveal(&folder))
                 .rule();

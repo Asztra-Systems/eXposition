@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use floem::kurbo::Point;
 use floem::prelude::*;
 
 use crate::paper::{BuildState, Paper};
-use crate::reader::{self, Desk, Document, Host, Reader, Spot};
+use crate::reader::{self, Desk, Document, Host, Pointed, Reader, Spot};
 use crate::session::Session;
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
@@ -82,7 +82,7 @@ impl Viewer {
 }
 
 /// What the manuscript adds to its reader.
-struct Manuscript(Rc<Session>);
+struct Manuscript(Rc<Session>, Weak<Shell>);
 
 impl Host for Manuscript {
     /// Show the source of the passage, or say why there is none.
@@ -104,6 +104,18 @@ impl Host for Manuscript {
 
     fn reveals(&self) -> bool {
         true
+    }
+
+    fn find_references(&self, pointed: &Pointed) {
+        if let Some(shell) = self.1.upgrade() {
+            shell.find_references_from(&self.0, pointed);
+        }
+    }
+
+    fn open_menu(&self, pointed: Option<Pointed>, at: Point) {
+        if let Some(shell) = self.1.upgrade() {
+            shell.page_menu(&self.0, pointed, at);
+        }
     }
 
     fn selected(&self) {
@@ -153,9 +165,9 @@ impl Host for Manuscript {
 }
 
 /// Show each build of the paper as it comes.
-pub fn follow(session: &Rc<Session>) {
+pub fn follow(shell: &Rc<Shell>, session: &Rc<Session>) {
     let (viewer, build) = (session.viewer.clone(), session.paper.build);
-    viewer.reader.set_host(Rc::new(Manuscript(session.clone())));
+    viewer.reader.set_host(Rc::new(Manuscript(session.clone(), Rc::downgrade(shell))));
     session.paper.scope.create_effect(move |_| {
         if let Some(build) = build.get() {
             viewer.prepare(build);

@@ -16,7 +16,7 @@ use crate::conversation::{Conversation, Passage};
 use crate::file::next_number;
 use crate::layout::Arrangement;
 use crate::lean::Lean;
-use crate::manuscript::{self, Viewer};
+use crate::manuscript::Viewer;
 use crate::paper::Paper;
 use crate::reader::Desk;
 use crate::source::SourceView;
@@ -104,10 +104,7 @@ impl Session {
         let viewer = Viewer::new(paper.clone(), desk);
         let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone(), lean.clone());
         let notice = scope.create_rw_signal(None);
-        let session =
-            Rc::new(Self { number: next_number(), paper, viewer, source, sources, conversation, panes, notice });
-        manuscript::follow(&session);
-        session
+        Rc::new(Self { number: next_number(), paper, viewer, source, sources, conversation, panes, notice })
     }
 
     /// Show this paper no more. Its files stay open, and Lemma goes on with what

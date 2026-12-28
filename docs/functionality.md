@@ -63,7 +63,9 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Enter, Tab, Escape | Take the suggestion, or close the list |
 | F12, Ctrl+click | Go to the definition |
 | Alt+Left | Go back to where you came from |
+| Ctrl+T | Find a statement of the paper by number, title or label |
 | Ctrl+Shift+F | Find text in the whole project |
+| Ctrl+Shift+M | Find a formula in the whole project |
 | Ctrl+Shift+H | Open or close the version history |
 
 More keys for LaTeX are under [Writing](#writing).
@@ -196,14 +198,15 @@ LaTeX and bibliography files know the names in your paper: labels, citations, co
 | Up, Down, then Enter or Tab | Choose a suggestion and take it. Escape closes the list |
 | F12, Ctrl+click | Go to the definition of a label, a citation, a command or a file |
 | Shift+F12 | List where it is defined and used |
+| Ctrl+T, Ctrl+Shift+O | Find a statement, or show the outline of the paper |
 | Alt+Left, Alt+Right | Go back or forward |
 | Ctrl+Enter | Show this line in the typeset paper |
 | F5 | Compile the paper |
-| Ctrl+Shift+O | Outline of the paper |
 | Ctrl+G | Go to a line |
 | Ctrl+F, Ctrl+H | Find, or find and replace, in this file |
 | F3, Shift+F3 | Next match, match before |
 | Ctrl+Shift+F | Find in the project |
+| Ctrl+Shift+M | Find the formula at the caret, or one that you type |
 | Ctrl+D | Select the word, then the next same one as well |
 | Escape | Back to one caret |
 
@@ -225,7 +228,7 @@ Each of these is one step for undo.
 
 - If a name is defined in two documents that share a chapter, the one being built decides. If that does not settle it, you are asked.
 - Rest the pointer on a reference, a citation or a mistake to see what it is.
-- The outline has the sections, results and labelled equations in the order of the paper, whatever file they are in.
+- The outline has the sections, results, proofs and labelled equations in the order of the paper, whatever file they are in. It is described with [finding statements](#find-a-statement-and-where-it-is-used).
 - **Show in manuscript** keeps the zoom. If the line has no place on the pages, or the pages are older than the line, it says so.
 - What you do next counts. If you type or click before an answer is there, it is dropped.
 
@@ -233,7 +236,7 @@ Each of these is one step for undo.
 
 Small and capital letters, whole words and regular expressions can be switched on in the bar. In a replacement for a regular expression, `$1` is the first group, and `\$` is a dollar. **Replace all** is one step for undo. A pattern that is not valid is explained in the bar, and changes nothing.
 
-Finding in the project looks through LaTeX, Lean, bibliography and text files, as they are on the screen or else on disk. It shows the first 500 lines and changes nothing. It needs no TexLab.
+Finding in the project looks through LaTeX, Lean, bibliography and text files, as they are on the screen or else on disk. It shows the first 500 places and changes nothing. It needs no TexLab. **$x$** at the end of the field looks for a [formula](#find-a-formula) instead.
 
 ### Mistakes
 
@@ -241,7 +244,7 @@ An undefined reference or citation, a label that is there twice, and an environm
 
 ### Without TexLab
 
-Everything else works: typing, brackets, find, go to a line, find in the project, saving, building and **Show in manuscript**. Suggestions stay away without a message. Only when you ask for something that needs TexLab, the window says what is missing and offers **Retry**. It is the same if TexLab ends by itself, as it does in folders with `[`, `]` or `^` in their path. It is never started again without you.
+Everything else works: typing, brackets, find, go to a line, find in the project, find a formula, saving, building and **Show in manuscript**. So do the previews of links in the pages. Statements and references cannot be looked up. Suggestions stay away without a message. Only when you ask for something that needs TexLab, the window says what is missing and offers **Retry**. It is the same if TexLab ends by itself, as it does in folders with `[`, `]` or `^` in their path. It is never started again without you.
 
 ## The paper
 
@@ -307,12 +310,15 @@ A PDF that is not your paper is only read. Nothing is written to it or beside it
 | Ctrl+F | Find |
 | Enter, Shift+Enter, or F3, Shift+F3 | Next match, match before |
 | Ctrl+Shift+O | Contents |
+| Ctrl+L, Ctrl+Shift+L | Look at where the next link in view leads, or the one before |
 | F11 | Full screen |
 | Ctrl+C | Copy the selected text |
 | Escape | Put away what is in front: a menu, the search, full screen, the selection |
 
 These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper in front. While you type in the source or to Lemma, all keys belong to the text, and Ctrl+F finds in the source.
 
+- **Rest the pointer on a link** to see where it leads: the theorem, the equation or the entry of the bibliography, drawn from the page itself, with the number of that page. You stay where you are. The pointer can go into the preview, and **Go there** follows the link, as a click on it does. A link that names only a page shows the whole page.
+- **Without the mouse**, Ctrl+L shows this for the first link in view. Ctrl+L again, Tab or the arrow keys go to the next, Shift+Tab to the one before, Enter follows the link and Escape puts the preview away.
 - **Links** inside the document are followed with a click, also on either page of a spread. The line they lead to lights up briefly. Dragging across a link selects its text. Links that lead out of the document, to websites, files or programs, do nothing.
 - **Back** returns to the exact place, zoom and layout from which you left. Links, bookmarks, page numbers, searches and long ways with Home and End can be taken back. Scrolling and zooming are not steps of their own. All matches of one search count as one step.
 - **Find** ignores capitals and accents, and finds words divided at the end of a line, ligatures, and formulas whatever their spacing. It starts from the page you are reading and goes round at the end. Pages without text are counted, and a scanned paper says that there is no text to search.
@@ -323,7 +329,7 @@ These keys belong to the pages that were clicked last. After a click elsewhere, 
 - **Your place** in each PDF is kept in your own data folder: page, zoom and layout. A PDF whose content has changed opens at its beginning, with the same zoom and layout.
 - A file that is damaged or protected by a password says so and can be tried again.
 
-In your own paper, the way back survives a rebuild: each place is carried to the new pages, and one whose text is gone is left out.
+In your own paper, a right-click offers [more](#finding-mathematics-in-a-paper), and the way back survives a rebuild: each place is carried to the new pages, and one whose text is gone is left out.
 
 ## Between the page and the source
 
@@ -332,6 +338,41 @@ In your own paper, the way back survives a rebuild: each place is carried to the
 - Double-click a passage to open the file it comes from and show its source, highlighted for a moment. If you have edited that file since the build, the place is moved along with your edits.
 - If a place on the page has no certain source, nothing in the source moves. The window says why: the text is generated, the file is outside the project, or the pages are older than the source.
 - Lemma works on the main document. If you ask it about a passage of a chapter, the window says that this is not possible yet, and keeps your message.
+
+## Finding mathematics in a paper
+
+These work from the source and from the pages. A right-click on the pages offers what fits there. The results are in one list over the window, with a line of the source, the file and line, and the page. Below the list is the chosen place as it looks on the page.
+
+- **Enter** goes to the page if you began on the pages, and to the source if you began there. Ctrl+Enter, or the other button, goes to the other one. The way back is Alt+Left in the pages or in the source.
+- Nothing is opened, moved or compiled before you choose, and what you have not sent to Lemma stays. Escape returns to where you were.
+- Files need not be open. Unsaved text counts.
+- If the pages are older than the source, the place is looked up through your edits. If it is not on the pages, only the source is offered. If a file changed since it was listed, nothing is opened and the window says so.
+
+### Find a statement, and where it is used
+
+**Ctrl+T** lists sections, theorems, definitions, labelled equations and proofs, wherever they are. Type a part of the title, the label, or the number: `3.7` puts Theorem 3.7 before Theorem 13.7. **Statements**, **Definitions**, **Equations** and **Proofs** narrow the list. Numbers come from the last build. While they may be wrong they are left out, and the list says so.
+
+**Shift+F12**, or **Find references** in the menu and in a preview, lists the places in the paper that refer to a statement by its label with `\ref`, `\eqref`, `\cref` with one or more labels, `\autoref`, `\pageref` and others that TexLab knows. Its definition comes first. On the pages, point at the statement, at a link to it, or select some of its text.
+
+- A reference is found by its label, not by its number. After new theorems shift the numbers, the same places are found.
+- A number that was typed by hand is not a reference and is not listed. Neither is `\hyperref[label]{words}`, nor a use through a command of your own that contains `\ref`. The list says so below its count. The previews of these links work.
+- If what you point at has several labels, you are asked which one is meant. If it has none, the window says so.
+- Uses in documents that are not part of this paper come last and are counted apart.
+
+### Find a formula
+
+**Ctrl+Shift+M** with the caret in a formula, or **Find this formula** on the pages, looks for that formula in all LaTeX files of the project. Without a formula at the caret you get a field to type one in. Part of a formula can be selected first.
+
+It compares how formulas are written, not what they mean. These make no difference:
+
+- the delimiters: `$…$`, `\(…\)`, `\[…\]` or an environment such as `equation` or `align`,
+- spaces, line breaks and comments, and the commands `\,` `\:` `\;` `\!` `\>` `\ ` `\quad` `\qquad` `\enspace` `\thinspace` `\medspace` `\thickspace` `\negthinspace` `\space`,
+- braces around a single symbol: `x^{2}` is `x^2`,
+- `\displaystyle` at the beginning, and labels, tags and `\nonumber`.
+
+Everything else counts. `a+b` is not `b+a`, `x` is not `y`, `x_0^2` is not `x^2_0`, `a=b` does not find `a&=b` in an alignment, and a macro of yours is found only as you wrote it, not by what it stands for.
+
+Formulas that are the same as a whole come first, then those that contain it. A part is found only where it stands on its own: `x` is not found in `x^2` or in `\max`, and `2` not in `12`. Files that are not part of the paper come last. While a formula you type is not complete, the list says so and waits.
 
 ## Lean
 

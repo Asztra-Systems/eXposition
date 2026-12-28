@@ -5,7 +5,7 @@
 //! page is therefore there while a new zoom is drawn, and what is held in
 //! memory does not depend on the length of the paper or the zoom.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,6 +24,7 @@ use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, Tar
 use hayro::{RenderCache, RenderSettings, render_into};
 
 use super::document::Document;
+use super::peek::{ABOVE, Frame, Place, frame};
 use super::placement::Placement;
 use crate::tiles::{self, TILE};
 
@@ -155,14 +156,45 @@ impl Scene<'_> {
     }
 }
 
-struct Job {
-    wish: Wish,
-    done: Box<dyn FnOnce(Picture) + Send>,
+enum Job {
+    Page { wish: Wish, done: Box<dyn FnOnce(Picture) + Send> },
+    Piece(Piece),
+}
+
+/// A place to show beside the pages.
+struct Piece {
+    place: Place,
+    room: Size,
+    device: f64,
+    done: Box<dyn FnOnce(Option<Crop>) + Send>,
+}
+
+/// A piece of a page as it is on screen.
+pub struct Crop {
+    pub frame: Frame,
+    /// In units of the layout.
+    pub size: Size,
+    /// By column and row.
+    tiles: Vec<((u32, u32), Tile)>,
+}
+
+impl Crop {
+    pub fn paint(&self, cx: &mut PaintCx, device: f64) {
+        let side = f64::from(TILE) / device;
+        for ((column, row), (image, key)) in &self.tiles {
+            let at = Point::new(f64::from(*column) * side, f64::from(*row) * side);
+            let place = Rect::from_origin_size(at, Size::new(side, side));
+            cx.draw_img(RendererImg { img: image.clone(), hash: key }, place);
+        }
+    }
 }
 
 pub struct Pictures {
     pages: RefCell<HashMap<usize, Drawn>>,
     busy: RefCell<Vec<usize>>,
+    /// Makes the last piece that was asked for. One is drawn at a time.
+    wanted: RefCell<Option<Box<dyn FnOnce() -> Piece>>>,
+    has_piece: Cell<bool>,
     /// The workers end when this is dropped.
     jobs: mpsc::Sender<Job>,
 }
@@ -175,7 +207,40 @@ impl Pictures {
             let (document, waiting) = (document.clone(), waiting.clone());
             std::thread::spawn(move || work(&document, &waiting));
         }
-        Self { pages: RefCell::default(), busy: RefCell::default(), jobs }
+        let (wanted, has_piece) = (RefCell::default(), Cell::new(false));
+        Self { pages: RefCell::default(), busy: RefCell::default(), wanted, has_piece, jobs }
+    }
+
+    fn at_work(&self) -> usize {
+        self.busy.borrow().len() + usize::from(self.has_piece.get())
+    }
+
+    /// Ask for a piece of a page instead of what was asked for before. `done` makes
+    /// what the worker calls with it, and only once there is a worker for it.
+    pub fn want_piece<F: FnOnce(Option<Crop>) + Send + 'static>(
+        &self,
+        place: Place,
+        room: Size,
+        device: f64,
+        done: impl FnOnce() -> F + 'static,
+    ) {
+        self.wanted.replace(Some(Box::new(move || Piece { place, room, device, done: Box::new(done()) })));
+    }
+
+    /// Have the piece that is wanted drawn. Returns whether there was one, and
+    /// somebody to do it.
+    pub fn send_piece(&self) -> bool {
+        if self.has_piece.get() || self.at_work() >= WORKERS {
+            return false;
+        }
+        let Some(piece) = self.wanted.take() else { return false };
+        self.has_piece.set(true);
+        let _ = self.jobs.send(Job::Piece(piece()));
+        true
+    }
+
+    pub fn piece_is_done(&self) {
+        self.has_piece.set(false);
     }
 
     /// What to draw next. `only_view` leaves out what cannot be seen yet.
@@ -229,11 +294,18 @@ impl Pictures {
         only_view: bool,
         done: impl Fn() -> F,
     ) {
-        while self.busy.borrow().len() < WORKERS {
-            let Some(wish) = self.next(scene, only_view) else { break };
+        while self.at_work() < WORKERS {
+            let mut wish = self.next(scene, true);
+            if wish.is_none() {
+                if self.send_piece() {
+                    continue;
+                }
+                wish = if only_view { None } else { self.next(scene, false) };
+            }
+            let Some(wish) = wish else { break };
             let (page, done) = (wish.page, done());
             self.busy.borrow_mut().push(page);
-            let _ = self.jobs.send(Job { wish, done: Box::new(move |picture| done(page, picture)) });
+            let _ = self.jobs.send(Job::Page { wish, done: Box::new(move |picture| done(page, picture)) });
         }
     }
 
@@ -362,9 +434,26 @@ fn brush(pixels: Vec<u8>, width: u32, height: u32) -> ImageBrush {
 fn work(document: &Document, waiting: &Mutex<mpsc::Receiver<Job>>) {
     let mut cache = RenderCache::new();
     let (mut scale, mut drawn) = (0.0, 0);
+    let (mut fonts, mut pieces) = (RenderCache::new(), 0);
     loop {
         let job = waiting.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(Job { wish, done }) = job else { return };
+        let (wish, done) = match job {
+            Err(_) => return,
+            Ok(Job::Page { wish, done }) => (wish, done),
+            Ok(Job::Piece(piece)) => {
+                if pieces >= CACHED {
+                    (fonts, pieces) = (RenderCache::new(), 0);
+                }
+                pieces += 1;
+                document.load(piece.place.page());
+                let crop = catch_unwind(AssertUnwindSafe(|| draw_piece(document, &fonts, &piece)));
+                if crop.is_err() {
+                    fonts = RenderCache::new();
+                }
+                (piece.done)(crop.ok());
+                continue;
+            }
+        };
         // The cache only ever grows.
         if wish.scale != scale || drawn >= CACHED {
             (cache, scale, drawn) = (RenderCache::new(), wish.scale, 0);
@@ -382,20 +471,99 @@ fn work(document: &Document, waiting: &Mutex<mpsc::Receiver<Job>>) {
     }
 }
 
-fn draw<'a>(document: &'a Document, cache: &RenderCache<'a>, wish: &Wish) -> Picture {
-    let page = &document.pdf().syntax().pages()[wish.page];
-    let (left, top) = (wish.columns.start * TILE, wish.rows.start * TILE);
-    let (right, bottom) = ((wish.columns.end * TILE).min(wish.width), (wish.rows.end * TILE).min(wish.height));
-    let (width, height) = (right - left, bottom - top);
-    let transform = Affine::translate((-f64::from(left), -f64::from(top)))
-        * Affine::scale(wish.scale)
-        * page.initial_transform(true).to_kurbo();
+/// Draw the part of a page that begins at `corner`, in pixels.
+fn render<'a>(
+    document: &'a Document,
+    cache: &RenderCache<'a>,
+    (page, scale): (usize, f64),
+    corner: (f64, f64),
+    (width, height): (u32, u32),
+) -> Pixmap {
+    let page = &document.pdf().syntax().pages()[page];
+    let transform =
+        Affine::translate((-corner.0, -corner.1)) * Affine::scale(scale) * page.initial_transform(true).to_kurbo();
     let mut context = RenderContext::new(width as u16, height as u16);
     render_into(page, cache, &InterpreterSettings::default(), &RenderSettings::default(), &mut context, transform);
     context.flush();
     let mut pixels = Pixmap::new(width as u16, height as u16);
     let ground = RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() };
     context.render_with(&mut pixels, &mut Resources::default(), ground);
+    pixels
+}
+
+/// Draw a piece of a page. It begins and ends between two lines where it can, and
+/// is no higher than there is something on it.
+fn draw_piece<'a>(document: &'a Document, cache: &RenderCache<'a>, piece: &Piece) -> Crop {
+    /// What is kept above the first ink and below the last, and the least
+    /// height, in points.
+    const GAP: f64 = 8.0;
+    const BELOW: f64 = 12.0;
+    const LEAST: f64 = 60.0;
+    /// The least there is between two lines. Between a sum and its limits there
+    /// is less.
+    const LEADING: f64 = 2.4;
+    /// How much may be left out below to end between two lines.
+    const TAIL: f64 = 40.0;
+    let mut frame = frame(document, &piece.place, piece.room);
+    let scale = frame.scale * piece.device;
+    let page_height = document.sizes[frame.page].1;
+    let is_whole = frame.part.height() >= page_height;
+    let most = (piece.room.height * piece.device) as u32;
+    if !is_whole {
+        // What is left out above makes room below.
+        frame.part.y1 = (frame.part.y1 + ABOVE).min(page_height);
+    }
+    let corner = ((frame.part.x0 * scale).round(), (frame.part.y0 * scale).round());
+    let (width, mut height) = pixels(frame.part.size(), scale);
+    let drawn = render(document, cache, (frame.page, scale), corner, (width, height));
+    let mut rgba = drawn.data_as_u8_slice();
+    let row = width as usize * 4;
+    let is_blank = |line: &[u8]| line.iter().all(|value| *value >= 250);
+    frame.is_cut = false;
+    if !is_whole {
+        let above = (((frame.top - frame.part.y0) * scale).max(0.0) as usize).min(height as usize);
+        let lines: Vec<bool> = rgba.chunks_exact(row).take(above).map(is_blank).collect();
+        // From the first gap between lines, with a little of it.
+        let gap = lines.iter().position(|blank| *blank).unwrap_or(0);
+        let ink = lines[gap..].iter().position(|blank| !blank).map_or(above, |ink| gap + ink);
+        let from = gap.max(ink.saturating_sub((GAP * scale) as usize));
+        frame.part.y0 += from as f64 / scale;
+        rgba = &rgba[from * row..];
+        height -= from as u32;
+        if height > most {
+            height = most;
+            let lines: Vec<bool> = rgba.chunks_exact(row).take(most as usize).rev().map(is_blank).collect();
+            let mut gaps = lines.chunk_by(|a, b| a == b).scan(0, |at, run| {
+                let start = std::mem::replace(at, *at + run.len());
+                Some((start, run[0] && (start == 0 || run.len() as f64 >= LEADING * scale)))
+            });
+            let last = gaps.find(|(_, is_gap)| *is_gap).map(|(start, _)| start);
+            match last.filter(|last| (*last as f64) < TAIL * scale) {
+                Some(last) => height -= last as u32,
+                None => frame.is_cut = true,
+            }
+        }
+    }
+    let kept = &rgba[..row * height as usize];
+    let blank = kept.chunks_exact(row).rev().take_while(|line| is_blank(line)).count() as u32;
+    let kept = if is_whole { height } else { height - blank + (BELOW * scale) as u32 };
+    let kept = kept.max((LEAST * scale) as u32).min(height);
+    let across = width.div_ceil(TILE) as usize;
+    let tiles = tiles::cut(&rgba[..row * kept as usize], width, kept).into_iter().enumerate();
+    let tiles = tiles.map(|(index, pixels)| {
+        (((index % across) as u32, (index / across) as u32), (brush(pixels, TILE, TILE), next_key()))
+    });
+    frame.part.y1 = frame.part.y0 + f64::from(kept) / scale;
+    let size = Size::new(f64::from(width), f64::from(kept)) / piece.device;
+    Crop { frame, size, tiles: tiles.collect() }
+}
+
+fn draw<'a>(document: &'a Document, cache: &RenderCache<'a>, wish: &Wish) -> Picture {
+    let (left, top) = (wish.columns.start * TILE, wish.rows.start * TILE);
+    let (right, bottom) = ((wish.columns.end * TILE).min(wish.width), (wish.rows.end * TILE).min(wish.height));
+    let (width, height) = (right - left, bottom - top);
+    let corner = (f64::from(left), f64::from(top));
+    let pixels = render(document, cache, (wish.page, wish.scale), corner, (width, height));
     let across = wish.columns.len();
     let tiles = tiles::cut(pixels.data_as_u8_slice(), width, height).into_iter().enumerate();
     let tiles = tiles.map(|(index, pixels)| {
@@ -430,7 +598,8 @@ mod tests {
 
     fn pictures() -> Pictures {
         let (jobs, _) = mpsc::channel();
-        Pictures { pages: RefCell::default(), busy: RefCell::default(), jobs }
+        let (wanted, has_piece) = (RefCell::default(), Cell::new(false));
+        Pictures { pages: RefCell::default(), busy: RefCell::default(), wanted, has_piece, jobs }
     }
 
     fn made(wish: &Wish) -> Picture {
@@ -494,6 +663,33 @@ mod tests {
                 assert!(pictures.bytes() <= BUDGET + (40 << 20), "zoom {zoom} page {page}: {}", pictures.bytes());
             }
         }
+    }
+
+    /// Whoever hurries over links waits for the last of them only.
+    #[test]
+    fn one_piece_is_drawn_at_a_time_and_the_last_wanted_is_next() {
+        let (jobs, asked) = mpsc::channel();
+        let pictures = Pictures { jobs, ..pictures() };
+        let want = |page: usize| {
+            let target = super::super::Target { page, x: None, y: Some(100.0) };
+            pictures.want_piece(Place::Target(target), Size::new(500.0, 200.0), 1.0, || |_| {});
+        };
+        let pages = || {
+            let jobs = asked.try_iter().map(|job| match job {
+                Job::Piece(piece) => piece.place.page(),
+                Job::Page { .. } => panic!("no page was asked for"),
+            });
+            jobs.collect::<Vec<_>>()
+        };
+        want(1);
+        assert!(pictures.send_piece() && !pictures.send_piece());
+        want(2);
+        want(3);
+        assert!(!pictures.send_piece(), "one is being drawn");
+        assert_eq!(pages(), [1]);
+        pictures.piece_is_done();
+        assert!(pictures.send_piece() && !pictures.send_piece());
+        assert_eq!(pages(), [3]);
     }
 
     /// The part of a page and the whole of it show the same thing.

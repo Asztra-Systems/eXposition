@@ -76,14 +76,22 @@ impl Shell {
             source.writing.put_away();
         }
         self.stops_over.take();
+        self.end_list();
         self.over.set(Some(over));
     }
 
     /// Put it away and give the keyboard back.
     pub fn close_over(self: &Rc<Self>) {
         if self.over.with_untracked(Option::is_some) {
+            self.end_list();
             self.over.set(None);
             self.give_keyboard_back();
+        }
+    }
+
+    fn end_list(&self) {
+        if let Some(Over::Places(places)) = self.over.get_untracked() {
+            places.end();
         }
     }
 
@@ -106,7 +114,11 @@ impl Shell {
             Key::Named(key) => {
                 let is_used = match over {
                     Over::Palette(palette) => palette.key(self, *key),
-                    Over::Places(places) => places.key(self, *key),
+                    Over::Places(places) => {
+                        // The first stop is the field, the others are buttons.
+                        let is_on_button = self.stops_over.borrow().iter().skip(1).any(|stop| Some(*stop) == focused);
+                        places.key(self, *key, pressed.modifiers, is_on_button)
+                    }
                     Over::Output(output) => output.key(*key),
                     _ => false,
                 };
@@ -118,6 +130,14 @@ impl Shell {
                 }
                 // What a text field does with these is all they do.
                 return !matches!(key.to_lowercase().as_str(), "a" | "c" | "v" | "x" | "z" | "y");
+            }
+            Key::Character(key) if pressed.modifiers == Modifiers::CONTROL.union(Modifiers::SHIFT) => {
+                let Over::Places(places) = over else { return false };
+                match key.to_lowercase().as_str() {
+                    "f" => places.look_for(self, false),
+                    "m" => places.look_for(self, true),
+                    _ => return false,
+                }
             }
             _ => return false,
         }

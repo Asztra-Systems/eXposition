@@ -22,7 +22,7 @@ use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::{PaperId, State};
 use exposition_workspace::tex::{Source, syntax};
 use exposition_workspace::texlab;
-use exposition_workspace::texlab::session::{News, Query, Reply, Session as Server, Symbol, is_known};
+use exposition_workspace::texlab::session::{ITEM_NAME, News, Query, Reply, Session as Server, Symbol, is_known};
 use floem::prelude::*;
 use floem::reactive::ChannelSignal;
 
@@ -52,13 +52,14 @@ struct Early {
     query: Query,
     path: PathBuf,
     offset: usize,
-    /// The text it was asked about.
+    /// The text it was asked about, if that is not open.
+    closed: Option<String>,
     revision: Option<u64>,
     then: Then,
 }
 
 /// What the paper is made of, as its sources say now.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Map {
     /// In the order they are read.
     pub files: Vec<PathBuf>,
@@ -66,6 +67,16 @@ pub struct Map {
     /// Every label in them.
     keys: HashSet<String>,
     titles: HashMap<String, String>,
+    /// The files that were not open, as they were on disk before TexLab was asked.
+    closed: HashMap<PathBuf, Option<Stamp>>,
+}
+
+/// When a file was written, and how long it is.
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
 }
 
 /// One file of the paper.
@@ -93,9 +104,11 @@ impl Map {
     }
 }
 
-/// A section, or a result or an equation with a label.
+/// A section, or a result or an equation with a label, or a proof.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// What it is in the protocol's list, or a proof.
+    pub kind: u8,
     pub file: PathBuf,
     pub name: String,
     pub key: Option<String>,
@@ -104,8 +117,10 @@ pub struct Entry {
 }
 
 /// Of the protocol's list. TexLab has them for sections and for results.
-const SECTION: u8 = 2;
-const RESULT: u8 = 13;
+pub const SECTION: u8 = 2;
+pub const RESULT: u8 = 13;
+/// Not of that list. TexLab says nothing of proofs.
+pub const PROOF: u8 = 0;
 
 impl Part {
     /// What is worth listing of a file, from its beginning to its end.
@@ -120,33 +135,36 @@ impl Part {
 fn entries(symbols: &[Symbol], file: &Path, found: &mut Vec<Entry>) {
     for symbol in symbols {
         if !symbol.name.is_empty() && (matches!(symbol.kind, SECTION | RESULT) || symbol.key.is_some()) {
-            let Symbol { name, key, span, place, .. } = symbol.clone();
-            found.push(Entry { file: file.to_path_buf(), name, key, span, place });
+            let Symbol { name, key, kind, span, place, .. } = symbol.clone();
+            found.push(Entry { kind, file: file.to_path_buf(), name, key, span, place });
         }
         entries(&symbol.parts, file, found);
     }
 }
 
 impl Map {
-    /// What the whole paper consists of. What a file holds comes where the file
-    /// is read.
-    pub fn outline(&self) -> Vec<Entry> {
+    /// What the whole paper consists of, with what `more` knows of a file. What
+    /// a file holds comes where the file is read.
+    pub fn outline(&self, more: &dyn Fn(&Path) -> Vec<Entry>) -> Vec<Entry> {
         let (mut found, mut seen) = (Vec::new(), Vec::new());
         if let Some(main) = self.files.first() {
-            self.list(main, &mut seen, &mut found);
+            self.list(main, more, &mut seen, &mut found);
         }
         found
     }
 
-    fn list(&self, file: &Path, seen: &mut Vec<PathBuf>, found: &mut Vec<Entry>) {
+    fn list(&self, file: &Path, more: &dyn Fn(&Path) -> Vec<Entry>, seen: &mut Vec<PathBuf>, found: &mut Vec<Entry>) {
         let Some(part) = self.parts.get(file).filter(|_| !seen.iter().any(|known| known == file)) else { return };
         seen.push(file.to_path_buf());
-        let mut entries = part.entries(file).into_iter().peekable();
+        let mut entries = part.entries(file);
+        entries.extend(more(file));
+        entries.sort_by_key(|entry| entry.span.start);
+        let mut entries = entries.into_iter().peekable();
         for (place, next) in &part.links {
             while let Some(entry) = entries.next_if(|entry| entry.span.start < *place) {
                 found.push(entry);
             }
-            self.list(next, seen, found);
+            self.list(next, more, seen, found);
         }
         found.extend(entries);
     }
@@ -157,6 +175,7 @@ struct Walk {
     main: PathBuf,
     edits: u64,
     parts: RefCell<HashMap<PathBuf, Part>>,
+    closed: RefCell<HashMap<PathBuf, Option<Stamp>>>,
     left: Cell<usize>,
     then: Cell<Option<Mapped>>,
 }
@@ -336,7 +355,7 @@ impl TexLab {
     }
 
     /// Whether the next build would number everything as the last one did.
-    fn are_numbers_current(&self) -> bool {
+    pub fn are_numbers_current(&self) -> bool {
         let Some(session) = self.paper.get_untracked() else { return false };
         let Some(build) = session.paper.build.get_untracked() else { return false };
         !build.sources.is_empty() && build.sources.iter().all(|source| self.is_numbered_alike(source))
@@ -388,23 +407,40 @@ impl TexLab {
 
     // Questions
 
-    /// Ask about a file, and about a place in it if it is open. The first
-    /// question starts the server. `then` hears nothing when the text changes
-    /// before there is an answer, and when there is no server to give one.
+    /// Ask about an open file and a place in it, or about all of any file. The
+    /// first question starts the server. `then` hears nothing when the text
+    /// changes before there is an answer, and when there is no server to give one.
     pub fn ask(self: &Rc<Self>, query: Query, path: &Path, offset: usize, then: impl FnOnce(Option<Reply>) + 'static) {
+        self.ask_in(query, path, None, offset, then);
+    }
+
+    /// The same about a place in a file that need not be open. `closed` is what is
+    /// on disk then, and the place is one of that text.
+    pub fn ask_in(
+        self: &Rc<Self>,
+        query: Query,
+        path: &Path,
+        closed: Option<String>,
+        offset: usize,
+        then: impl FnOnce(Option<Reply>) + 'static,
+    ) {
+        // Without the text there is no place, and the first line is not meant.
+        if needs_place(&query) && closed.is_none() && self.sources.find(path).is_none() {
+            return then(None);
+        }
         match self.status.get_untracked() {
             Status::Unavailable(_) => return then(None),
             Status::Running => {}
             Status::Off | Status::Starting => {
                 let (path, revision) = (path.to_path_buf(), self.revision_of(path));
-                self.early.borrow_mut().push(Early { query, path, offset, revision, then: Box::new(then) });
+                self.early.borrow_mut().push(Early { query, path, offset, closed, revision, then: Box::new(then) });
                 return self.start();
             }
         }
         if matches!(query, Query::Suggestions | Query::Hover | Query::Symbols) {
             self.see_to_numbers();
         }
-        let id = self.with_server(|server| server.ask(query, path, offset));
+        let id = self.with_server(|server| server.ask(query, path, offset, closed.as_deref()));
         match id {
             Some(id) => _ = self.waiting.borrow_mut().insert(id, Box::new(then)),
             None => then(None),
@@ -481,7 +517,7 @@ impl TexLab {
                         // Only while the text is the one it was asked about.
                         let is_same = early.revision == self.revision_of(&early.path);
                         match is_same || !needs_place(&early.query) {
-                            true => self.ask(early.query, &early.path, early.offset, early.then),
+                            true => self.ask_in(early.query, &early.path, early.closed, early.offset, early.then),
                             false => (early.then)(None),
                         }
                     }
@@ -569,12 +605,21 @@ impl TexLab {
         let edits = self.edits.get();
         let known = self.map.borrow().as_ref().filter(|(seen, _)| *seen == edits).map(|(_, map)| map.clone());
         if let Some(known) = known {
-            return then(known);
+            // Another program may have written one meanwhile.
+            let changed = known.closed.iter().filter(|(path, before)| stamp(path) != **before);
+            let changed: Vec<PathBuf> = changed.map(|(path, _)| path.clone()).collect();
+            if changed.is_empty() {
+                return then(known);
+            }
+            self.with_server(|server| server.written(&changed));
+            self.edits.set(edits + 1);
         }
+        let edits = self.edits.get();
         let walk = Rc::new(Walk {
             main: main.clone(),
             edits,
             parts: RefCell::default(),
+            closed: RefCell::default(),
             left: Cell::new(0),
             then: Cell::new(Some(Box::new(then))),
         });
@@ -583,6 +628,9 @@ impl TexLab {
 
     fn visit(self: &Rc<Self>, walk: &Rc<Walk>, path: &Path) {
         walk.parts.borrow_mut().insert(path.to_path_buf(), Part::default());
+        if self.sources.find(path).is_none() {
+            walk.closed.borrow_mut().insert(path.to_path_buf(), stamp(path));
+        }
         walk.left.set(walk.left.get() + 2);
         for query in [Query::Links, Query::Symbols] {
             let (this, walk, own) = (self.clone(), walk.clone(), path.to_path_buf());
@@ -621,7 +669,7 @@ impl TexLab {
                 _ => then(Rc::default()),
             };
         }
-        let mut map = Map { parts: walk.parts.take(), ..Map::default() };
+        let mut map = Map { parts: walk.parts.take(), closed: walk.closed.take(), ..Map::default() };
         order(&walk.main, &map.parts, &mut map.files);
         for part in map.parts.values() {
             titles(&part.symbols, &mut map.titles);
@@ -686,7 +734,8 @@ fn order(path: &Path, parts: &HashMap<PathBuf, Part>, found: &mut Vec<PathBuf>) 
 
 fn titles(symbols: &[Symbol], found: &mut HashMap<String, String>) {
     for symbol in symbols {
-        if let Some(key) = &symbol.key {
+        // What many things are called says less than the key.
+        if let Some(key) = symbol.key.as_ref().filter(|_| symbol.name != ITEM_NAME) {
             found.insert(key.clone(), symbol.name.clone());
         }
         titles(&symbol.parts, found);

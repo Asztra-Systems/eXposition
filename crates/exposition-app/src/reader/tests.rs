@@ -650,3 +650,24 @@ fn a_monitor_of_another_scale_draws_the_pages_anew() {
     assert_eq!(reader.device.get_untracked(), 1.5);
     assert!((reader.placement.get_untracked().scale - before).abs() < 0.01);
 }
+
+/// Pieces are asked for faster than they are drawn when an arrow key is held.
+#[test]
+fn a_document_is_let_go_of_though_pieces_of_it_were_never_drawn() {
+    let mut test = read("overtaken", vec![paper()]);
+    let reader = test.reader();
+    let old = Arc::downgrade(&reader.shown.get_untracked().unwrap().document);
+    let drawn = Rc::new(Cell::new(0));
+    for _ in 0..5 {
+        let shown = reader.shown.get_untracked().unwrap();
+        let place = peek::Place::Target(shown.document.links(0)[0].target);
+        let drawn = drawn.clone();
+        reader.draw_piece(&shown, place, Size::new(400.0, 200.0), move |_, _| drawn.set(drawn.get() + 1));
+    }
+    let count = drawn.clone();
+    test.wait_until(|| count.get() == 2);
+    reader.bring(Arc::new(Document::open(paper()).unwrap()));
+    let is_gone = old.clone();
+    test.wait_until(move || is_gone.strong_count() == 0);
+    assert_eq!(drawn.get(), 2, "the first one, and the last one that was wanted");
+}

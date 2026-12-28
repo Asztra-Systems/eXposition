@@ -304,13 +304,13 @@ impl Session {
 
     // Questions
 
-    /// Ask about a file, and about a place in it if it is open. Returns the
-    /// number of the question.
-    pub fn ask(&mut self, query: Query, path: &Path, offset: usize) -> i64 {
+    /// Ask about a file, and about a place in it. `closed` is the text of one
+    /// that is not open, in which the place is meant. Returns the number of the
+    /// question.
+    pub fn ask(&mut self, query: Query, path: &Path, offset: usize, closed: Option<&str>) -> i64 {
         let file = self.files.get(path);
-        let position = file.map_or_else(Position::default, |file| {
-            Lines::of(&file.text).position(file.text.floor_char_boundary(offset))
-        });
+        let text = file.map(|file| file.text.as_str()).or(closed).unwrap_or_default();
+        let position = Lines::of(text).position(text.floor_char_boundary(offset));
         let version = file.map(|file| file.version);
         self.last += 1;
         let id = self.last;
@@ -526,8 +526,11 @@ struct DocumentSymbol {
 
 impl DocumentSymbol {
     fn read(self) -> Symbol {
+        // The number of an item is that of its page if LaTeX wrote it with a
+        // command in it, as it does for (i). That cannot be told from here.
+        let is_item = self.kind == ITEM;
         Symbol {
-            name: self.name,
+            name: if is_item { ITEM_NAME.into() } else { self.name },
             key: self.detail.filter(|key| !key.is_empty()),
             kind: self.kind,
             span: self.range,
@@ -536,6 +539,11 @@ impl DocumentSymbol {
         }
     }
 }
+
+/// An item of a list, in the protocol's list.
+const ITEM: u8 = 22;
+/// What every item is called.
+pub const ITEM_NAME: &str = "Item";
 
 #[derive(Deserialize)]
 struct Published {
@@ -594,13 +602,13 @@ mod tests {
         let (mut session, _sent) = session();
         let path = Path::new(ROOT).join("a.tex");
         session.hold(&path, "\\ref{", 3);
-        let id = session.ask(Query::Suggestions, &path, 5);
+        let id = session.ask(Query::Suggestions, &path, 5, None);
         let found = Reply::Suggestions(Vec::new());
         assert_eq!(session.hear(Incoming::Reply(id, Some(found.clone()))), Some(News::Answer(id, Some(found.clone()))));
-        let id = session.ask(Query::Suggestions, &path, 5);
+        let id = session.ask(Query::Suggestions, &path, 5, None);
         session.change(&path, &[Splice::new(5..5, 1)], "\\ref{p", 4);
         assert_eq!(session.hear(Incoming::Reply(id, Some(found.clone()))), Some(News::Answer(id, None)));
-        let id = session.ask(Query::Symbols, &path, 0);
+        let id = session.ask(Query::Symbols, &path, 0, None);
         session.close(&path);
         assert_eq!(session.hear(Incoming::Reply(id, Some(found.clone()))), Some(News::Answer(id, None)));
         // Nothing here was asked under this number.
@@ -623,6 +631,15 @@ mod tests {
     }
 
     #[test]
+    fn a_place_in_a_file_that_is_not_open_is_that_of_its_text() {
+        let (mut session, sent) = session();
+        let (path, text) = (Path::new(ROOT).join("b.tex"), "One.\r\n𝕏 é \\label{a}\r\n");
+        session.ask(Query::References, &path, text.find("a}").unwrap(), Some(text));
+        let asked = messages(&sent).pop().unwrap();
+        assert_eq!(asked["params"]["position"], json!({ "line": 1, "character": 12 }));
+    }
+
+    #[test]
     fn suggestions_come_with_what_they_replace() {
         let list = r#"{"isIncomplete": false, "items": [
             {"label": "prop:closed", "detail": "Proposition 2 (Closed endpoint)", "documentation": "x",
@@ -638,6 +655,19 @@ mod tests {
         assert_eq!(found[1].detail, "Rudin, Walter Principles 1976");
         assert!(found[1].more.as_ref().unwrap()["data"]["citation"]["key"] == "rudin1976");
         assert_eq!(reply(&Query::Suggestions, "null"), Reply::Suggestions(Vec::new()));
+    }
+
+    #[test]
+    fn an_item_has_no_number_of_which_nobody_can_be_sure() {
+        let symbol = |name: &str, kind: u8| {
+            let range = r#"{"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}"#;
+            let rest = format!(r#""detail": "a", "kind": {kind}, "range": {range}, "selectionRange": {range}"#);
+            let Reply::Symbols(found) = reply(&Query::Symbols, &format!(r#"[{{"name": "{name}", {rest}}}]"#)) else {
+                panic!()
+            };
+            found[0].name.clone()
+        };
+        assert_eq!((symbol("1", ITEM), symbol("Theorem 1", 13)), (ITEM_NAME.into(), "Theorem 1".into()));
     }
 
     #[test]

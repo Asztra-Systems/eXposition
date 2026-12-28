@@ -111,11 +111,15 @@ impl PageView {
         after.chain(before).find_map(|i| self.source_of(i))
     }
 
-    fn source_of(&self, index: usize) -> Option<SourceSpan> {
+    fn range_of(&self, index: usize) -> Option<(usize, &Range<usize>)> {
         match &self.mapping.targets[index] {
-            GlyphTarget::Source { file, range, .. } => Some(SourceSpan { file: *file, range: range.clone() }),
+            GlyphTarget::Source { file, range, .. } => Some((*file, range)),
             GlyphTarget::Unmapped { .. } => None,
         }
+    }
+
+    fn source_of(&self, index: usize) -> Option<SourceSpan> {
+        self.range_of(index).map(|(file, range)| SourceSpan { file, range: range.clone() })
     }
 
     fn slots(&self, span: &PageSpan, page: usize) -> Range<usize> {
@@ -235,20 +239,46 @@ impl Build {
     /// The text typeset from a stretch of source, from its first to its last
     /// glyph.
     pub fn span_of_source(&self, source: &SourceSpan) -> Option<PageSpan> {
-        let mut first: Option<PagePoint> = None;
-        let mut last: Option<PagePoint> = None;
-        let range = &source.range;
+        self.spans_of_sources(std::slice::from_ref(source)).pop().flatten()
+    }
+
+    /// The same for many at once, which takes one way through the pages.
+    pub fn spans_of_sources(&self, sources: &[SourceSpan]) -> Vec<Option<PageSpan>> {
+        let mut found: Vec<Option<PageSpan>> = vec![None; sources.len()];
+        // For each file by where they begin, with how far those up to there reach.
+        let mut order: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.sources.len()];
+        for (index, source) in sources.iter().enumerate().filter(|(_, source)| source.file < self.sources.len()) {
+            order[source.file].push((index, source.range.end));
+        }
+        for one in &mut order {
+            one.sort_by_key(|(index, _)| sources[*index].range.start);
+            let mut reach = 0;
+            for (_, end) in one {
+                reach = reach.max(*end);
+                *end = reach;
+            }
+        }
         for (page, view) in self.pages.iter().enumerate() {
             for slot in 0..view.glyphs().len() {
-                let is_in =
-                    |s: SourceSpan| s.file == source.file && s.range.start < range.end && s.range.end > range.start;
-                if view.source_of(slot).is_some_and(is_in) {
-                    first.get_or_insert(PagePoint { page, slot });
-                    last = Some(PagePoint { page, slot: slot + 1 });
+                let Some((file, range)) = view.range_of(slot) else { continue };
+                let Some(order) = order.get(file) else { continue };
+                let below = order.partition_point(|(index, _)| sources[*index].range.start < range.end);
+                for (index, _) in order[..below].iter().rev().take_while(|(_, reach)| *reach > range.start) {
+                    if sources[*index].range.end > range.start {
+                        let end = PagePoint { page, slot: slot + 1 };
+                        let span = found[*index].get_or_insert(PageSpan { start: PagePoint { page, slot }, end });
+                        span.end = end;
+                    }
                 }
             }
         }
-        Some(PageSpan { start: first?, end: last? })
+        found
+    }
+
+    /// Where each glyph of a passage came from, of those that have a source.
+    pub fn sources_of(&self, span: &PageSpan) -> Vec<SourceSpan> {
+        let pages = self.pages.iter().enumerate().take(span.end.page + 1).skip(span.start.page);
+        pages.flat_map(|(page, view)| view.slots(span, page).filter_map(|slot| view.source_of(slot))).collect()
     }
 
     /// The lines at or below a height on a page that have a source: the first of

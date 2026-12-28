@@ -718,7 +718,7 @@ impl Shell {
         };
         // What fills the screen covers the panes.
         if is_covered && !matches!(key.as_str(), "q" | "s") {
-            return matches!(key.as_str(), "b" | "e" | "i" | "j" | "m" | "o" | "p" | ",");
+            return matches!(key.as_str(), "b" | "e" | "i" | "j" | "m" | "o" | "p" | "t" | ",");
         }
         self.close_menu();
         match key.as_str() {
@@ -729,6 +729,7 @@ impl Shell {
             "j" => self.toggle_dock(),
             "m" => self.toggle_pages(),
             "p" => self.find_file(Purpose::Open),
+            "t" => self.find_statement(),
             "," => self.toggle_settings(),
             "q" => self.quit(),
             "s" => {

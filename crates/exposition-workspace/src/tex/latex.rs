@@ -18,6 +18,11 @@ use std::path::Path;
 
 use unicode_normalization::UnicodeNormalization;
 
+use super::syntax;
+
+/// How deep groups may be in one another.
+const DEEPEST: usize = 300;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     Text,
@@ -124,6 +129,7 @@ pub fn parse(source: &str) -> SourceModel {
         math_regions: Vec::new(),
         in_preamble: source.contains("\\begin{document}"),
         finished: false,
+        depth: 0,
         line_starts: std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect(),
     };
     let ctx = Ctx { mode: Mode::Text, construct: Construct::Prose, stream: 0, force_visible: false, hidden: false };
@@ -145,6 +151,7 @@ struct Parser<'a> {
     math_regions: Vec<(Range<usize>, bool)>,
     in_preamble: bool,
     finished: bool,
+    depth: usize,
     line_starts: Vec<usize>,
 }
 
@@ -653,6 +660,13 @@ impl Parser<'_> {
         }
     }
 
+    /// Where the contents of the group that was just skipped end. It may not have
+    /// been closed.
+    fn end_of_group(&self, start: usize) -> usize {
+        let is_closed = self.pos > start && self.src[..self.pos].ends_with('}');
+        if is_closed { self.pos - 1 } else { self.pos.max(start) }
+    }
+
     fn read_brace_word(&mut self) -> Option<String> {
         self.skip_spaces();
         if self.peek() != Some('{') {
@@ -660,7 +674,7 @@ impl Parser<'_> {
         }
         let start = self.pos + 1;
         self.skip_balanced('{', '}');
-        Some(self.src[start..self.pos.saturating_sub(1)].trim().to_owned())
+        Some(self.src[start..self.end_of_group(start)].trim().to_owned())
     }
 
     fn skip_star(&mut self) {
@@ -727,6 +741,14 @@ impl Parser<'_> {
     }
 
     fn run(&mut self, ctx: Ctx, end: End) {
+        self.depth += 1;
+        // Nobody writes this. Going on would only use up the stack.
+        self.finished |= self.depth > DEEPEST;
+        self.run_on(ctx, end);
+        self.depth -= 1;
+    }
+
+    fn run_on(&mut self, ctx: Ctx, end: End) {
         while let Some(c) = self.peek() {
             if self.finished {
                 return;
@@ -898,7 +920,7 @@ impl Parser<'_> {
                 if self.peek() == Some('{') {
                     let body_start = self.pos + 1;
                     self.skip_balanced('{', '}');
-                    let body_end = self.pos - 1;
+                    let body_end = self.end_of_group(body_start);
                     let verb = Ctx { construct: Construct::Verbatim, ..ctx };
                     let mut p = body_start;
                     for c in self.src[body_start..body_end].chars() {
@@ -1030,7 +1052,7 @@ impl Parser<'_> {
             self.in_preamble = false;
             return false;
         }
-        if matches!(env, "verbatim" | "verbatim*" | "lstlisting" | "minted" | "comment") {
+        if syntax::VERBATIM.contains(&env) {
             let end_marker = format!("\\end{{{env}}}");
             let body_end = self.src[self.pos..].find(&end_marker).map(|i| self.pos + i).unwrap_or(self.src.len());
             if env != "comment" {
@@ -1048,19 +1070,15 @@ impl Parser<'_> {
             return false;
         }
         if MATH_ENVS.contains(&env) {
-            let name_end = self.pos - 1;
-            let name_start = name_end - env.len();
+            let read = self.pos;
             if env_args(env) > 0 {
                 self.skip_args(env_args(env));
             }
             let construct = if env == "math" { Construct::InlineMath } else { Construct::DisplayMath };
             let math = Ctx { mode: Mode::Math, construct, ..ctx };
             // The name sits inside the braces just consumed: locate it for the End marker.
-            let located = self.src[..=name_end.min(self.src.len() - 1)]
-                .rfind(env)
-                .map(|i| (i, i + env.len()))
-                .unwrap_or((name_start, name_end));
-            self.spanned(math, End::Env(located.0, located.1), begin);
+            let name = self.src[..read].rfind(env).unwrap_or(begin);
+            self.spanned(math, End::Env(name, name + env.len()), begin);
             return false;
         }
         self.skip_optional_args();
@@ -1080,7 +1098,7 @@ impl Parser<'_> {
             Some('{') => {
                 let body_start = self.pos + 1;
                 self.skip_balanced('{', '}');
-                let body = self.src[body_start..self.pos - 1].trim();
+                let body = self.src[body_start..self.end_of_group(body_start)].trim();
                 accent_base(body)
             }
             Some('\\') => {
@@ -1187,6 +1205,21 @@ mod tests {
         assert_eq!(regions, [("$x$", false), ("\\[ y \\]", true), ("\\begin{align} z \\end{align}", true)]);
         let z = src.find('z').unwrap();
         assert_eq!(model.math_region_at(z).map(|(r, _)| &src[r.clone()]), Some("\\begin{align} z \\end{align}"));
+    }
+
+    #[test]
+    fn groups_without_end_do_not_use_up_the_stack() {
+        for open in ["{", "\\emph{", "$x^{", "\\begin{align}\\text{"] {
+            parse(&open.repeat(20_000));
+        }
+    }
+
+    #[test]
+    fn a_text_may_end_anywhere() {
+        let text = "\\begin{align}é&=\\text{é}\\end{align} \\url{é} \\verb|é| \\begin{verbatim}é\\end{verbatim} \\section[é]{é} \\[é\\] $é$ \\href{é}{é} \\'{é} \\begin{alignat}{2}é\\end{alignat} \\iffalse é\\fi é";
+        for (end, _) in text.char_indices() {
+            parse(&text[..end]);
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use exposition_workspace::tex::{PagePoint, PageRect, PageSpan};
 use floem::Clipboard;
 use floem::context::{EventCx, PaintCx};
 use floem::event::{EventPropagation, Phase};
-use floem::kurbo::{Point, Rect, Size, Vec2};
+use floem::kurbo::{Point, Rect, Size, Stroke, Vec2};
 use floem::prelude::*;
 use floem::style::{CursorStyle, FocusScope};
 use floem::ui_events::ScrollDelta;
@@ -17,14 +17,17 @@ use floem::ui_events::pointer::PointerButton;
 
 use super::bar;
 use super::drawing::{Scene, reserve_image_space};
-use super::links::Target;
+use super::links::{Link, Target};
+use super::peek;
 use super::placement::{Fit, Placement};
-use super::{Followed, Panel, Reader};
+use super::{Followed, Panel, Pointed, Reader};
 use crate::theme;
 
 const SELECTION: Color = Color::from_rgba8(0x4d, 0x82, 0xd6, 84);
 const MATCH: Color = Color::from_rgba8(0xff, 0xc9, 0x2e, 96);
 const ACTIVE_MATCH: Color = Color::from_rgba8(0xff, 0x8a, 0x1f, 140);
+/// Around the link that the keyboard is on.
+const CHOSEN: Color = Color::from_rgba8(0x3d, 0x6f, 0xc4, 255);
 /// A pointer that moved less than this between press and release has clicked.
 const STILL: f64 = 4.0;
 /// The strip at an edge that belongs to the scrollbar.
@@ -51,7 +54,7 @@ enum Under {
     #[default]
     Nothing,
     Text,
-    Link(usize, Vec<PageRect>),
+    Link(usize, Link),
     Bar(Side),
     Margin,
 }
@@ -103,7 +106,7 @@ impl Surface {
         cx.clip(&size.to_rect());
         let view = Rect::from_origin_size(offset, placement.pane());
         let scene = Scene { placement: &placement, view, device, is_resting: true, is_moving_up: false };
-        let under = self.under.get();
+        let (under, chosen) = (self.under.get(), reader.chosen_link());
         let (matches, active) = (reader.find.matches.get(), reader.find.active.get());
         let (selection, marks, light) = (reader.selection.get(), reader.glow.marks(), reader.glow.strength());
         let mut painted = Vec::new();
@@ -118,12 +121,17 @@ impl Surface {
             shown.pictures.paint(cx, &scene, index, offset, &mut painted);
             let place = |r: &PageRect| placement.rect_on_sheet(index, r.x0, r.y0, r.x1, r.y1) - offset.to_vec2();
             let lines = |span: &PageSpan| shown.document.span_rects(span, index).iter().map(place).collect::<Vec<_>>();
-            if let Under::Link(on, areas) = &under
+            if let Under::Link(on, link) = &under
                 && *on == index
             {
-                for area in areas {
+                for area in &link.areas {
                     cx.fill(&place(area).to_rounded_rect(2.0), theme::accent().with_alpha(0.16), 0.0);
                 }
+            }
+            for area in chosen.iter().filter(|(on, _)| *on == index).flat_map(|(_, link)| &link.areas) {
+                let around = place(area).inflate(2.0, 1.0).to_rounded_rect(3.0);
+                cx.fill(&around, theme::accent().with_alpha(0.16), 0.0);
+                cx.stroke(&around, CHOSEN, &Stroke::new(2.0));
             }
             for rect in marks.iter().flat_map(lines) {
                 cx.fill(
@@ -195,7 +203,7 @@ impl Surface {
         }
         let Some((page, x, y)) = placement.to_page(at + offset.to_vec2()) else { return Under::Nothing };
         if let Some(link) = shown.document.link_at(page, x, y) {
-            return Under::Link(page, link.areas.clone());
+            return Under::Link(page, link.clone());
         }
         if shown.document.view(page).is_some_and(|view| view.is_on_text(x, y)) {
             return Under::Text;
@@ -217,7 +225,9 @@ impl Surface {
     /// Returns whether the pointer is to be followed until it is released.
     fn press(&self, at: Point, button: Option<PointerButton>, count: u8) -> bool {
         let reader = &self.reader;
+        reader.touch();
         reader.panel.set(None);
+        reader.close_peek();
         match button {
             Some(PointerButton::X1) => {
                 reader.go_back();
@@ -227,7 +237,10 @@ impl Surface {
                 reader.go_forward();
                 return false;
             }
-            Some(PointerButton::Secondary) => return false,
+            Some(PointerButton::Secondary) => {
+                self.ask_for_menu(at);
+                return false;
+            }
             _ => {}
         }
         reader.stop();
@@ -260,6 +273,23 @@ impl Surface {
         true
     }
 
+    /// Have the owner say what can be done with what is under the pointer.
+    fn ask_for_menu(&self, at: Point) {
+        let reader = &self.reader;
+        let under = self.look(at);
+        let pointed = match (&under, self.on_page(at)) {
+            (Under::Link(_, link), _) => Some(Pointed::Link(link.target)),
+            (Under::Text, Some((page, x, y))) => Some(Pointed::Text { page, x, y }),
+            (Under::Bar(_), _) => return,
+            _ => None,
+        };
+        let view = if self.is_full { reader.full_view.get() } else { reader.docked_view.get() };
+        if let Some(view) = view {
+            let corner = view.visual_rect().origin();
+            reader.host().open_menu(pointed, corner + at.to_vec2());
+        }
+    }
+
     fn press_twice(&self, at: Point) -> bool {
         let reader = &self.reader;
         if let Some(followed) = reader.followed.take()
@@ -290,7 +320,15 @@ impl Surface {
         let reader = &self.reader;
         let press = self.press.borrow().clone();
         match press {
-            None => self.hover(at),
+            None => {
+                self.hover(at);
+                // Only a pointer that is moved asks, not a page that moves below it.
+                let link = match self.under.get_untracked() {
+                    Under::Link(page, link) => Some((page, link)),
+                    _ => None,
+                };
+                reader.point_at_link(link);
+            }
             Some(Press::Pan { last }) => {
                 reader.move_to(reader.goal() - (at - last));
                 self.press.replace(Some(Press::Pan { last: at }));
@@ -342,7 +380,9 @@ impl Surface {
     }
 
     fn release(&self, at: Point) {
-        self.drag(at);
+        if self.press.borrow().is_some() {
+            self.drag(at);
+        }
         self.grabbing.set(false);
         let Some(Press::Text { link, moved, .. }) = self.press.take() else { return self.hover(at) };
         let reader = &self.reader;
@@ -358,6 +398,7 @@ impl Surface {
     }
 
     fn wheel(&self, at: Point, delta: ScrollDelta, by: Vec2, is_zoom: bool) {
+        self.reader.touch();
         if is_zoom {
             // A notch of the wheel is 100 pixels.
             return self.reader.zoom_by((-by.y * 0.0012).exp(), at);
@@ -393,7 +434,7 @@ impl Reader {
         self.history.update(super::History::forget_forward);
     }
 
-    fn copy(&self) {
+    pub fn copy(&self) {
         if let Some((document, span)) = self.selected() {
             let _ = Clipboard::set_contents(document.span_text(&span));
         }
@@ -404,6 +445,8 @@ impl Reader {
         if self.panel.get_untracked().is_some() {
             self.panel.set(None);
             self.focus();
+        } else if self.close_peek() {
+            // The pages have the keyboard already, or a text that is being written.
         } else if self.find.is_open.get_untracked() {
             self.close_find();
         } else if self.is_full() {
@@ -459,7 +502,7 @@ impl Reader {
         let scroll = |x: f64, y: f64| self.wheel(Vec2::new(x, y), false);
         // What a text field leaves alone, and what belongs to it all the same.
         let typing = self.typing.get_untracked().is_some();
-        if self.step_key(pressed) {
+        if self.peek_key(pressed) || self.step_key(pressed) {
             return true;
         }
         match &pressed.key {
@@ -468,9 +511,11 @@ impl Reader {
             Key::Named(NamedKey::PageUp) => self.page_by(false),
             Key::Named(NamedKey::F3) => self.find_next(!shift),
             Key::Named(NamedKey::F11) => self.toggle_full(),
+            Key::Named(NamedKey::F12) if shift && !typing && self.host().reveals() => self.ask_for_references(),
             Key::Character(c) if ctrl && !alt => match c.to_lowercase().as_str() {
                 "f" => self.open_find(),
                 "g" => self.page_asked.set(true),
+                "l" if !typing => self.choose_link(!shift),
                 "o" if shift => self.toggle_panel(Panel::Contents),
                 "+" | "=" => self.zoom_step(true),
                 "-" | "_" => self.zoom_step(false),
@@ -618,6 +663,7 @@ fn surface(reader: &Rc<Reader>, is_full: bool) -> (impl IntoView + use<>, RwSign
         .on_event_cont(listener::PointerLeave, move |_, _| {
             if left.press.borrow().is_none() {
                 left.under.set(Under::Nothing);
+                left.reader.point_at_link(None);
             }
         })
         .on_event_stop(listener::PointerWheel, move |_, e| {
@@ -659,7 +705,8 @@ fn surface(reader: &Rc<Reader>, is_full: bool) -> (impl IntoView + use<>, RwSign
     });
     let keys = reader.clone();
     let view = Stack::new()
-        .children((canvas, bar::find_bar(reader, is_full), bar::menu(reader, is_full), bar::contents(reader, is_full)))
+        .children((canvas, bar::find_bar(reader, is_full), peek::view(reader, is_full), peek::message(reader)))
+        .children((bar::menu(reader, is_full), bar::contents(reader, is_full)))
         .on_event(listener::KeyDown, move |cx, e| keys.on_key(cx, &e.event))
         .style(|s| s.size_full().min_width(0.0).min_height(0.0));
     (view, near_top)

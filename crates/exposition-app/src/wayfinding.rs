@@ -5,17 +5,17 @@
 //! The way back is one of source places. The reader of the pages keeps its own,
 //! and nothing here but `show_in_manuscript` moves the pages.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use exposition_workspace::files;
-use exposition_workspace::lean::positions::{Lines, Span};
+use exposition_workspace::lean::positions::{Lines, Position, Span};
 use exposition_workspace::passage;
 use exposition_workspace::project::Kind;
-use exposition_workspace::tex::{Build, PageSpan, Source, SourceSpan, syntax};
+use exposition_workspace::tex::{Build, PageSpan, Source, SourceSpan, formula, statement, syntax};
 use exposition_workspace::texlab::session::{Place, Query, Reply};
 use floem::ViewId;
 use floem::kurbo::Point;
@@ -25,12 +25,13 @@ use floem::views::editor::command::Command;
 use floem::views::editor::core::command::EditCommand;
 
 use crate::menu::Menu;
-use crate::places::Hit;
-use crate::reader::is_same;
+use crate::places::{Hit, Sort};
+use crate::reader::{Shown, is_same};
 use crate::shell::Shell;
 use crate::source::{Left, SourceView};
 use crate::sources::CHANGED;
-use crate::texlab::{Entry, Map, Part};
+use crate::statements::{is_definition, is_in, tally};
+use crate::texlab::{Entry, Map, PROOF, Part, RESULT, SECTION};
 
 /// No way back is longer than this.
 const LONGEST: usize = 100;
@@ -134,12 +135,21 @@ impl Shell {
     pub fn source_key(self: &Rc<Self>, focused: Option<ViewId>, pressed: &KeyboardEvent) -> bool {
         const BOTH: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
         let modifiers = pressed.modifiers;
-        if modifiers == BOTH
-            && matches!(&pressed.key, Key::Character(c) if c.eq_ignore_ascii_case("f"))
+        if let Key::Character(c) = &pressed.key
+            && modifiers == BOTH
             && self.folder.with_untracked(Option::is_some)
         {
-            self.search_project();
-            return true;
+            match c.to_lowercase().as_str() {
+                "f" => {
+                    self.search_project(String::new());
+                    return true;
+                }
+                "m" => {
+                    self.find_formula();
+                    return true;
+                }
+                _ => {}
+            }
         }
         let Some(source) = self.source_with_keyboard() else {
             // A hit in Lean was gone to from a source.
@@ -205,6 +215,9 @@ impl Shell {
                     "Shift+F12",
                     on(|shell, source| shell.find_references(source, source.caret())),
                 );
+            }
+            if formula::around(&source.file.text(), &source.selected()).is_some() {
+                menu = menu.row("Find this formula", "Ctrl+Shift+M", Self::find_formula);
             }
             menu = menu.row("Show in manuscript", "Ctrl+Enter", on(Self::show_in_manuscript));
             menu = menu.row("Outline", "Ctrl+Shift+O", on(Self::outline));
@@ -377,7 +390,8 @@ impl Shell {
                     Some(place) => asking.go_to(place),
                     None => {
                         let name = source.file.text().get(word).unwrap_or_default().to_owned();
-                        asking.list_places(format!("Where is {name} meant?"), places, &map, &source.file.path());
+                        let title = format!("Where is {name} meant?");
+                        asking.list_places([title.clone(), title], places, &map, &source.file.path(), false);
                     }
                 }
             });
@@ -418,21 +432,40 @@ impl Shell {
             let (listing, path, turn) = (shell.clone(), source.file.path(), shell.asking.get());
             shell.texlab.map(move |map| {
                 if listing.asking.get() == turn {
-                    listing.list_places(format!("References to {name}"), places, &map, &path);
+                    listing.list_uses(&name, places, &map, &path);
                 }
             });
         });
     }
 
+    /// List where a name is used and defined. What the paper calls it says more
+    /// than its key, unless several things have that.
+    pub fn list_uses(self: &Rc<Self>, name: &str, places: Vec<Place>, map: &Rc<Map>, own: &Path) {
+        let called = map.title(name).unwrap_or(name);
+        let titles = [called, name].map(|called| format!("References to {called}"));
+        self.list_places(titles, places, map, own, true);
+    }
+
     /// Show places with the lines they are in: definitions first, then in the
-    /// order of the paper, then what other documents have.
-    fn list_places(self: &Rc<Self>, title: String, places: Vec<Place>, map: &Rc<Map>, own: &Path) {
-        let is_in_paper = map.contains(own);
+    /// order of the paper, then what other documents have. The second title is for
+    /// when the name has several definitions.
+    fn list_places(
+        self: &Rc<Self>,
+        [title, uncertain]: [String; 2],
+        mut places: Vec<Place>,
+        map: &Rc<Map>,
+        own: &Path,
+        is_counted: bool,
+    ) {
+        let build = self.session.get_untracked().and_then(|session| session.paper.build.get_untracked());
+        let is_in_paper = is_in(map, build.as_deref(), own);
         let order = |file: &Path| match map.files.iter().position(|known| is_same(known, file)) {
             Some(at) => at,
-            None if is_in_paper && !map.contains(file) => usize::MAX,
+            None if is_in_paper && !is_in(map, build.as_deref(), file) => usize::MAX,
             None => map.files.len(),
         };
+        let mut seen = HashSet::new();
+        places.retain(|place| seen.insert(place.clone()));
         let mut known = HashMap::new();
         for Place { file, .. } in &places {
             if !known.contains_key(file) {
@@ -441,9 +474,10 @@ impl Shell {
         }
         let texts = self.texts_of(known.keys());
         let (shell, turn) = (self.clone(), self.asking.get());
-        let read = self.scope.create_sender(move |hits: Vec<Hit>| {
+        let read = self.scope.create_sender(move |(hits, said, is_certain): (Vec<Hit>, String, bool)| {
             if shell.asking.get() == turn {
-                shell.show_places(title.clone(), Rc::new(hits));
+                let title = if is_certain { &title } else { &uncertain };
+                shell.show_places(title.clone(), Rc::new(hits), said);
             }
         });
         std::thread::spawn(move || {
@@ -454,21 +488,25 @@ impl Shell {
                 .filter_map(|place| {
                     let ((order, name), text) = (known.get(&place.file)?.clone(), texts.get(&place.file)?);
                     let range = lines[place.file.as_path()].range(place.span);
-                    let line = line_at(text, range.start);
-                    let before = &text[line.start..range.start];
-                    // The label in a bibliography is that of its entry.
-                    let is_definition = before.ends_with("\\label{") || before.trim_start().starts_with('@');
+                    let is_definition = is_definition(text, range.start);
                     let note = match order {
                         usize::MAX => "Not in this paper",
                         _ if is_definition => "Defined here",
                         _ => "",
                     };
                     let key = (order == usize::MAX, !is_definition, order, place.span.start);
-                    Some((key, Hit::new(place, text, range, name, note)))
+                    Some((key, Hit::new(place, text, range, name, note).defining(is_definition)))
                 })
                 .collect();
             hits.sort_by_key(|(key, _)| *key);
-            read(hits.into_iter().map(|(_, hit)| hit).collect());
+            // Those outside of the paper are listed, but not counted as its own.
+            let is_own = |(is_outside, is_use, ..): &(bool, bool, usize, Position)| !is_outside && *is_use;
+            let uses: Vec<usize> = hits.iter().filter(|(key, _)| is_own(key)).map(|(key, _)| key.2).collect();
+            let files = uses.iter().collect::<HashSet<_>>().len();
+            let outside = hits.iter().filter(|(key, _)| key.0).count();
+            let definitions = hits.iter().filter(|(key, _)| !key.0 && !key.1).count();
+            let said = if is_counted { tally(uses.len(), files, definitions, outside) } else { String::new() };
+            read((hits.into_iter().map(|(_, hit)| hit).collect(), said, definitions < 2));
         });
     }
 
@@ -488,14 +526,16 @@ impl Shell {
             }
             let own = source.file.path();
             if map.files.iter().any(|file| is_same(file, &own)) {
-                return shell.list_outline(&source, map.outline());
+                return shell.list_outline(Some(&source), (*map).clone());
             }
             let (listing, asked) = (shell.clone(), source.clone());
             shell.texlab.ask(Query::Symbols, &own, 0, move |reply| match reply {
                 Some(Reply::Symbols(symbols)) if is_current(&listing) => {
-                    let part = Part { links: Vec::new(), symbols };
-                    let entries = part.entries(&asked.file.path());
-                    listing.list_outline(&asked, entries);
+                    let mut map = Map::default();
+                    let own = asked.file.path();
+                    map.parts.insert(own.clone(), Part { links: Vec::new(), symbols });
+                    map.files.push(own);
+                    listing.list_outline(Some(&asked), map);
                 }
                 Some(_) => {}
                 None => asked.writing.say_unavailable(asked.caret()..asked.caret()),
@@ -503,27 +543,87 @@ impl Shell {
         });
     }
 
-    fn list_outline(self: &Rc<Self>, source: &Rc<SourceView>, entries: Vec<Entry>) {
-        let caret = source.caret();
-        if entries.is_empty() {
-            return source.writing.say(caret..caret, "There are no sections or labelled results to list yet.");
+    /// Look for a statement of the paper from wherever the keyboard is.
+    pub fn find_statement(self: &Rc<Self>) {
+        if let Some(source) = self.source_with_keyboard().filter(|source| source.kind.get_untracked() == Kind::Tex) {
+            return self.outline(&source);
         }
-        let texts = self.texts_of(entries.iter().map(|entry| &entry.file));
-        let entries: Vec<_> = entries.into_iter().map(|entry| (self.sources.name(&entry.file), entry)).collect();
-        let (own, line) = (source.file.path(), source.file.text()[..caret].matches('\n').count());
-        let title = match self.session.get_untracked() {
-            Some(session) => format!("Outline of {}", session.paper.name()),
-            None => format!("Outline of {}", source.file.name()),
-        };
-        let (shell, turn) = (self.clone(), self.asking.get());
-        let read = self.scope.create_sender(move |hits: Vec<Hit>| {
-            if shell.asking.get() != turn {
+        let Some(session) = self.session.get_untracked() else { return };
+        session.viewer.reader.leave_full();
+        let turn = self.asking.get() + 1;
+        self.asking.set(turn);
+        let shell = self.clone();
+        self.texlab.map(move |map| {
+            if shell.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
                 return;
             }
-            let at = hits.iter().rposition(|hit| hit.is_above(&own, line)).unwrap_or(0);
+            match shell.texlab.is_unavailable() {
+                Some(reason) => session.tell(format!("{reason} Ctrl+Shift+O lists the contents of the pages.")),
+                None => shell.list_outline(None, (*map).clone()),
+            }
+        });
+    }
+
+    /// The place in the sources that the pages begin with.
+    fn place_on_pages(&self) -> Option<(PathBuf, usize)> {
+        let session = self.session.get_untracked()?;
+        let reader = &session.viewer.reader;
+        let shown = reader.shown.get_untracked()?;
+        let build = shown.document.build()?;
+        let spot = reader.place().spot;
+        let anchors = build.anchors_below(spot.page, spot.y);
+        let first = anchors.into_iter().min_by(|a, b| (a.page, a.y).partial_cmp(&(b.page, b.y)).expect("no NaN"))?;
+        let typeset = &build.sources[first.file];
+        let line = |text: &str, offset: usize| text[..text.floor_char_boundary(offset)].matches('\n').count();
+        let Some(source) = self.sources.find(&typeset.path) else {
+            return Some((typeset.path.clone(), line(&typeset.text, first.offset)));
+        };
+        let log = source.file.log();
+        let offset = log.translate_offset(first.offset, source.file.revision_of(typeset.hash)?, log.revision());
+        Some((source.file.path(), line(&source.file.text(), offset)))
+    }
+
+    fn list_outline(self: &Rc<Self>, source: Option<&Rc<SourceView>>, map: Map) {
+        let texts = self.texts_of(map.files.iter());
+        let names: HashMap<PathBuf, String> =
+            map.files.iter().map(|file| (file.clone(), self.sources.name(file))).collect();
+        let here = match source {
+            Some(source) => {
+                let line = source.file.text()[..source.caret()].matches('\n').count();
+                Some((source.file.path(), line))
+            }
+            None => self.place_on_pages(),
+        };
+        let title = match (self.session.get_untracked(), source) {
+            (Some(session), _) => format!("Outline of {}", session.paper.name()),
+            (None, Some(source)) => format!("Outline of {}", source.file.name()),
+            (None, None) => return,
+        };
+        let (shell, turn, source) = (self.clone(), self.asking.get(), source.cloned());
+        let read = self.scope.create_sender(move |hits: Vec<Hit>| {
+            if shell.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
+                return;
+            }
+            if hits.iter().all(|hit| hit.sort == Sort::Proof) {
+                const NOTHING: &str = "There are no sections or labelled results to list yet.";
+                return match (&source, shell.session.get_untracked()) {
+                    (Some(source), _) => source.writing.say(source.caret()..source.caret(), NOTHING),
+                    (None, Some(session)) => session.tell(NOTHING),
+                    (None, None) => {}
+                };
+            }
+            let is_above = |hit: &Hit| {
+                hit.sort != Sort::Proof && here.as_ref().is_some_and(|(own, line)| hit.is_above(own, *line))
+            };
+            let at = hits.iter().rposition(is_above).map(|at| hits[at].id);
             shell.show_outline(title.clone(), hits, at);
         });
-        std::thread::spawn(move || read(headings(entries, &texts.read())));
+        std::thread::spawn(move || {
+            let texts = texts.read();
+            let entries = map.outline(&|file| texts.get(file).map(|text| proofs(file, text)).unwrap_or_default());
+            let entries = entries.into_iter().filter_map(|entry| Some((names.get(&entry.file)?.clone(), entry)));
+            read(headings(entries.collect(), &texts));
+        });
     }
 
     // From the source to the page
@@ -543,16 +643,24 @@ impl Shell {
             Ok(span) => span,
             Err(reason) => return session.tell(reason),
         };
-        let was_shown = Effect::untrack(|| self.pages_show());
-        if !was_shown {
-            self.toggle_pages();
-        }
-        let (reader, show) = (reader.clone(), move |reader: &Rc<crate::reader::Reader>| reader.reveal_passage(span));
+        self.show_on_pages(span);
+    }
+
+    /// Whether these are the pages of the paper that is open.
+    pub fn shows_pages(&self, pages: &Rc<Shown>) -> bool {
+        let shown = self.session.get_untracked().and_then(|session| session.viewer.reader.shown.get_untracked());
+        shown.is_some_and(|shown| Rc::ptr_eq(&shown, pages))
+    }
+
+    /// Bring a passage of the pages into view, and the pages if they are hidden.
+    pub fn show_on_pages(self: &Rc<Self>, span: PageSpan) {
+        let Some(session) = self.session.get_untracked() else { return };
+        let (reader, was_shown) = (session.viewer.reader.clone(), Effect::untrack(|| self.pages_show()));
         if was_shown {
-            show(&reader);
-        } else {
-            Timer::after(2 * UNFOLDING, move || show(&reader));
+            return reader.reveal_passage(span);
         }
+        self.toggle_pages();
+        Timer::after(2 * UNFOLDING, move || reader.reveal_passage(span));
     }
 
     /// What the pages show of the line that the caret is in, or why nothing.
@@ -586,18 +694,55 @@ fn rank(source: &str) -> Option<usize> {
     RANKS.iter().position(|rank| *rank == &command[..end])
 }
 
+/// The proofs of a file. TexLab does not list them.
+fn proofs(file: &Path, text: &str) -> Vec<Entry> {
+    let lines = Lines::of(text);
+    let found = statement::proofs(text).into_iter().map(|proof| {
+        let start = lines.position(proof.range.start);
+        let span = Span { start, end: lines.position(proof.range.end) };
+        let key = Some(proof.beginning).filter(|beginning| !beginning.is_empty());
+        Entry { kind: PROOF, file: file.to_path_buf(), name: proof.name, key, span, place: start }
+    });
+    found.collect()
+}
+
+/// What an entry is, from how it is written.
+fn sort_of(entry: &Entry, source: &str) -> Sort {
+    const DISPLAYS: [&str; 6] = ["equation", "align", "gather", "multline", "alignat", "flalign"];
+    let begun =
+        source.trim_start().strip_prefix("\\begin{").and_then(|rest| rest.split('}').next()).unwrap_or_default();
+    match entry.kind {
+        PROOF => Sort::Proof,
+        SECTION => Sort::Section,
+        _ if DISPLAYS.contains(&begun.trim_end_matches('*')) || entry.name.starts_with("Equation") => Sort::Equation,
+        RESULT if begun.starts_with("def") || entry.name.starts_with("Definition") => Sort::Definition,
+        RESULT => Sort::Statement,
+        _ => Sort::Other,
+    }
+}
+
 /// The lines of an outline. How far in a heading stands comes from its command,
 /// since a chapter in a file of its own does not know what it is read into.
 fn headings(entries: Vec<(String, Entry)>, texts: &HashMap<PathBuf, String>) -> Vec<Hit> {
     let known = lines_of(texts);
+    let mut labels: HashMap<PathBuf, Vec<Range<usize>>> = HashMap::new();
     let mut found = Vec::new();
     for (name, entry) in entries {
         let (Some(text), Some(lines)) = (texts.get(&entry.file), known.get(entry.file.as_path())) else { continue };
-        let rank = rank(&text[lines.offset(entry.span.start)..]);
+        let begins = &text[lines.offset(entry.span.start)..];
+        let (rank, sort) = (rank(begins), sort_of(&entry, begins));
+        let labels = labels.entry(entry.file.clone()).or_insert_with(|| syntax::labels(text));
+        let own = lines.range(entry.span);
+        let is_its = |label: &&Range<usize>| {
+            own.contains(&label.start) && entry.key.as_deref() == Some(text[(*label).clone()].trim())
+        };
+        let label = labels.iter().find(is_its).filter(|_| sort != Sort::Proof);
+        let label = label.map(|label| Span { start: lines.position(label.start), end: lines.position(label.end) });
         let at = line_at(text, lines.offset(entry.place));
         let at = at.start + (text[at.clone()].len() - text[at.clone()].trim_start().len())..at.end;
         let span = Span { start: lines.position(at.start), end: lines.position(at.end) };
-        found.push((rank, Place { file: entry.file.clone(), span }, text[at].to_owned(), entry, name));
+        let place = Place { file: entry.file.clone(), span };
+        found.push((rank, sort, label, place, text[at].to_owned(), entry, name));
     }
     let top = found.iter().filter_map(|(rank, ..)| *rank).min();
     let mut section = None;
@@ -610,9 +755,12 @@ fn headings(entries: Vec<(String, Entry)>, texts: &HashMap<PathBuf, String>) -> 
     };
     found
         .into_iter()
-        .map(|(rank, place, line, entry, file)| {
+        .enumerate()
+        .map(|(id, (rank, sort, label, place, line, entry, file))| {
             let depth = depth(rank, &mut section);
-            Hit::heading(place, line, entry.name, entry.key, &file, depth)
+            let mut hit = Hit::heading(place, line, entry.name, entry.key, &file, depth);
+            (hit.id, hit.sort, hit.label) = (id, sort, label);
+            hit
         })
         .collect()
 }
@@ -667,10 +815,26 @@ mod tests {
         main.links = vec![(place(1), "one.tex".into())];
         let one = map.parts.get_mut(Path::new("one.tex")).unwrap();
         one.symbols = vec![symbol("Inside", 0, None), symbol("Result", 1, Some("prop:a"))];
-        let entries = map.outline();
+        let entries = map.outline(&|_| Vec::new());
         let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["Before", "Inside", "Result", "After"]);
         assert_eq!((rank("\\section{A}"), rank(" \\subsection*{A}"), rank("\\begin{a}")), (Some(2), Some(3), None));
+    }
+
+    #[test]
+    fn what_an_entry_is_shows_in_how_it_is_written() {
+        let sort = |kind: u8, name: &str, source: &str| {
+            let start = Position { line: 0, character: 0 };
+            let span = Span { start, end: start };
+            sort_of(&Entry { kind, file: "a.tex".into(), name: name.into(), key: None, span, place: start }, source)
+        };
+        assert_eq!(sort(SECTION, "1 One", "\\section{One}"), Sort::Section);
+        assert_eq!(sort(RESULT, "Lemma 2", "\\begin{lem}"), Sort::Statement);
+        assert_eq!(sort(RESULT, "Definition 2", "\\begin{dfn}"), Sort::Definition);
+        assert_eq!(sort(RESULT, "Begriff 2", "\\begin{definition}[x]"), Sort::Definition);
+        assert_eq!(sort(14, "(3)", "\\begin{align*}"), Sort::Equation);
+        assert_eq!(sort(PROOF, "Proof", "\\begin{proof}"), Sort::Proof);
+        assert_eq!(sort(14, "Figure 1", "\\begin{figure}"), Sort::Other);
     }
 
     #[test]

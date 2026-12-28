@@ -181,9 +181,19 @@ pub fn notice(message: impl Fn() -> Option<String> + 'static) -> impl IntoView {
                 .padding_vert(7.0)
                 .border_radius(10.0)
                 .floating()
+                .text_wrap()
+                .max_width_full()
                 .apply_if(message.with(Option::is_none), |s| s.hide())
         }))
-        .style(|s| s.absolute().size_full().items_end().justify_center().padding_bottom(20.0).pointer_events_none())
+        .style(|s| {
+            s.absolute()
+                .size_full()
+                .items_end()
+                .justify_center()
+                .padding_horiz(12.0)
+                .padding_bottom(20.0)
+                .pointer_events_none()
+        })
 }
 
 /// A square button with an icon. `name` is its tooltip and its name to

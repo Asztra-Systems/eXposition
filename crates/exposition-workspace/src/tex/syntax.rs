@@ -52,7 +52,7 @@ pub fn naming(command: &str) -> Option<Naming> {
 }
 
 /// Environments that LaTeX reads character by character.
-const VERBATIM: [&str; 6] = ["verbatim", "verbatim*", "lstlisting", "minted", "Verbatim", "comment"];
+pub const VERBATIM: [&str; 6] = ["verbatim", "verbatim*", "lstlisting", "minted", "Verbatim", "comment"];
 
 /// The contents of verbatim environments, in order.
 pub fn verbatim(text: &str) -> Vec<Range<usize>> {

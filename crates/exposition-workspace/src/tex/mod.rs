@@ -2,6 +2,7 @@
 
 mod common;
 pub mod engine;
+pub mod formula;
 pub mod latex;
 pub mod latexmk;
 pub mod log;
@@ -9,6 +10,7 @@ pub mod mapping;
 pub mod normalize;
 pub mod page;
 pub mod pdf;
+pub mod statement;
 pub mod synctex;
 pub mod syntax;
 pub mod toolchain;

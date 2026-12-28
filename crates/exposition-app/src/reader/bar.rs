@@ -258,6 +258,18 @@ fn floating(
     })
 }
 
+/// Close the menu and begin with the first link in view.
+fn choose_then_look(reader: &Rc<Reader>) -> impl Fn() + 'static {
+    let reader = reader.clone();
+    move || {
+        reader.panel.set(None);
+        reader.focus();
+        // A panel that goes takes what is shown about a link with it.
+        let reader = reader.clone();
+        Timer::next_frame(move || reader.choose_link(true));
+    }
+}
+
 pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
     let (fit, layout, panel, placement) = (reader.fit, reader.layout, reader.panel, reader.placement);
     let typed = RwSignal::new(String::new());
@@ -307,6 +319,7 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
     let is_fit = move |wanted: Fit| Some(move || fit.get() == wanted);
     let is_layout = move |wanted: Layout| Some(move || layout.get() == wanted);
     let contents = on_pages(reader, |reader| reader.panel.set(Some(Panel::Contents)));
+    let links = choose_then_look(reader);
     let full = {
         let reader = reader.clone();
         move || reader.toggle_full()
@@ -336,7 +349,10 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             ),
             menu_rule(),
         ))
-        .children((menu_row("Contents", "Ctrl+Shift+O", Some(|| false), contents),))
+        .children((
+            menu_row("Contents", "Ctrl+Shift+O", Some(|| false), contents),
+            menu_row("Look through links", "Ctrl+L", Some(|| false), links),
+        ))
         .children(maybe(reader.can_be_full().then(|| menu_row("Full screen", "F11", Some(|| false), full))))
         .style(|s| s.width(236.0).padding(6.0).gap(1.0));
     floating(reader, rows, is_full, move || panel.get() == Some(Panel::Menu)).style(|s| s.inset_right(12.0))

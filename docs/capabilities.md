@@ -152,6 +152,29 @@ Checked with TexLab 5.26.0, with the two small papers of the assignment (five an
 | Leave no TexLab running after the window was closed or ended by force | Driven |
 | Rename and delete folders while TexLab watches them | Driven |
 
+### Finding mathematics
+
+Checked with a generated paper of 300 pages in 30 chapters, made for this, in which each case is planted at a known place; with a paper of awkward cases (two files of one name, labels given twice, Windows line endings, characters outside the basic plane); and with the generated one of 100 pages above. "By hand" means with the real mouse, moved by a script. "Simulated" means a TexLab that was made to answer 1.5 s late.
+
+| Capability | Checked by |
+|---|---|
+| Show where a link leads without moving the page: a theorem, an equation, a reference, a whole page | Test, driven, by hand, ordinary build |
+| Follow it and return, to the pixel | By hand, ordinary build |
+| The same from the keyboard, in a spread, in full screen, at 175%, in a second PDF beside the manuscript, and in an earlier version of the history | Driven |
+| Look at links of a PDF that was opened alone, with no TexLab, LaTeX, Lean or Lemma started | Driven, by the list of programs |
+| List the five references to a theorem from a link, from the theorem or from its label, with all chapters closed and the source hidden | Test, driven, ordinary build |
+| Leave out a number that was typed by hand | Driven |
+| Find the same statement and references after a new theorem changed its number, and show old numbers at no time | Test, driven |
+| Ask when several labels may be meant; say so when there is none | Test, driven |
+| Find a formula typed with other braces, spaces and delimiters, and no other formula: another exponent, limit, letter or order | Test, driven, ordinary build |
+| Keep those inside a larger formula apart | Test, driven |
+| Read cells, rows, text, comments, verbatim and unfinished formulas for what they are | Test |
+| Go to the right place after edits, and to none if it changed | Test, driven |
+| Drop late answers after a click, typing, Escape, another tab, another search or another project | Driven (simulated) |
+| Wait with Enter until the results are those of what was typed | Driven |
+| Keep the unsent message and the hidden source, and compile nothing | Driven, by the record of what was started |
+| Go on without TexLab, with formulas and links | Driven |
+
 ### The window
 
 "By hand" means with the real mouse, keyboard or clipboard, moved by a script. Every other check used the driver of the automated build.
@@ -360,6 +383,32 @@ With a generated bibliography of 5,000 entries, suggestions for `\cite{` came wi
 
 In the same large paper, once or twice each: the first suggestions were there 0.2 s after the last of 17 letters, for which the script took 1.6 s while TexLab started and read the paper. Later ones, the outline of 1,040 entries and a search through 2,000 notes took about 0.2 s, and the last line of the long source 0.4 s. About 0.2 s of each is the script's own look at the window, so these say only that nothing took much longer. TexLab held 36 to 100 MB. Ending it took 2 to 11 ms.
 
+Finding mathematics, measured on 27 December with a development build that noted the times itself:
+
+| | 300 pages, 30 chapters | 100 pages, 10 chapters |
+|---|---|---|
+| Preview of a link, after the pointer rested on it for 0.3 s | 2 to 4 ms | 2 to 3 ms |
+| References to a statement, listed | 4 to 5 ms; the first time 0.12 s | 3 ms |
+| A formula, from the last key to the list | 0.19 s | 0.15 s |
+| Of that, waiting whether more is typed | 0.12 s | 0.12 s |
+| The same until page numbers and the picture are there | 0.20 s | 0.17 to 0.21 s |
+| From one result to the next, with its picture | 2 to 4 ms | not measured |
+
+TexLab was running already. If the question has to start it, the list is there after about 0.4 s. Scrolling, builds and rest were compared with the version before, in turns, in the 300-page paper: from an edit to its pages 1.09 to 1.11 s before and 1.08 to 1.10 s now, with one build for each edit in both; 95% of answers during fast scrolling within 1.4 ms in both; at rest 1.2% of one processor before and 1.6% now, in the mean of eight samples that lay between 0.4 and 3.2%. The window held 0.53 and 0.58 GB before, and 0.59 GB twice now.
+
+Looked into on 28 December with an ordinary development build that counted what it holds: of the 0.60 GB of the process in the 300-page paper, 65 MB were its own data. The rest belongs mostly to drawing and to memory kept for reuse. After 25, 50, 75 and 100 formula searches its own data were 67, 68, 67 and 67 MB, and the process 0.60, 0.60, 0.66 and 0.60 GB. Pages that were scrolled through are kept up to 160 MB. Changing between two projects six times left one of them in memory, and closing it left 18 MB of own data, while the process still held 0.48 GB.
+
+Typing in the same paper on 28 December, by a script that sends keys and asks the ordinary window about every millisecond whether it answers. The time is the longest silence after a key:
+
+| | Middle | 95% within | Longest |
+|---|---|---|---|
+| In a chapter, no search | 1.0 ms | 3.0 ms | 32 ms |
+| In a chapter while its pages are typeset again | 1.8 ms | 15 ms | 30 ms |
+| In a chapter with the list of labels open | 26 ms | 28 ms | 37 ms |
+| A formula in the search field, a search after every key | 0.4 ms | 1.4 ms | 6 ms |
+| The first search right after an edit | 1.2 ms | 29 ms | 29 ms |
+| In the list of statements, 614 entries | 0.6 ms | 2.8 ms | 31 ms |
+
 Lean, on the same machine as above and on 25 December, with the project described above:
 
 | | Time |
@@ -453,6 +502,17 @@ The window held about 0.4 GB.
 - Open PDFs are not opened again with a project, but each remembers its place.
 - A PDF is held in memory as a whole while it is open.
 - Animation, sound, video and scripts in a PDF are ignored.
+
+**Finding mathematics**
+- An item of a list is shown as "Item" with its label, since TexLab may give it a wrong number. A section with a formula in its title is listed without its number, and formulas in titles are shown as LaTeX.
+- Formulas are compared as they are written. No macro is replaced by what it stands for, and nothing is known about what is equal.
+- Formulas are looked for between `$`, `\(`, `\[` and in the displays of LaTeX and amsmath. Those in `\ensuremath`, in displays that you defined yourself, or between `\iffalse` and `\fi` are not found. Other conditions are not evaluated: both sides are searched.
+- A formula that does not end is left out, up to the next paragraph that can be read.
+- In a paper that is opened as a PDF alone, only previews work. References and formulas need the source.
+- Statements and references need TexLab, and a label. Uses of an entry made with `\bibitem` are not listed. A use through a command of your own, such as `\newcommand{\thmref}[1]{Theorem~\ref{#1}}`, is not listed, and neither is `\hyperref[label]{words}`. TexLab does not count them.
+- PDFs without links have no previews. A number in their text is not guessed to be a link.
+- What is lit up on a page follows its text, so an integral sign or a root may stay without colour.
+- 500 places are shown at most.
 
 **Editor**
 - No spelling check, folding, formatting or snippets of your own.

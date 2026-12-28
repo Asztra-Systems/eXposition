@@ -137,6 +137,11 @@ impl Document {
         links.iter().find(|link| link.areas.iter().any(|area| area.contains(x, y)))
     }
 
+    /// The links of a page, once it was read.
+    pub fn links(&self, page: usize) -> &[Link] {
+        self.leaves.get(page).and_then(OnceLock::get).map_or(&[], |leaf| &leaf.links)
+    }
+
     pub fn point_at(&self, page: usize, x: f64, y: f64) -> Option<PagePoint> {
         let slot = self.view(page)?.slot_at(x, y)?;
         Some(PagePoint { page, slot })
@@ -199,10 +204,12 @@ impl Document {
         let glyphs = &view.mapping.glyphs;
         let below =
             glyphs.iter().enumerate().filter(|(_, glyph)| glyph.bbox.center().1 >= top && glyph.origin_x >= left);
-        let (first, start) = below.min_by(|a, b| {
-            let down = a.1.bbox.y1.total_cmp(&b.1.bbox.y1);
-            down.then(a.1.origin_x.total_cmp(&b.1.origin_x))
-        })?;
+        let highest = below.clone().map(|(_, glyph)| glyph).min_by(|a, b| a.bbox.y1.total_cmp(&b.bbox.y1))?;
+        // A root sign or an exponent reaches higher than the line it is in.
+        let last = highest.bbox.y1 + 0.9 * highest.size;
+        let (first, start) = below
+            .filter(|(_, glyph)| glyph.bbox.y1 <= last)
+            .min_by(|a, b| a.1.origin_x.total_cmp(&b.1.origin_x).then(a.1.bbox.y1.total_cmp(&b.1.bbox.y1)))?;
         let on_line = |glyph: &PageGlyph| (glyph.origin_y - start.origin_y).abs() < 0.5 * start.size;
         let from = (0..first).rev().take_while(|index| on_line(&glyphs[*index])).last().unwrap_or(first);
         let to = (first..glyphs.len()).take_while(|index| on_line(&glyphs[*index])).last().unwrap_or(first);

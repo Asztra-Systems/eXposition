@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. Some of it needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. Some of this needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -78,6 +78,17 @@ In a paper with a few labelled theorems:
 5. Select a word with Ctrl+D, press Ctrl+D again for the next one, and type. Escape returns to one caret.
 
 All keys are in [What it does](docs/functionality.md#writing).
+
+## Find your way in a long paper
+
+In a paper with `hyperref` and a few references:
+
+1. Rest the pointer on a reference in the pages. The theorem it names appears beside it, and the page stays where it is. Ctrl+L does the same from the keyboard.
+2. Right-click the reference and choose **Find references**. Every `\ref`, `\cref` or similar command that names the theorem is listed, also in chapters that are not open. The arrow keys show each on its page, Enter goes there, and Alt+Left comes back.
+3. Press Ctrl+T and type a number or a word of a title to find a statement.
+4. Right-click a formula on the page and choose **Find this formula**. It is found also where it is typed with other spaces or braces.
+
+[What it does](docs/functionality.md#finding-mathematics-in-a-paper) says what counts as the same formula.
 
 ## Try the demo
 
