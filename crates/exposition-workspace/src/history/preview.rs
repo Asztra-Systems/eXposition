@@ -41,7 +41,7 @@ pub enum Preview {
 /// So many previews are kept at hand.
 const RECENT: usize = 4;
 
-/// The last few previews, by what they are made from.
+/// The last few previews, by what they are made from and what they lack.
 #[derive(Default)]
 pub struct Recent {
     known: std::sync::Mutex<Vec<(ContentHash, Pages)>>,
@@ -146,7 +146,9 @@ impl Timeline {
         let Some(toolchain) = Toolchain::discover() else { return none(toolchain::GUIDANCE) };
         let key = {
             let files = tree.values().map(|kept| format!("{} {}", kept.path, kept.hash)).collect::<Vec<_>>().join("\n");
-            let with = format!("{:?} {main} {:?}\n{files}", version.typesetting.compiler, toolchain.bin_dir);
+            // The same files can lack something else, or be in another project.
+            let place = (self.number, version.typesetting.compiler, &toolchain.bin_dir, &version.omitted);
+            let with = format!("{main} {place:?}\n{files}");
             ContentHash::of(with.as_bytes())
         };
         if let Some(pages) = recent.find(key) {
@@ -199,12 +201,16 @@ impl Timeline {
         }
         let Some(pdf) = taken.pages else { return none("It made no pages.") };
         let mut notes: Vec<String> = version.omitted.iter().map(lacks).collect();
-        let outside = taken.inputs.iter().filter(|input| !is_within(&place.folder, input.path()));
-        notes.extend(outside.map(|input| format!("{} is read as it is today.", input.path().display())));
+        let outside: Vec<&Input> =
+            taken.inputs.iter().filter(|input| !is_within(&place.folder, input.path())).collect();
+        notes.extend(outside.iter().map(|input| format!("{} is read as it is today.", input.path().display())));
         let unresolved = taken.warnings.iter().filter(|warning| warning.is_unresolved);
         notes.extend(unresolved.map(|warning| described(warning, &root)));
         let pages = Pages { pdf: Arc::new(pdf), is_exact: false, notes };
-        recent.keep(key, &pages);
+        // What is read as it is today may be something else the next time.
+        if outside.is_empty() {
+            recent.keep(key, &pages);
+        }
         Ok(Preview::Pages(pages))
     }
 }

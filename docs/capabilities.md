@@ -92,6 +92,7 @@ Checked with a manuscript of four files, the sample paper, and a small Lean proj
 | Say so if a file cannot be read then, and keep what is needed to go back until it can | Test, driven with a file that another program held |
 | Have the record of a restore on the disk before the first file is replaced | Test that goes on with only what Windows was told to write to the disk |
 | Not take a file for deleted that another program holds for a moment | Test |
+| Never show the pages or notes of one version for another, also when both have the same files or belong to two projects | Test |
 | Stop typesetting a version when another is chosen or the history is closed, with the live pages untouched | Test, driven with a slow bibliography |
 | Go on editing and saving when the history cannot be written, say so once, and refuse to restore | Test, driven (simulated) |
 | Thin out by age and stay below the ceiling, keeping what has a name, the newest and what a restore replaced | Test with a clock that is set |

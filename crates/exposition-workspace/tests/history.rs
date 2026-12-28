@@ -224,6 +224,98 @@ fn pages_that_were_kept_are_the_same_after_a_restart() {
     assert_eq!(timeline.versions().unwrap().iter().filter(|version| version.has_pdf).count(), 1);
 }
 
+/// Prints whether there is a plot, with it or without.
+const PLOT: &str = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+                    \\IfFileExists{plot.pdf}{\\includegraphics{plot.pdf}}{There is no plot.}\n\\end{document}\n";
+
+impl Project {
+    /// Another project in the same window, with this main document.
+    fn beside(&self, name: &str, main: &str) -> (PathBuf, Arc<Timeline>) {
+        let root = self.dir.path().join(name);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("main.tex"), main).unwrap();
+        self.state.track(Some(&root));
+        let timeline = self.state.tracked().unwrap();
+        timeline.set_context(Context { main: Some("main.tex".into()), ..Context::default() });
+        (root, timeline)
+    }
+}
+
+fn version_of(timeline: &Timeline) -> Version {
+    assert!(timeline.observe(&[], || false).unwrap());
+    timeline.current().unwrap().unwrap()
+}
+
+fn shown(timeline: &Timeline, version: &Version, recent: &Recent) -> Result<Pages, String> {
+    match timeline.preview(version, recent, &CancelFlag::default()) {
+        Preview::Pages(pages) => Ok(pages),
+        Preview::None(reason) => Err(reason),
+        Preview::Discarded => panic!("nothing else was asked for"),
+    }
+}
+
+#[test]
+fn what_one_version_lacks_is_not_said_of_another_with_the_same_files() {
+    for lacking_first in [true, false] {
+        let Some(project) = project(&[("main.tex", PLOT.as_bytes()), ("plot.pdf", &figure(100, 9 << 20))]) else {
+            return;
+        };
+        let lacking = project.version();
+        let (_, beside) = project.beside("beside", PLOT);
+        let whole = version_of(&beside);
+        assert_eq!((lacking.omitted.len(), whole.omitted.len()), (1, 0));
+        // The same version, as it is once the plot is gone for good.
+        let later = Version { omitted: Vec::new(), ..lacking.clone() };
+
+        let recent = Recent::default();
+        let mut order = [(&project.timeline, &lacking), (&beside, &whole), (&project.timeline, &later)];
+        if !lacking_first {
+            order.reverse();
+        }
+        for (timeline, version) in order {
+            let notes = shown(timeline, version, &recent).unwrap().notes;
+            assert_eq!(notes.len(), version.omitted.len(), "{notes:?}");
+        }
+    }
+}
+
+#[test]
+fn pages_with_something_of_today_are_made_anew() {
+    let Some(project) = study() else { return };
+    let recent = Recent::default();
+    let chapter = project.root.join("chapter.tex");
+    let main = |path: &Path| {
+        let path = path.to_string_lossy().replace('\\', "/");
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n\\input{{{path}}}\n\\end{{document}}\n")
+    };
+    // It belongs to another project, so it is read as it is.
+    let (_, beside) = project.beside("beside", &main(&chapter));
+    let version = version_of(&beside);
+    let pages = shown(&beside, &version, &recent).unwrap();
+    assert!(text(&pages).contains("Thefirstproof.") && pages.notes[0].contains("as it is today"), "{:?}", pages.notes);
+    project.write("chapter.tex", "The newest proof.\n");
+    let pages = shown(&beside, &version, &recent).unwrap();
+    assert!(text(&pages).contains("Thenewestproof."), "it says that this is of today");
+}
+
+#[test]
+fn pages_of_one_project_do_not_stand_for_another() {
+    let Some(project) = study() else { return };
+    let recent = Recent::default();
+    let chapter = project.root.join("chapter.tex").to_string_lossy().replace('\\', "/");
+    let main = format!("\\documentclass{{article}}\n\\begin{{document}}\n\\input{{{chapter}}}\n\\end{{document}}\n");
+    // Nothing else is in either, so that they are the same but for their places.
+    ["chapter.tex", "plot.pdf", "refs.bib"].iter().for_each(|name| fs::remove_file(project.root.join(name)).unwrap());
+    project.write("main.tex", &main);
+    let own = project.version();
+    let (_, beside) = project.beside("beside", &main);
+    let other = version_of(&beside);
+    project.write("chapter.tex", "It is there today.\n");
+    assert!(shown(&beside, &other, &recent).is_ok());
+    let reason = shown(&project.timeline, &own, &recent).unwrap_err();
+    assert!(reason.starts_with("It reads chapter.tex by its full path"), "{reason}");
+}
+
 #[test]
 fn a_preview_can_be_called_off_and_made_again_from_memory() {
     let Some(project) = study() else { return };
