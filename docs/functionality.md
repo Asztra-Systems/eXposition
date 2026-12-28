@@ -153,7 +153,7 @@ The versions are listed by day, the newest first. **All**, **You**, **Lemma** an
 
 - **Manuscript** shows its pages. They are typeset again from the files of that version, in a folder of its own and with the same compiler, so your paper and its pages are not touched. The page and zoom you had are kept. If something was not kept, it is named and never taken from today's project.
 - **Files** shows the text of each file and whether it is the same today. It can be selected and copied, not edited.
-- **Compare with now** puts the pages of today beside the earlier ones, or marks the lines that differ in a file. F3 and Shift+F3 go from one change to the next. Escape ends the comparison first and then the history.
+- **Compare with now** puts the pages of today beside the earlier ones, or marks the lines that differ in a file. F3 and Shift+F3 go from one change to the next. Escape first clears a selection, then ends the comparison, then the history.
 
 If a version cannot be typeset, or there is no LaTeX, you see the reason and the files.
 
@@ -180,7 +180,7 @@ If another program holds one of these files at that moment, eXposition cannot te
 All versions are in `history.db` in your own data folder, never in the project, in exported sources or online. The same contents are stored once and compressed.
 
 - Of the last day every version is kept, of the last week one for each hour, of three months one for each day, and one for each week before that. Versions with a name, the newest one and what the last restore replaced always stay.
-- All projects together may take 512 MB. Beyond that the oldest go first.
+- All projects together may take 512 MB. Beyond that the oldest go first. Every version keeps the files that changed whole, so a long paper in one file fills this sooner than one in chapters. [Measurements](capabilities.md#speed) are with the capabilities.
 - **What you delete from a project stays in its history** for that time. So does text you removed because it was private. To be rid of it, quit eXposition and delete `history.db`, with `history.db-wal` and `history.db-shm` if they are there. That removes the versions of all projects, also those with a name, and changes no project.
 - If the history cannot be written, for example because the disk is full, you are told once. Editing and saving go on. Nothing is restored unless what is there now can be kept first.
 

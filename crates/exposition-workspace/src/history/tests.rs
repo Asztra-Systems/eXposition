@@ -1047,59 +1047,337 @@ fn a_figure_that_was_there_all_along_belongs_to_the_version_before() {
     assert_eq!(desk.versions().len(), 2, "and it is followed from then on");
 }
 
-/// Run with `--ignored --nocapture` for the numbers of the notes.
+/// Always the same choices.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, count: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % count
+    }
+
+    fn of<'a>(&mut self, words: &'a str) -> &'a str {
+        let words: Vec<&str> = words.split('|').collect();
+        words[self.below(words.len())]
+    }
+
+    fn formula(&mut self) -> String {
+        let letter = |dice: &mut Self| dice.of("x|y|z|t|u|v|\\xi|\\eta|\\lambda|\\mu|\\varepsilon|\\rho").to_owned();
+        let (a, b, c) = (letter(self), letter(self), letter(self));
+        let map = self.of("f|g|h|F|G|\\varphi|\\psi|T|\\pi|\\Phi");
+        let set = self.of("X|Y|K|U|\\Omega|M|\\mathbb{R}^n|[a,b]|\\partial\\Omega|\\mathcal{H}");
+        let (n, k) = (self.below(9) + 1, self.below(40));
+        match self.below(9) {
+            0 => format!("{map}({a}) \\leq {map}({b}) + {k}\\,\\|{a}-{b}\\|"),
+            1 => format!("\\int_{{{set}}} |{map}({a})|^{{{n}}} \\, d\\mu({a}) < \\infty"),
+            2 => format!("\\sum_{{i={n}}}^{{{k}}} {map}_i({a}) = {map}({b}_{{{k}}})"),
+            3 => format!("{map} \\colon {set} \\to \\mathbb{{R}}^{{{n}}}"),
+            4 => format!("\\lim_{{{a} \\to {b}}} \\frac{{{map}({a})-{map}({b})}}{{{a}-{b}}} = {c}"),
+            5 => format!("{a}_{{{k}}} \\in {set} \\setminus B_{{{b}}}({c})"),
+            6 => format!("\\|D^{{{n}}}{map}\\|_{{L^{{{k}}}({set})}} \\leq C_{{{n}}}"),
+            7 => format!("{map}^{{-1}}(\\{{{a}\\}}) \\cap {set} = \\emptyset"),
+            _ => format!("\\sup_{{{a} \\in {set}}} {map}({a}) = {map}({b})"),
+        }
+    }
+
+    /// One of some thousands of words, a few of them often and most of them seldom.
+    fn word(&mut self) -> String {
+        const PARTS: &str = "con|ver|gen|tion|al|pro|ject|ive|sub|set|dif|fer|en|tial|to|po|lo|gy|mea|sure|ana|ly|sis|\
+            har|mon|ic|com|pact|in|var|iant|ex|ten|sion|per|tur|ba|re|gu|lar|spec|tral|os|cil|la|cur|va|ture|em|bed|\
+            ding|quo|tient|ker|nel|or|bit|sta|ble|flow|mor|phism|ho|mo|geo|des|chart|lat|tice|sim|plex|trace|norm";
+        // The number stands for the word, so that it is spelled the same each time.
+        let most = [60, 1_500, 20_000][self.below(3)];
+        let mut spelled =
+            Dice(0x9E37_79B9_7F4A_7C15 ^ (self.below(most) as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        (0..2 + spelled.below(3)).map(|_| spelled.of(PARTS)).collect()
+    }
+
+    fn loose_sentence(&mut self) -> String {
+        const SMALL: &str = "the|of|a|and|in|that|is|to|for|we|which|with|by|on|this|as|are|it|be|not|from|has|an|if|\
+            at|but|its|one|can|then|only|where|when|such|there|every|any|some|under|between|after|does|so|more";
+        let mut text = String::from(self.of("The|In|We|If|For|This|Although|However|There|One|Under|From|When"));
+        for _ in 0..5 + self.below(12) {
+            text += " ";
+            match self.below(20) {
+                0 => text += &format!("${}$", self.formula()),
+                1..10 => text += self.of(SMALL),
+                _ => text += &self.word(),
+            }
+        }
+        text + "."
+    }
+
+    fn sentence(&mut self) -> String {
+        if self.below(4) > 0 {
+            return self.loose_sentence();
+        }
+        const THINGS: &str = "function|sequence|operator|measure|manifold|covering|subspace|metric|solution|estimate|\
+            boundary|inequality|homomorphism|filtration|section|limit|remainder|hypothesis|kernel|projection|maximum|\
+            neighbourhood|partition|derivative|resolvent|spectrum|current|bundle|foliation|semigroup";
+        const KINDS: &str = "continuous|compact|bounded|measurable|smooth|harmonic|convex|closed|separable|uniform|\
+            nonnegative|elliptic|invariant|regular|finite|equivariant|absolutely continuous|proper|weakly convergent|\
+            locally integrable|self-adjoint|nondegenerate|orientable|Lipschitz";
+        const DOES: &str = "converges|vanishes|extends|attains its supremum|admits a subsequence|is unique|\
+            fails to be injective|depends on the choice of a chart|is dominated|has a limit|factors|is preserved|\
+            can be approximated|remains bounded|is lower semicontinuous|splits";
+        let label = self.below(140);
+        let (thing, other) = (self.of(THINGS), self.of(THINGS));
+        let (kind, does) = (self.of(KINDS), self.of(DOES));
+        let formula = self.formula();
+        match self.below(10) {
+            0 => format!("Since every {kind} {thing} {does}, we obtain ${formula}$."),
+            1 => format!("By Lemma~\\ref{{lem:{other}-{label}}}, the {kind} {thing} {does} whenever ${formula}$."),
+            2 => format!("Suppose for contradiction that no {kind} {other} {does}; then ${formula}$ for some index."),
+            3 => {
+                format!("The {thing} of a {kind} {other} {does}, as was observed in~\\cite{{{other}{}}}.", 1890 + label)
+            }
+            4 => format!("It remains to compare the {thing} with the {other}, which {does} on the complement."),
+            5 => format!("Note that the {kind} case is different: the {thing} {does} only if ${formula}$."),
+            6 => format!("Choose a {kind} {thing} such that ${formula}$, and let ${}$.", self.formula()),
+            7 => format!("This {does} by~\\eqref{{eq:{thing}-{label}}} and the {kind} {other}."),
+            8 => format!("We do not know whether the {thing} {does} without assuming a {kind} {other}."),
+            _ => format!("Hence ${formula}$, and the {other} {does}."),
+        }
+    }
+
+    fn paragraph(&mut self) -> String {
+        let (count, label) = (3 + self.below(5), self.below(100_000));
+        let text = (0..count).map(|_| self.sentence()).collect::<Vec<_>>().join("\n");
+        match self.below(6) {
+            0 => format!("\\begin{{theorem}}\\label{{thm:{label}}}\n{text}\n\\end{{theorem}}\n\n"),
+            1 => format!("\\begin{{proof}}\n{text}\n\\end{{proof}}\n\n"),
+            2 => {
+                let (one, two) = (self.formula(), self.formula());
+                format!(
+                    "{text}\n\\begin{{equation}}\\label{{eq:{label}}}\n  {one}, \\qquad {two}.\n\\end{{equation}}\n\n"
+                )
+            }
+            _ => format!("{text}\n\n"),
+        }
+    }
+
+    fn text(&mut self, length: usize) -> String {
+        let mut text = String::new();
+        while text.len() < length {
+            text += &self.paragraph();
+        }
+        text
+    }
+
+    /// Five minutes of work near one place, which moves on now and then.
+    fn revise(&mut self, text: &mut String, at: &mut usize) {
+        if self.below(12) == 0 {
+            *at = self.below(text.len());
+        }
+        for _ in 0..1 + self.below(4) {
+            let line = |text: &str, from: usize| {
+                text.as_bytes()[from..].iter().position(|b| *b == b'\n').map(|n| from + n + 1)
+            };
+            let start = line(text, (*at).min(text.len() - 1)).unwrap_or(0);
+            let end = line(text, start).unwrap_or(text.len());
+            match self.below(5) {
+                0 if text[start..end].len() > 30 && !text[start..end].starts_with(['\\', ' ']) => {
+                    text.replace_range(start..end, &format!("{}\n", self.sentence()));
+                }
+                1 if text[start..end].ends_with(".\n") && !text[start..end].starts_with(' ') => {
+                    text.replace_range(start..end, "");
+                }
+                2 => text.insert_str(start, &self.paragraph()),
+                _ => text.insert_str(start, &format!("{}\n", self.sentence())),
+            }
+            *at = start;
+        }
+    }
+}
+
+/// How much is on the disk, with everything that SQLite keeps beside the history.
+#[derive(Clone, Copy, Debug, Default)]
+struct Room {
+    database: u64,
+    wal: u64,
+    shm: u64,
+    /// Journals, and what SQLite puts where temporary files go.
+    other: u64,
+}
+
+impl Room {
+    fn now(state: &Path) -> Self {
+        let mut room = Self::default();
+        let size = |entry: &fs::DirEntry| fs::metadata(entry.path()).map_or(0, |data| data.len());
+        for entry in fs::read_dir(state).into_iter().flatten().flatten() {
+            match &*entry.file_name().to_string_lossy() {
+                "history.db" => room.database = size(&entry),
+                "history.db-wal" => room.wal = size(&entry),
+                "history.db-shm" => room.shm = size(&entry),
+                _ => room.other += size(&entry),
+            }
+        }
+        let temporary = fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten();
+        room.other +=
+            temporary.filter(|e| e.file_name().to_string_lossy().starts_with("etilqs")).map(|e| size(&e)).sum::<u64>();
+        room
+    }
+
+    fn all(self) -> u64 {
+        self.database + self.wal + self.shm + self.other
+    }
+}
+
+/// The most that is on the disk while something is done, looked at every millisecond.
+fn peak<T>(state: &Path, act: impl FnOnce() -> T) -> (T, Room) {
+    let (is_done, most) = (std::sync::atomic::AtomicBool::new(false), Mutex::new(Room::now(state)));
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !is_done.load(Ordering::Relaxed) {
+                let now = Room::now(state);
+                let mut most = most.lock().unwrap();
+                if now.all() > most.all() {
+                    *most = now;
+                }
+                drop(most);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let done = act();
+        is_done.store(true, Ordering::Relaxed);
+        done
+    });
+    (done, most.into_inner().unwrap())
+}
+
+fn middle_and_worst(times: &mut [Duration]) -> (Duration, Duration) {
+    times.sort();
+    (times[times.len() / 2], times[times.len() - 1])
+}
+
+/// Revise one file so many times, five minutes apart. Returns the bytes of all
+/// versions of it, and how long announcing and confirming took.
+fn revise(desk: &Desk, dice: &mut Dice, name: &str, count: u64) -> (u64, Vec<Duration>, Vec<Duration>) {
+    let (mut text, mut at, mut total) = (desk.read(name), 0, 0);
+    let (mut announced, mut confirmed) = (Vec::new(), Vec::new());
+    for index in 0..count {
+        desk.at(1_000 * DAY + index * 5 * MINUTE);
+        dice.revise(&mut text, &mut at);
+        total += text.len() as u64;
+        let path = desk.root.join(name);
+        let before = ContentHash::of(&fs::read(&path).unwrap());
+        let save = Save { path, before, after: ContentHash::of(text.as_bytes()), by: vec![Author::You], run: None };
+        let since = std::time::Instant::now();
+        desk.timeline.announce(&save).unwrap();
+        announced.push(since.elapsed());
+        files::save(&save.path, &text, false, before).unwrap();
+        let since = std::time::Instant::now();
+        desk.timeline.confirm(&save, text.as_bytes()).unwrap();
+        confirmed.push(since.elapsed());
+    }
+    desk.timeline.close().unwrap();
+    (total, announced, confirmed)
+}
+
+/// Run these with `--ignored --nocapture --test-threads=1` for the numbers of the notes.
 #[test]
 #[ignore = "measures"]
-fn measure_five_hundred_small_revisions() {
-    let paragraph = "The closed interval is compact, so every continuous function on it has a maximum. ".repeat(12);
-    let long: String = (0..320).map(|index| format!("{paragraph} See equation {index}.\n\n")).collect();
-    let chapter = &long[..long.len() / 16];
+fn measure_five_hundred_revisions_of_a_paper() {
+    let mut dice = Dice(0x1234_5678_9ABC_DEF1);
+    let long = dice.text(327_000);
     let many: Vec<(String, String)> =
-        (0..40).map(|index| (format!("chapters/{index}.tex"), format!("{index}{chapter}"))).collect();
-    for (name, files, changed) in [
-        ("one long file", vec![("main.tex".to_owned(), long.clone())], "main.tex"),
-        ("a chapter of forty", many, "chapters/7.tex"),
+        (0..40).map(|index| (format!("chapters/{index}.tex"), dice.text(26_000))).collect();
+    let sample = include_bytes!("../../../../examples/first-manuscript/main.tex");
+    for (what, bytes) in [
+        ("the sample paper", &sample[..]),
+        ("the text here", &long.as_bytes()[..sample.len()]),
+        ("as much as a chapter or a guide", &long.as_bytes()[..43_000]),
+        ("all of it", long.as_bytes()),
     ] {
+        println!(
+            "{what}: {} bytes, packed to {:.0} %",
+            bytes.len(),
+            100.0 * Packed::of(bytes).unwrap().packed.len() as f64 / bytes.len() as f64
+        );
+    }
+    let alone = vec![("main.tex".to_owned(), long)];
+    for (name, files, changed) in [("one long file", alone, "main.tex"), ("a chapter of forty", many, "chapters/7.tex")]
+    {
         let desk = desk(&[]);
         files.iter().for_each(|(name, text)| desk.write(name, text));
         desk.look();
-        let start = desk.timeline.history.usage().unwrap();
-        let mut text = desk.read(changed);
-        let (mut announced, mut confirmed) = (Vec::new(), Vec::new());
-        for index in 0..500u64 {
-            desk.at(1_000 * DAY + index * 5 * MINUTE);
-            text.insert_str(text.len() / 2, &format!(" Remark {index}."));
-            let path = desk.root.join(changed);
-            let before = ContentHash::of(&fs::read(&path).unwrap());
-            let save = Save { path, before, after: ContentHash::of(text.as_bytes()), by: vec![Author::You], run: None };
-            let since = std::time::Instant::now();
-            desk.timeline.announce(&save).unwrap();
-            announced.push(since.elapsed());
-            files::save(&save.path, &text, false, before).unwrap();
-            let since = std::time::Instant::now();
-            desk.timeline.confirm(&save, text.as_bytes()).unwrap();
-            confirmed.push(since.elapsed());
-        }
-        desk.timeline.close().unwrap();
-        let count = desk.versions().len();
-        let usage = desk.timeline.history.usage().unwrap();
-        announced.sort();
-        confirmed.sort();
+        println!("{name}: at first {:?}", Room::now(&desk.state));
+        let ((total, mut announced, mut confirmed), most) =
+            peak(&desk.state, || revise(&desk, &mut dice, changed, 500));
         println!(
-            "{name}: {count} versions of {} bytes; at first {start:?}; now {usage:?}; announcing {:?} (worst {:?}), \
-             confirming {:?} (worst {:?})",
-            text.len(),
-            announced[250],
-            announced[499],
-            confirmed[250],
-            confirmed[499]
+            "  {} versions, {total} bytes of {changed}; most {most:?} = {}; now {:?}; {:?}; announce {:?}, confirm {:?}",
+            desk.versions().len(),
+            most.all(),
+            Room::now(&desk.state),
+            desk.timeline.history.usage().unwrap(),
+            middle_and_worst(&mut announced),
+            middle_and_worst(&mut confirmed)
         );
         let since = std::time::Instant::now();
-        desk.timeline.observe(&[], || false).unwrap();
-        desk.timeline.observe(&[], || false).unwrap();
-        println!("  going through it twice {:?}", since.elapsed());
-        let since = std::time::Instant::now();
-        let went = desk.timeline.history.thin().unwrap();
-        println!("  thinned {went} in {:?}: {:?}", since.elapsed(), desk.timeline.history.usage().unwrap());
+        let (went, most) = peak(&desk.state, || desk.timeline.history.thin().unwrap());
+        println!(
+            "  thinned {went} in {:?}; most {most:?} = {}; now {:?}; {:?}",
+            since.elapsed(),
+            most.all(),
+            Room::now(&desk.state),
+            desk.timeline.history.usage().unwrap()
+        );
+        let state = desk.state.clone();
+        let desk = desk.restart();
+        println!("  after a restart {:?}, {} versions", Room::now(&state), desk.versions().len());
     }
+}
+
+#[test]
+#[ignore = "measures"]
+fn measure_a_project_of_thousands_of_files() {
+    let mut dice = Dice(0x0F1E_2D3C_4B5A_6978);
+    let desk = desk(&[]);
+    for index in 0..5_000 {
+        desk.write(&format!("part{}/section{}/{index}.tex", index / 500, index / 50), &dice.text(1_500));
+    }
+    for index in 0..1_500 {
+        desk.write(&format!("runs/{index}.csv"), "1,2,3\n");
+    }
+    let timed = |what: &str, act: &mut dyn FnMut()| {
+        let since = std::time::Instant::now();
+        act();
+        println!("  {what}: {:?}; {:?}", since.elapsed(), Room::now(&desk.state));
+    };
+    timed("first look", &mut || desk.look());
+    timed("again", &mut || desk.look());
+    let first = desk.newest().number;
+    assert_eq!(desk.timeline.tree(first).unwrap().len(), 5_000);
+    let name = "part5/section51/2550.tex";
+    let mut times = (Vec::new(), Vec::new());
+    timed("two hundred revisions", &mut || {
+        let (_, announced, confirmed) = revise(&desk, &mut dice, name, 200);
+        times = (announced, confirmed);
+    });
+    println!("  announce {:?}, confirm {:?}", middle_and_worst(&mut times.0), middle_and_worst(&mut times.1));
+    let mut again = Vec::new();
+    timed("fifty saves within one stretch", &mut || {
+        for index in 0..50 {
+            let since = std::time::Instant::now();
+            desk.save(name, &format!("Remark {index}."));
+            again.push(since.elapsed());
+        }
+        desk.timeline.close().unwrap();
+    });
+    println!("  each {:?}, with the file itself", middle_and_worst(&mut again));
+    timed("list the versions", &mut || assert_eq!(desk.versions().len(), 202));
+    for index in 0..2_000 {
+        desk.write(&format!("part{}/section{}/{index}.tex", index / 500, index / 50), "Gone.");
+    }
+    timed("two thousand changed by another program", &mut || desk.look());
+    let mut plan = None;
+    timed("plan the whole project", &mut || plan = Some(desk.plan(first, Scope::Project)));
+    let plan = plan.unwrap();
+    assert_eq!(plan.steps.len(), 2_001);
+    timed("restore it", &mut || assert!(matches!(desk.timeline.restore(&plan, &[], write_file), Outcome::Done(_))));
+    let then = desk.timeline.tree(first).unwrap();
+    assert!(then.values().all(|kept| ContentHash::of(&fs::read(desk.root.join(&kept.path)).unwrap()) == kept.hash));
+    timed("thin", &mut || assert!(desk.timeline.history.thin().is_ok()));
 }

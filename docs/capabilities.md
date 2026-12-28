@@ -297,15 +297,20 @@ Reading, measured on 26 December 2026 with a development build on the same machi
 
 The version history, on 27 December. The same papers, eight edits each, with this version, which keeps the history, against the figures above: 0.11, 0.47, 0.60, 0.32 and 0.98 s, with one build for each edit and the same memory. A window at rest wrote nothing to the history in 20 seconds and used no more of the processor with the history open than without.
 
-What 500 small changes take, measured by a test in a development build:
+What 500 versions take, one every five minutes, each with a sentence or an equation that is new or changed. Measured by a test in a development build, with generated text that compresses about as well as real papers. An earlier table here was measured with one sentence repeated, which compresses far better, and gave much too little.
 
 | | One file of 327 kB | One chapter of 26 kB among forty |
 |---|---|---|
-| All versions, as if copied | 162 MB | 404 MB |
-| Room on the disk | 2.8 MB | 1.9 MB |
-| After thinning | 1.8 MB | 1.4 MB |
-| Before a save | 0.3 ms | 0.7 ms |
-| After a save | 0.5 ms | 0.3 ms |
+| All versions, as if copied | 211 MB | 575 MB |
+| Most on the disk while writing, with SQLite's temporary files | 69 MB | 25 MB |
+| Most while thinning | 91 MB | 27 MB |
+| After thinning | 44 MB | 17 MB |
+| Before a save, middle and longest | 0.3 and 11 ms | 0.7 and 12 ms |
+| After a save, middle and longest | 5 and 28 ms | 1.4 and 10 ms |
+
+Each version keeps the changed files whole, compressed. A long paper in one file therefore needs several times more room than one in chapters.
+
+A project of 5,000 small sources and 1,500 data files, in the same way: it was in the history 10 to 13 seconds after it was opened, and a letter typed meanwhile was answered as fast as one typed later. A version of it takes about 0.4 MB even if one file changed, so the 512 MB are full after roughly 1,200 versions. Opening the history took about half a second, and restoring 300 files a little over one. Restoring 2,000 files took 5 to 9 seconds in the test.
 
 Panes and typing, measured on 26 December with development builds of the version before and this one, by the processor time of the window: a key in the 8-page test paper took 2 to 17 ms in both, depending on when a build ran. A step of resizing the window took 47 to 50 ms before and 42 to 65 ms now.
 
@@ -435,6 +440,7 @@ The window held about 0.4 GB.
 - Pages of a version are typeset by the LaTeX of today and can differ from those of that day, unless they were preserved. This needs a data folder whose path has only ASCII letters, with pdfLaTeX and XeLaTeX of TeX Live.
 - After a project was moved or renamed outside eXposition, its history begins anew. The one before belongs to the old path and comes back with it.
 - It cannot be seen in the window how much room the history takes, and single versions cannot be deleted.
+- The first look at a project takes longer the more files it has, and more than in proportion: about ten seconds for 6,500 files. With the 20,000 it may look at, this was not measured.
 - While a file cannot be read after a restore was cut short, the question comes back each time the project is opened. It can be ended only when every file can be read.
 - Versions of two projects cannot be compared, nor two earlier versions with each other. There are no branches, and nothing is merged.
 - Restoring brings back text and figures, not the conversation with Lemma.
@@ -485,7 +491,7 @@ The window held about 0.4 GB.
 - Screen readers. Controls and messages have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
 - Other versions of TexLab than 5.26.0.
-- The version history over weeks of real work, in projects with thousands of files, and with large figures. The passing of time was simulated.
+- The version history over weeks of real work, in projects with more than 6,500 files, and with large figures. The passing of time was simulated.
 - A disk that is really full, and a real power failure in the middle of a restore. The test for it cannot tell whether a disk keeps what it says it has written.
 - MiKTeX, and TeX Live other than 2026.
 - Making an index. MakeIndex is not installed on the machine used; only going on without it was tried.
