@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use exposition_workspace::tex::{PagePoint, PageRect, PageSpan};
@@ -20,7 +21,7 @@ use super::drawing::{Scene, reserve_image_space};
 use super::links::{Link, Target};
 use super::peek;
 use super::placement::{Fit, Placement};
-use super::{Followed, Panel, Pointed, Reader};
+use super::{Followed, Panel, Pointed, Pressed, Reader};
 use crate::theme;
 
 const SELECTION: Color = Color::from_rgba8(0x4d, 0x82, 0xd6, 84);
@@ -265,6 +266,7 @@ impl Surface {
         }
         reader.clear_selection();
         let shown = reader.shown.get_untracked();
+        self.remember_press(at);
         let link = self.on_page(at).zip(shown).and_then(|((page, x, y), shown)| {
             let link = shown.document.link_at(page, x, y)?;
             Some((link.target, page, Point::new(x, y)))
@@ -290,8 +292,29 @@ impl Surface {
         }
     }
 
+    /// Keep where a press is for as long as another can make it a double-click.
+    fn remember_press(&self, at: Point) {
+        let shown = self.reader.shown.get_untracked();
+        let pressed = self.on_page(at).zip(shown).map(|((page, x, y), shown)| Pressed {
+            when: Instant::now(),
+            document: shown.document.clone(),
+            page,
+            at: Point::new(x, y),
+        });
+        self.reader.pressed.replace(pressed);
+        let reader = Rc::downgrade(&self.reader);
+        Timer::after(DOUBLE, move || {
+            let Some(reader) = reader.upgrade() else { return };
+            if reader.pressed.borrow().as_ref().is_some_and(|pressed| pressed.when.elapsed() >= DOUBLE) {
+                reader.pressed.take();
+            }
+        });
+    }
+
     fn press_twice(&self, at: Point) -> bool {
         let reader = &self.reader;
+        let Some(shown) = reader.shown.get_untracked() else { return false };
+        let before = reader.pressed.take().filter(|pressed| pressed.when.elapsed() < DOUBLE);
         if let Some(followed) = reader.followed.take()
             && followed.when.elapsed() < DOUBLE
         {
@@ -301,16 +324,22 @@ impl Surface {
                 if followed.has_left {
                     reader.take_back();
                 }
-                reader.host().double_click(followed.page, followed.at.x, followed.at.y);
+                if let Some(document) = followed.document.upgrade() {
+                    reader.host().double_click(&document, followed.page, followed.at.x, followed.at.y);
+                }
             }
+            return true;
+        }
+        if let Some(first) = before.filter(|first| !Arc::ptr_eq(&first.document, &shown.document)) {
+            reader.clear_selection();
+            reader.host().double_click(&first.document, first.page, first.at.x, first.at.y);
             return true;
         }
         let Some((page, x, y)) = self.on_page(at) else { return false };
         reader.clear_selection();
-        if reader.host().double_click(page, x, y) {
+        if reader.host().double_click(&shown.document, page, x, y) {
             return true;
         }
-        let Some(shown) = reader.shown.get_untracked() else { return false };
         let word = shown.document.word_at(page, x, y);
         reader.selection.set(word);
         word.is_some()
@@ -391,8 +420,10 @@ impl Surface {
                 reader.host().selected();
             }
         } else if let Some((target, page, at)) = link {
+            let document = reader.shown.get_untracked().map(|shown| Arc::downgrade(&shown.document));
             let has_left = reader.follow(target);
-            reader.followed.replace(Some(Followed { when: Instant::now(), page, at, has_left }));
+            let document = document.unwrap_or_default();
+            reader.followed.replace(Some(Followed { when: Instant::now(), document, page, at, has_left }));
         }
         self.hover(at);
     }

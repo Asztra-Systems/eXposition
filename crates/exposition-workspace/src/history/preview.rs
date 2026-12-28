@@ -17,7 +17,8 @@ use crate::builds::Input;
 use crate::files::ContentHash;
 use crate::project::{is_within, relative};
 use crate::state::{Lock, PaperId, State};
-use crate::tex::{CancelFlag, Diagnostic, Effort, Engine, Job, Taken, Toolchain, toolchain};
+use crate::tex::{CancelFlag, Diagnostic, Effort, Engine, Job, Taken, Toolchain, Typesetter, toolchain};
+use crate::typst;
 
 /// Pages to look at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,11 +144,16 @@ impl Timeline {
         let Some(kept) = tree.get(&super::fold(main)) else {
             return Ok(Preview::None(format!("Its main document, {main}, is not in this version.")));
         };
-        let Some(toolchain) = Toolchain::discover() else { return none(toolchain::GUIDANCE) };
+        let is_typst = typst::is_document(Path::new(main));
+        let toolchain = Toolchain::discover().filter(|_| !is_typst);
+        let program = if is_typst { typst::locate() } else { toolchain.as_ref().map(|found| found.bin_dir.clone()) };
+        let Some(program) = program else {
+            return none(if is_typst { typst::GUIDANCE } else { toolchain::GUIDANCE });
+        };
         let key = {
             let files = tree.values().map(|kept| format!("{} {}", kept.path, kept.hash)).collect::<Vec<_>>().join("\n");
             // The same files can lack something else, or be in another project.
-            let place = (self.number, version.typesetting.compiler, &toolchain.bin_dir, &version.omitted);
+            let place = (self.number, version.typesetting.compiler, &program, &version.omitted);
             let with = format!("{main} {place:?}\n{files}");
             ContentHash::of(with.as_bytes())
         };
@@ -174,8 +180,11 @@ impl Timeline {
         state
             .set_typesetting(&PaperId::of(&path), version.typesetting)
             .map_err(|error| io::Error::other(error.to_string()))?;
-        let engine = Engine::new(toolchain, state, &path);
-        let job = Job { revision: 0, path, source, hash: kept.hash, effort: Effort::Fresh };
+        let engine: Box<dyn Typesetter> = match toolchain {
+            Some(toolchain) => Box::new(Engine::new(toolchain, state, &path)),
+            None => Box::new(typst::Engine::new(program, &state, Some(&root), &path)),
+        };
+        let job = Job { revision: 0, path, source, hash: kept.hash, effort: Effort::Fresh, texts: Vec::new() };
         crate::rehearsal::trace("preview", &format!("of version {}", version.number));
         let Some(taken) = engine.take(&job, cancel)? else { return Ok(Preview::Discarded) };
 

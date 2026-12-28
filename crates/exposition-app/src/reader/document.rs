@@ -104,7 +104,7 @@ impl Document {
         let leaf = self.leaves[page].get_or_init(|| {
             let read = || match &self.source {
                 Source::Build(build) => {
-                    let text = PageText::of(&build.pages[page].mapping.glyphs);
+                    let text = PageText::of(build.pages[page].glyphs());
                     Leaf { view: None, text, links: self.destinations.links(build.document.syntax(), page) }
                 }
                 Source::File(pdf) => {
@@ -148,7 +148,7 @@ impl Document {
     }
 
     fn glyphs(&self, page: usize) -> &[PageGlyph] {
-        self.view(page).map_or(&[], |view| &view.mapping.glyphs)
+        self.view(page).map_or(&[], |view| view.glyphs())
     }
 
     fn slots(&self, span: &PageSpan, page: usize) -> Range<usize> {
@@ -185,7 +185,7 @@ impl Document {
         if !view.is_on_text(x, y) {
             return None;
         }
-        let glyphs = &view.mapping.glyphs;
+        let glyphs = view.glyphs();
         let slot = view.slot_at(x, y)?;
         // The slot is the nearer side of the glyph that was hit.
         let hit = [slot.checked_sub(1), Some(slot)].into_iter().flatten().filter(|index| *index < glyphs.len());
@@ -201,7 +201,7 @@ impl Document {
         let (page, top) = (target.page, target.y?);
         let left = target.x.unwrap_or(0.0) - 6.0;
         let view = self.view(page)?;
-        let glyphs = &view.mapping.glyphs;
+        let glyphs = view.glyphs();
         let below =
             glyphs.iter().enumerate().filter(|(_, glyph)| glyph.bbox.center().1 >= top && glyph.origin_x >= left);
         let highest = below.clone().map(|(_, glyph)| glyph).min_by(|a, b| a.bbox.y1.total_cmp(&b.bbox.y1))?;
@@ -211,8 +211,19 @@ impl Document {
             .filter(|(_, glyph)| glyph.bbox.y1 <= last)
             .min_by(|a, b| a.1.origin_x.total_cmp(&b.1.origin_x).then(a.1.bbox.y1.total_cmp(&b.1.bbox.y1)))?;
         let on_line = |glyph: &PageGlyph| (glyph.origin_y - start.origin_y).abs() < 0.5 * start.size;
-        let from = (0..first).rev().take_while(|index| on_line(&glyphs[*index])).last().unwrap_or(first);
-        let to = (first..glyphs.len()).take_while(|index| on_line(&glyphs[*index])).last().unwrap_or(first);
+        // Limits and fractions are above and below their line, right beside it. The
+        // next line of a text begins further back.
+        let mut size = start.size;
+        let mut goes_on = |at: usize| {
+            let (before, after) = (&glyphs[at - 1], &glyphs[at]);
+            size = size.max(before.size).max(after.size);
+            let down = after.bbox.center().1 - before.bbox.center().1;
+            let across = after.origin_x - before.bbox.x1.max(before.origin_x);
+            let is_beside = down.abs() < 2.6 * size && (-2.2 * size..3.0 * size).contains(&across);
+            on_line(before) && on_line(after) || is_beside
+        };
+        let from = (1..=first).rev().take_while(|at| goes_on(*at)).last().map_or(first, |at| at - 1);
+        let to = (first + 1..glyphs.len()).take_while(|at| goes_on(*at)).last().unwrap_or(first);
         Some(PageSpan { start: PagePoint { page, slot: from }, end: PagePoint { page, slot: to + 1 } })
     }
 }

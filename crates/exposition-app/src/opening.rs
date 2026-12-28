@@ -70,24 +70,26 @@ impl Shell {
                 let folder = root_of(&path).unwrap_or(parent);
                 self.enter(&folder, Wanted { file, without_main: true, ..Wanted::default() });
             }
-            Kind::Tex | Kind::Text => {
+            Kind::Tex | Kind::Typst | Kind::Text => {
                 let around = self.projects.around(&path);
                 let is_its_main = |project: &Project| {
                     let main = project.main.as_deref().and_then(|main| project.path(main));
                     main.is_some_and(|main| is_same(&main, &path))
                 };
-                if kind == Kind::Tex && project::is_document(&path) {
+                if kind.is_manuscript() && project::is_document(&path) {
                     let folder = around.filter(is_its_main).map_or(parent, |project| project.folder);
                     self.enter(&folder, Wanted { main: file.clone(), file, ..Wanted::default() });
                 } else {
                     // A chapter is not a paper, so it opens in what it belongs to.
-                    let folder = around.map_or(parent, |project| project.folder);
+                    let includer = || project::included_from(&path).and_then(|one| Some(one.parent()?.to_path_buf()));
+                    let folder = around.map(|project| project.folder).or_else(includer).unwrap_or(parent);
                     self.enter(&folder, Wanted { file, ..Wanted::default() });
                 }
             }
             Kind::Folder | Kind::Other | Kind::Link => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.trouble.set(Some(format!("eXposition cannot open {name}. It opens LaTeX, PDF, Lean and text.")));
+                self.trouble
+                    .set(Some(format!("eXposition cannot open {name}. It opens LaTeX, Typst, PDF, Lean and text.")));
             }
         }
     }
@@ -100,7 +102,7 @@ impl Shell {
         match kind {
             Kind::Pdf => self.open_reference(path),
             Kind::Lean => _ = self.lean.open(path),
-            Kind::Tex | Kind::Text => self.open_source(path),
+            Kind::Tex | Kind::Typst | Kind::Text => self.open_source(path),
             Kind::Folder => {}
             Kind::Other | Kind::Link => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -430,6 +432,12 @@ impl Shell {
             }
         });
         let shell = Rc::downgrade(self);
+        self.sources.on_edited(move |_, _, _, _| {
+            if let Some(session) = shell.upgrade().and_then(|shell| shell.session.get_untracked()) {
+                session.paper.edited();
+            }
+        });
+        let shell = Rc::downgrade(self);
         self.sources.on_written(move |file, revision, text, hash| {
             let Some(shell) = shell.upgrade() else { return };
             if let Some(past) = shell.past.get_untracked() {
@@ -525,7 +533,7 @@ impl Shell {
 }
 
 /// Whether a file is of a kind that most manuscripts are made of. Others can be
-/// read by LaTeX too, but only a build knows.
+/// read too, but only a build knows.
 pub fn is_typeset(path: &Path) -> bool {
-    Kind::of(path) == Kind::Tex || path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("bib"))
+    Kind::of(path).is_manuscript() || path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("bib"))
 }

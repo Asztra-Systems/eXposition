@@ -265,6 +265,16 @@ Begin writing here.
 
 \\end{document}
 ";
+const TYPST_PAPER: &str = "#set document(title: [TITLE])
+#set page(numbering: \"1\")
+#set par(justify: true)
+#set heading(numbering: \"1.1\")
+#set math.equation(numbering: \"(1)\")
+
+#title()
+
+Begin writing here.
+";
 pub const PLACE_TO_WRITE: &str = "Begin writing here.";
 
 /// Where a new folder of this name goes. There is nothing yet.
@@ -283,9 +293,9 @@ pub fn new_place(location: &Path, name: &str) -> Result<PathBuf> {
     }
 }
 
-/// Make a folder with a small paper in it. Returns the paper. A folder that is
-/// there already is left as it is.
-pub fn new_paper(location: &Path, name: &str) -> Result<PathBuf> {
+/// Make a folder with a small paper in it, in LaTeX or Typst. Returns the paper. A
+/// folder that is there already is left as it is.
+pub fn new_paper(location: &Path, name: &str, language: Kind) -> Result<PathBuf> {
     check_folder_name(name)?;
     let place = Project { root: location };
     fence::check(location).map_err(|error| ArrangeError::Io(location.display().to_string(), error))?;
@@ -294,9 +304,11 @@ pub fn new_paper(location: &Path, name: &str) -> Result<PathBuf> {
     }
     let folder = location.join(name);
     fs::create_dir(&folder).map_err(|error| place.trouble(&folder, error))?;
-    let path = folder.join("main.tex");
-    let written =
-        File::create_new(&path).and_then(|mut file| file.write_all(PAPER.replace("TITLE", &in_latex(name)).as_bytes()));
+    let (path, text) = match language {
+        Kind::Typst => (folder.join("main.typ"), TYPST_PAPER.replace("TITLE", &in_typst(name))),
+        _ => (folder.join("main.tex"), PAPER.replace("TITLE", &in_latex(name))),
+    };
+    let written = File::create_new(&path).and_then(|mut file| file.write_all(text.as_bytes()));
     if let Err(error) = written {
         // Only what was just made here goes again.
         let _ = fs::remove_file(&path);
@@ -318,6 +330,19 @@ fn in_latex(name: &str) -> String {
             sign if sign > '\u{17f}' => {}
             sign => text.push(sign),
         }
+    }
+    text.trim().to_owned()
+}
+
+/// A name as Typst text.
+fn in_typst(name: &str) -> String {
+    let mut text = String::new();
+    for sign in name.chars() {
+        // Letters of any script are in its fonts or in those of the system.
+        if sign.is_ascii_punctuation() && !",.;:!?()'\"".contains(sign) {
+            text.push('\\');
+        }
+        text.push(sign);
     }
     text.trim().to_owned()
 }
@@ -422,11 +447,11 @@ mod tests {
     fn a_new_paper_never_touches_a_folder_that_is_there() {
         let desk = Desk::new();
         let place = desk.dir.path();
-        assert!(matches!(new_paper(place, "else"), Err(ArrangeError::Taken(_))));
+        assert!(matches!(new_paper(place, "else", Kind::Tex), Err(ArrangeError::Taken(_))));
         assert_eq!(fs::read_dir(place.join("else")).unwrap().count(), 1);
-        assert!(matches!(new_paper(&place.join("missing"), "x"), Err(ArrangeError::Gone(_))));
+        assert!(matches!(new_paper(&place.join("missing"), "x", Kind::Tex), Err(ArrangeError::Gone(_))));
         assert!(!place.join("missing").exists());
-        let paper = new_paper(place, "Sums & Séries β").unwrap();
+        let paper = new_paper(place, "Sums & Séries β", Kind::Tex).unwrap();
         let text = fs::read_to_string(&paper).unwrap();
         assert!(text.contains("\\title{Sums \\& Séries}") && text.contains(PLACE_TO_WRITE));
         assert_eq!(fs::read_dir(paper.parent().unwrap()).unwrap().count(), 1);

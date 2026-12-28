@@ -8,21 +8,43 @@
 //!
 //! A researcher may rather say when to compile. Then a save only says whether
 //! the pages are out of date, and so it is after a build that was stopped.
+//!
+//! Typst is quick enough to typeset what is on the screen, saved or not. Every edit
+//! asks for a build then, one runs at a time, and the next one takes the text as it
+//! is by the time it starts.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use exposition_workspace::builds::{BuildQueue, Finished, Ticket, Verdict};
 use exposition_workspace::files::ContentHash;
+use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::{PaperId, State, Typesetting};
 use exposition_workspace::tex::{
-    Build, CancelFlag, Compiler, Diagnostic, Effort, Engine, Job, Outcome, Taken, Toolchain,
+    Build, CancelFlag, Compiler, Diagnostic, Effort, Engine, Job, Outcome, Taken, Toolchain, Typesetter,
 };
+use exposition_workspace::typst;
 use floem::prelude::*;
 
 use crate::file::OpenFile;
+use crate::sources::Sources;
+
+/// Edits this close to each other are typeset together.
+const GATHERING: Duration = Duration::from_millis(8);
+/// How long typing rests before it is said that the text cannot be typeset. While
+/// something is being written, much of it cannot.
+const REST: Duration = Duration::from_millis(700);
+/// While typing goes on in a long paper, every build is of a text that is older by
+/// the time it is done. Its pages are shown all the same if there were none for this
+/// long, or they would stand still until the last letter.
+const STANDSTILL: Duration = Duration::from_millis(400);
+/// A build of Typst that takes longer is not waited for once there is a newer text.
+/// Whatever it learned is lost then, so the next one is given twice as long.
+const PATIENCE: Duration = Duration::from_secs(10);
+const MOST_PATIENCE: Duration = Duration::from_secs(120);
 
 /// How the newest build ended.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +62,19 @@ pub struct Paper {
     pub scope: Scope,
 
     state: Arc<State>,
-    engine: Option<Arc<Engine>>,
+    engine: Option<Arc<dyn Typesetter>>,
+    /// The same one, if it is LaTeX.
+    latex: Option<Arc<Engine>>,
+    pub is_typst: bool,
+    /// What else is open.
+    sources: Rc<Sources>,
+    /// An edit is about to be typeset.
+    is_gathering: Cell<bool>,
+    edited_at: Cell<Option<Instant>>,
+    started_at: Cell<Option<Instant>>,
+    patience: Cell<Duration>,
+    shown_at: Cell<Option<Instant>>,
+    failing_since: Cell<Option<Instant>>,
     queue: RefCell<BuildQueue>,
     /// Counts what asked for a build.
     requests: Cell<u64>,
@@ -87,16 +121,35 @@ impl Deref for Paper {
 impl Paper {
     /// Take an open file, all of which is saved, as the main document, and show
     /// its build, which may be there already.
-    pub fn of(state: Arc<State>, file: Rc<OpenFile>, scope: Scope) -> Rc<Self> {
-        let typesetting = state.typesetting(&PaperId::of(&file.path()));
-        let engine = Toolchain::discover();
-        let engine = engine.map(|toolchain| Arc::new(Engine::new(toolchain, state.clone(), &file.path())));
+    pub fn of(state: Arc<State>, file: Rc<OpenFile>, sources: Rc<Sources>, scope: Scope) -> Rc<Self> {
+        let path = file.path();
+        let typesetting = state.typesetting(&PaperId::of(&path));
+        let is_typst = typst::is_document(&path);
+        let latex = if is_typst { None } else { Toolchain::discover() };
+        let latex = latex.map(|toolchain| Arc::new(Engine::new(toolchain, state.clone(), &path)));
+        let engine: Option<Arc<dyn Typesetter>> = match &latex {
+            Some(latex) => Some(latex.clone()),
+            None if is_typst => typst::locate().map(|program| {
+                let folder = sources.folder.get_untracked();
+                Arc::new(typst::Engine::new(program, &state, folder.as_deref(), &path)) as Arc<dyn Typesetter>
+            }),
+            None => None,
+        };
         let build_state = if engine.is_some() { BuildState::NotBuilt } else { BuildState::NoToolchain };
         let paper = Rc::new(Self {
             file,
             scope,
             state,
             engine,
+            latex,
+            is_typst,
+            sources,
+            is_gathering: Cell::default(),
+            edited_at: Cell::default(),
+            started_at: Cell::default(),
+            patience: Cell::new(PATIENCE),
+            shown_at: Cell::default(),
+            failing_since: Cell::default(),
             queue: RefCell::default(),
             requests: Cell::default(),
             checks: Cell::default(),
@@ -124,7 +177,52 @@ impl Paper {
 
     /// The main document reached the disk.
     pub fn main_written(self: &Rc<Self>, revision: u64, source: Arc<str>, hash: ContentHash) {
-        self.follow(Job { revision, path: self.path(), source, hash, effort: Effort::Known });
+        // Most of the time its pages are there already.
+        if self.is_typst && self.job.borrow().is_some() {
+            return self.see_whether_current();
+        }
+        self.follow(Job { revision, path: self.path(), source, hash, effort: Effort::Known, texts: Vec::new() });
+    }
+
+    /// An open file was edited. LaTeX waits for the save.
+    pub fn edited(self: &Rc<Self>) {
+        if !self.is_typst || self.engine.is_none() {
+            return;
+        }
+        trace("text changed", &format!("revision {}", self.file.log().revision()));
+        self.edited_at.set(Some(Instant::now()));
+        if self.is_gathering.replace(true) {
+            return;
+        }
+        let paper = Rc::downgrade(self);
+        Timer::after(GATHERING, move || {
+            let Some(paper) = paper.upgrade() else { return };
+            paper.is_gathering.set(false);
+            if let Some(job) = paper.job_now().filter(|_| !paper.quitting.get()) {
+                paper.follow_edit(job);
+            }
+        });
+    }
+
+    fn follow_edit(self: &Rc<Self>, job: Job) {
+        if self.waits() {
+            return self.see_whether_current();
+        }
+        self.request_build(job);
+    }
+
+    /// What to build: the text that was saved last, or for Typst what is on the
+    /// screen.
+    fn job_now(&self) -> Option<Job> {
+        let mut job = self.job.borrow_mut();
+        let job = job.as_mut()?;
+        if self.is_typst {
+            let main = self.file.on_screen();
+            job.revision = self.file.log().revision();
+            (job.path, job.source, job.hash) = (main.path, main.text, main.hash);
+            job.texts = self.sources.on_screen();
+        }
+        Some(job.clone())
     }
 
     /// Go by what is saved now: build it, or see whether that would be needed.
@@ -141,6 +239,10 @@ impl Paper {
     /// long as it runs, and Windows replaces no file that is open. What it makes of
     /// the text before is of no use anyway.
     pub fn make_way(&self) {
+        // Typst keeps no file open, and notices by itself that one was changed.
+        if self.is_typst {
+            return;
+        }
         if self.is_compiling() {
             self.made_way.set(true);
             self.cancel.borrow().cancel();
@@ -174,7 +276,7 @@ impl Paper {
         if is_typeset {
             self.is_stopped.set(false);
         }
-        let job = self.job.borrow().clone();
+        let job = self.job_now().filter(|_| !self.is_typst);
         match job {
             // The build may have read it as it was before.
             Some(job) if is_typeset && (self.is_compiling() || self.made_way.get()) => self.request_build(job),
@@ -189,7 +291,7 @@ impl Paper {
         if self.building.get_untracked() {
             return self.is_unsure.set(true);
         }
-        let (Some(engine), Some(job)) = (self.engine.clone(), self.job.borrow().clone()) else { return };
+        let (Some(engine), Some(job)) = (self.engine.clone(), self.job_now()) else { return };
         let check = self.checks.get() + 1;
         self.checks.set(check);
         let paper = self.clone();
@@ -201,7 +303,11 @@ impl Paper {
             let Some(job) = paper.job.borrow().clone() else { return };
             let waits = paper.waits();
             match newest {
-                Some(_) if newest == paper.shown.get() => paper.outdated.set(false),
+                Some(_) if newest == paper.shown.get() => {
+                    // The newest may be one that failed, without that being said yet.
+                    let is_failing = paper.failing_since.get().is_some_and(|since| since.elapsed() >= REST);
+                    paper.outdated.set(is_failing && matches!(paper.build_state.get_untracked(), BuildState::Built));
+                }
                 // Until those are here, the pages in the window are the old ones.
                 Some(_) => {
                     paper.request_build(job);
@@ -234,8 +340,7 @@ impl Paper {
     /// Build what was saved last, with more effort than after a save.
     pub fn compile(self: &Rc<Self>, effort: Effort) {
         self.save();
-        let job = self.job.borrow().clone();
-        if let Some(job) = job {
+        if let Some(job) = self.job_now() {
             self.request_build(Job { effort, ..job });
         }
     }
@@ -258,14 +363,24 @@ impl Paper {
         (chosen.or(named).unwrap_or_default(), chosen.is_none() && named.is_some())
     }
 
-    /// Whether there is a LaTeX installation.
+    /// What it is written in.
+    pub fn language(&self) -> &'static str {
+        if self.is_typst { "Typst" } else { "LaTeX" }
+    }
+
+    /// What to do when nothing can typeset it.
+    pub fn guidance(&self) -> &'static str {
+        if self.is_typst { typst::GUIDANCE } else { exposition_workspace::tex::toolchain::GUIDANCE }
+    }
+
+    /// Whether there is a program that typesets it.
     pub fn can_compile(&self) -> bool {
         self.engine.is_some()
     }
 
     /// The compilers to choose from.
     pub fn compilers(&self) -> Vec<Compiler> {
-        let engine = self.engine.as_ref();
+        let engine = self.latex.as_ref();
         Compiler::ALL.into_iter().filter(|one| engine.is_some_and(|engine| engine.has(*one))).collect()
     }
 
@@ -297,7 +412,9 @@ impl Paper {
     /// takes them away. `then` gets nothing if the paper changed meanwhile, and is
     /// not called at all if this was stopped or something else is taken.
     pub fn take(self: &Rc<Self>, then: impl Fn(std::io::Result<Option<Taken>>) + 'static) {
-        let (Some(engine), Some(job)) = (self.engine.clone(), self.job.borrow().clone()) else { return };
+        let (Some(engine), Some(mut job)) = (self.engine.clone(), self.job_now()) else { return };
+        // Everything is saved, and what is given away is what is on disk.
+        job.texts.clear();
         if self.waits() {
             // The pages in the window are the same then.
             self.request_build(job.clone());
@@ -329,7 +446,12 @@ impl Paper {
         self.quitting.set(quitting);
         if quitting {
             self.taking.borrow().cancel();
-            return self.cancel.borrow().cancel();
+            self.cancel.borrow().cancel();
+            // What was cancelled may take a moment to end.
+            if let Some(engine) = self.engine.clone() {
+                std::thread::spawn(move || engine.rest());
+            }
+            return;
         }
         let job = self.job.borrow().clone();
         if let Some(job) = job {
@@ -351,12 +473,21 @@ impl Paper {
         let ticket = self.queue.borrow_mut().request(self.requests.get());
         match ticket {
             Some(ticket) => self.start_build(ticket),
-            None => self.cancel.borrow().cancel(),
+            // To begin anew would take Typst longer than to finish.
+            None if self.is_typst && self.started_at.get().is_some_and(|at| at.elapsed() < self.patience.get()) => {}
+            None => {
+                let cancel = self.cancel.borrow().clone();
+                if self.is_typst && !cancel.is_cancelled() {
+                    self.patience.set((self.patience.get() * 2).min(MOST_PATIENCE));
+                }
+                cancel.cancel();
+            }
         }
     }
 
     fn start_build(self: &Rc<Self>, ticket: Ticket) {
-        let (Some(engine), Some(job)) = (self.engine.clone(), self.job.borrow().clone()) else { return };
+        let (Some(engine), Some(job)) = (self.engine.clone(), self.job_now()) else { return };
+        self.started_at.set(Some(Instant::now()));
         let effort = self.owed.take();
         let job = Job { effort, ..job };
         let cancel = CancelFlag::default();
@@ -376,6 +507,29 @@ impl Paper {
         });
     }
 
+    /// Say what is wrong. In a text that is just being written that may be over with
+    /// the next letter, so it can wait.
+    fn failed(self: &Rc<Self>, errors: Rc<Vec<Diagnostic>>) {
+        let state = BuildState::Failed(errors);
+        let since = self.edited_at.get().filter(|_| self.is_typst).map_or(REST, |at| at.elapsed());
+        let is_known = self.build_state.with_untracked(|state| matches!(state, BuildState::Failed(_)));
+        if since >= REST || is_known {
+            return self.build_state.set(state);
+        }
+        // The pages are of another text meanwhile, which is no secret.
+        let failing = self.failing_since.get().unwrap_or_else(Instant::now);
+        self.failing_since.set(Some(failing));
+        if failing.elapsed() >= REST {
+            self.outdated.set(true);
+        }
+        let (paper, request) = (Rc::downgrade(self), self.requests.get());
+        Timer::after(REST - since, move || {
+            if let Some(paper) = paper.upgrade().filter(|paper| paper.requests.get() == request) {
+                paper.build_state.set(state);
+            }
+        });
+    }
+
     /// `earlier` are pages to read meanwhile when there are none and the build
     /// failed.
     fn built(
@@ -391,8 +545,9 @@ impl Paper {
             Outcome::Failed(_) => Finished::Failed,
             Outcome::Discarded => Finished::Discarded,
         };
-        if result == Finished::Discarded {
-            self.owed.set(self.owed.get().max(effort));
+        match result {
+            Finished::Discarded => self.owed.set(self.owed.get().max(effort)),
+            _ => self.patience.set(PATIENCE),
         }
         let (verdict, next) = self.queue.borrow_mut().finished(ticket, result);
         if matches!(verdict, Verdict::Show | Verdict::Report) {
@@ -402,14 +557,23 @@ impl Paper {
         }
         match (verdict, outcome) {
             (Verdict::Show, Outcome::Built(build)) => {
+                self.failing_since.set(None);
+                self.shown_at.set(Some(Instant::now()));
                 self.build_state.set(BuildState::Built);
+                self.build.set(Some(build));
+            }
+            (_, Outcome::Built(build))
+                if self.is_typst && self.shown_at.get().is_some_and(|at| at.elapsed() >= STANDSTILL) =>
+            {
+                self.shown_at.set(Some(Instant::now()));
+                self.outdated.set(true);
                 self.build.set(Some(build));
             }
             (Verdict::Report, Outcome::Failed(errors)) => {
                 if earlier.is_some() {
                     self.build.set(earlier);
                 }
-                self.build_state.set(BuildState::Failed(Rc::new(errors)));
+                self.failed(Rc::new(errors));
             }
             _ => {}
         }
@@ -417,6 +581,10 @@ impl Paper {
             Some(next) => self.start_build(next),
             None => {
                 if result == Finished::Discarded && !self.quitting.get() {
+                    // The files changed while it ran, again and again.
+                    if self.is_typst {
+                        self.outdated.set(true);
+                    }
                     // The main document may not be what is open here.
                     self.file.look_at_disk();
                 }

@@ -9,7 +9,7 @@ use exposition_workspace::history::preview::{Pages, Preview, Recent, clean};
 use exposition_workspace::history::{Context, Timeline, Version};
 use exposition_workspace::state::{PaperId, State};
 use exposition_workspace::tex::pdf::PdfDocument;
-use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Toolchain};
+use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Toolchain, Typesetter};
 
 struct Project {
     root: PathBuf,
@@ -118,7 +118,14 @@ impl Project {
     fn job(&self) -> Job {
         let path = self.root.join("main.tex");
         let file = files::load(&path).unwrap();
-        Job { revision: 1, path, source: Arc::from(file.text), hash: file.hash, effort: Effort::Known }
+        Job {
+            revision: 1,
+            path,
+            source: Arc::from(file.text),
+            hash: file.hash,
+            effort: Effort::Known,
+            texts: Vec::new(),
+        }
     }
 
     /// Nothing that previews used is left.

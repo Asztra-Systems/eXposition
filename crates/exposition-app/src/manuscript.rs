@@ -86,10 +86,9 @@ struct Manuscript(Rc<Session>, Weak<Shell>);
 
 impl Host for Manuscript {
     /// Show the source of the passage, or say why there is none.
-    fn double_click(&self, page: usize, x: f64, y: f64) -> bool {
+    fn double_click(&self, document: &Document, page: usize, x: f64, y: f64) -> bool {
         let session = &self.0;
-        let Some(shown) = session.viewer.reader.shown.get_untracked() else { return false };
-        let Some(build) = shown.document.build() else { return false };
+        let Some(build) = document.build() else { return false };
         let Some(view) = build.pages.get(page).filter(|view| view.is_on_text(x, y)) else { return false };
         session.viewer.reader.leave_full();
         match view.source_at(x, y) {
@@ -106,9 +105,9 @@ impl Host for Manuscript {
         true
     }
 
-    fn find_references(&self, pointed: &Pointed) {
+    fn find_references(&self, document: &Document, pointed: &Pointed) {
         if let Some(shell) = self.1.upgrade() {
-            shell.find_references_from(&self.0, pointed);
+            shell.find_references_from(&self.0, document, pointed);
         }
     }
 
@@ -184,7 +183,7 @@ pub fn view(shell: &Rc<Shell>, session: Rc<Session>) -> impl IntoView + use<> {
         let paper = paper.clone();
         Stack::vertical()
             .children((text(move || match paper.build_state.get() {
-                BuildState::NoToolchain => exposition_workspace::tex::toolchain::GUIDANCE.into(),
+                BuildState::NoToolchain => paper.guidance().into(),
                 BuildState::Failed(_) => "No pages yet. They appear once the paper compiles.".into(),
                 _ => format!("Typesetting {}…", paper.name()),
             })
@@ -214,7 +213,8 @@ pub fn view(shell: &Rc<Shell>, session: Rc<Session>) -> impl IntoView + use<> {
 /// What the sign beside the name of the paper says.
 #[derive(Clone, Copy, PartialEq)]
 enum Status {
-    NoLatex,
+    /// Nothing can typeset it. This is what it is written in.
+    NoCompiler(&'static str),
     Compiling,
     NotBuilt,
     /// Something was saved since, and the researcher says when to compile.
@@ -232,18 +232,18 @@ impl Status {
             Self::Built => icon::CIRCLE_CHECK,
             Self::Unresolved(_) => icon::INFO,
             Self::NotBuilt | Self::Outdated => icon::HISTORY,
-            Self::Failed | Self::NoLatex => icon::CIRCLE_X,
+            Self::Failed | Self::NoCompiler(_) => icon::CIRCLE_X,
         }
     }
 
     fn label(self) -> String {
         match self {
             Self::Unresolved(count) => return format!("{count} unresolved"),
+            Self::NoCompiler(language) => return format!("No {language}"),
             Self::Compiling => "Compiling",
             Self::Built => "Built",
             Self::NotBuilt => "Not built",
             Self::Outdated => "Out of date",
-            Self::NoLatex => "No LaTeX",
             Self::Failed => "Build failed",
         }
         .into()
@@ -254,7 +254,7 @@ impl Status {
             Self::Compiling | Self::NotBuilt | Self::Outdated => theme::neutral(),
             Self::Built => theme::success(),
             Self::Unresolved(_) => theme::warning(),
-            Self::Failed | Self::NoLatex => theme::danger(),
+            Self::Failed | Self::NoCompiler(_) => theme::danger(),
         }
     }
 }
@@ -283,8 +283,9 @@ fn toolbar(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
     let slow = runs_long(move || Some(building));
     let status = {
         let (state, outdated, build) = (paper.build_state, paper.outdated, paper.build);
+        let language = paper.language();
         Memo::new(move |_| match state.get() {
-            BuildState::NoToolchain => Status::NoLatex,
+            BuildState::NoToolchain => Status::NoCompiler(language),
             _ if slow.get() => Status::Compiling,
             _ if outdated.get() => Status::Outdated,
             BuildState::NotBuilt => Status::NotBuilt,
@@ -322,7 +323,8 @@ fn toolbar(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
         });
     let sign = with_tip(sign, "Compile and export");
     let (rebuild, keys, pages) = (session.clone(), reader.clone(), reader.clone());
-    let pdf = format!("{}.pdf", paper.name().trim_end_matches(".tex"));
+    let pdf = paper.path().with_extension("pdf");
+    let pdf = pdf.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let whole = pdf.clone();
     Stack::horizontal()
         .children((

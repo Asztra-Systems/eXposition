@@ -1,7 +1,7 @@
-//! What helps with writing LaTeX by hand: names that fit what is typed, a word
-//! about the one under the pointer, and marks under what does not fit together.
+//! What helps with writing LaTeX or Typst by hand: names that fit what is typed, a
+//! word about the one under the pointer, and marks under what does not fit together.
 //!
-//! TexLab knows the names. When and where they are offered is decided here, from
+//! [`crate::names`] knows the names. When and where they are offered is decided here, from
 //! the text itself, so prose stays quiet. An answer counts only while the text,
 //! the caret and the question are those it was asked for, and what is accepted
 //! is an ordinary edit of the open file, which one undo takes back.
@@ -13,11 +13,13 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use exposition_workspace::changes::{ChangeLog, Splice};
+use exposition_workspace::language::Program;
+use exposition_workspace::language::session::{Problem, Query, Reply, Suggestion};
 use exposition_workspace::lean::positions::Lines;
 use exposition_workspace::lean::session::Severity;
+use exposition_workspace::markup;
 use exposition_workspace::project::Kind;
 use exposition_workspace::tex::syntax::{self, Context, Naming, Opened};
-use exposition_workspace::texlab::session::{Problem, Query, Reply, Suggestion, is_known};
 use floem::context::PaintCx;
 use floem::kurbo::{Point, Size, Stroke};
 use floem::prelude::*;
@@ -29,10 +31,10 @@ use floem::views::editor::core::selection::{SelRegion, Selection};
 use serde_json::Value;
 
 use crate::hover;
+use crate::names::{Map, Names};
 use crate::popup::{self, wave};
 use crate::shell::Shell;
 use crate::source::{SourceView, bring_into_view};
-use crate::texlab::Map;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, quiet_scroll};
 
@@ -99,6 +101,8 @@ struct Item {
     label: String,
     detail: String,
     text: String,
+    /// Where the caret goes in that, if not after it.
+    caret: Option<usize>,
     /// It takes the place of the text from here to the caret, and of as much
     /// after the caret.
     start: usize,
@@ -126,7 +130,7 @@ struct Card {
     problems: Vec<(Severity, String)>,
     /// Markdown.
     text: String,
-    /// TexLab is not there, and can be started again.
+    /// The server is not there, and can be started again.
     retry: bool,
 }
 
@@ -216,6 +220,34 @@ fn narrow(items: &mut Vec<Item>, typed: &str) {
         let (label, detail) = (item.label.to_lowercase(), item.detail.to_lowercase());
         typed.split_whitespace().all(|word| label.contains(word) || detail.contains(word))
     });
+}
+
+/// The same for Typst. `before` is what comes before the name.
+fn completed_typst(item: &Item, naming: Option<Naming>, before: &str, rest: &str) -> (String, usize) {
+    let text = &item.text;
+    let ended = |mark: char| match rest.starts_with(mark) {
+        true => (text.clone(), text.len() + 1),
+        false => (format!("{text}{mark}"), text.len() + 1),
+    };
+    match naming {
+        Some(Naming::File) => ended('"'),
+        Some(_) if before.ends_with('<') => ended('>'),
+        Some(_) => (text.clone(), text.len()),
+        // It has its arguments already.
+        None if rest.starts_with(['(', '[']) && item.caret.is_some() => {
+            let name = text.find(['(', '[']).unwrap_or(text.len());
+            (text[..name].to_owned(), name)
+        }
+        None => (text.clone(), item.caret.unwrap_or(text.len())),
+    }
+}
+
+/// The names of functions and symbols that begin with what is typed come first.
+/// Tinymist also has those in which its letters are somewhere, and says some twice.
+fn sort_names(items: &mut Vec<Item>, typed: &str) {
+    let typed = typed.trim_start_matches(['#', '.']).to_lowercase();
+    items.retain(|item| !item.label.ends_with(".bracket") && !item.label.contains("(package)"));
+    items.sort_by_key(|item| !item.label.to_lowercase().starts_with(&typed));
 }
 
 /// What takes the place of a name, and where the caret goes in it. `rest` is
@@ -309,6 +341,13 @@ impl Writing {
         })
     }
 
+    /// The names in the open list.
+    #[cfg(test)]
+    pub fn offered(&self) -> Vec<String> {
+        let names = |menu: &Menu| menu.items.iter().map(|item| item.label.clone()).collect();
+        self.menu.with_untracked(|menu| menu.as_ref().map(names).unwrap_or_default())
+    }
+
     /// Whoever has the window answers for the project.
     pub fn work_for(&self, shell: &Rc<Shell>) {
         self.shell.replace(Rc::downgrade(shell));
@@ -319,7 +358,17 @@ impl Writing {
     }
 
     fn is_known(&self) -> bool {
-        self.source.upgrade().is_some_and(|source| is_known(&source.file.path()))
+        let knows = |path: &std::path::Path| Program::TexLab.knows(path) || Program::Tinymist.knows(path);
+        self.source.upgrade().is_some_and(|source| knows(&source.file.path()))
+    }
+
+    /// Who knows the names in this text.
+    fn names(&self) -> Option<Rc<Names>> {
+        Some(self.shell()?.names_for(&self.source.upgrade()?.file.path()).clone())
+    }
+
+    fn kind(&self) -> Kind {
+        self.source.upgrade().map_or(Kind::Other, |source| source.kind.get_untracked())
     }
 
     // Edits and moves
@@ -391,7 +440,7 @@ impl Writing {
                 .menu
                 .with_untracked(|menu| menu.as_ref().is_some_and(|menu| menu.naming == Some(Naming::Reference))),
             (Some(c), None) => c.is_alphanumeric() || "\\{:-_./,@*+".contains(c),
-            _ => inserted == Some("{}"),
+            _ => matches!(inserted, Some("{}" | "\"\"")),
         };
         let deleting = single.is_some_and(|splice| splice.new_len == 0) && self.menu.with_untracked(Option::is_some);
         if typing || deleting { self.suggest(text, caret, false) } else { self.close_menu() }
@@ -454,17 +503,16 @@ impl Writing {
                 _ => false,
             })
         });
-        let context = match source.kind.get_untracked() {
-            _ if !is_single || !self.is_known() => Context::Nothing,
-            Kind::Tex => syntax::context(text, caret),
-            _ => syntax::entry_context(text, caret),
-        };
+        let kind = source.kind.get_untracked();
+        let context = if is_single && self.is_known() { markup::context(kind, text, caret) } else { Context::Nothing };
         let (word, naming) = match context {
             Context::Command(word) if word.len() > 1 || asked_for => (word, None),
             Context::Name { naming, word } if naming != Naming::Label => (word, Some(naming)),
             _ => return self.close_menu(),
         };
-        if shell.texlab.is_unavailable().is_some() {
+        let names = shell.names_for(&source.file.path()).clone();
+        // What the sources say by themselves is known without a server.
+        if names.is_blind().is_some() || (naming.is_none() && names.is_unavailable().is_some()) {
             self.close_menu();
             if asked_for {
                 self.say_unavailable(caret..caret);
@@ -484,16 +532,20 @@ impl Writing {
         });
         let turn = self.typing.get() + 1;
         self.typing.set(turn);
-        let numbered = Some(shell.texlab.numbered());
-        if naming == Some(Naming::Reference) && (is_open != Some(true) || self.numbered.get() != numbered) {
-            self.learn_titles(&shell);
+        let numbered = Some(names.numbered());
+        if naming == Some(Naming::Reference)
+            && kind == Kind::Tex
+            && (is_open != Some(true) || self.numbered.get() != numbered)
+        {
+            self.learn_titles(&names);
         }
         let (view, path) = (Rc::downgrade(self), source.file.path());
         let current = move || view.upgrade().filter(|view| view.typing.get() == turn);
         Timer::after(if asked_for { Duration::ZERO } else { TYPING }, move || {
-            let Some(view) = current() else { return };
-            let Some(shell) = view.shell() else { return };
-            shell.texlab.ask(Query::Suggestions, &path, caret, move |reply| {
+            if current().is_none() {
+                return;
+            }
+            names.ask(Query::Suggestions, &path, caret, move |reply| {
                 let Some(view) = current() else { return };
                 match reply {
                     Some(Reply::Suggestions(found)) => view.offer(found, word, naming, asked_for),
@@ -509,22 +561,22 @@ impl Writing {
     }
 
     /// Find out what the paper calls things now.
-    fn learn_titles(self: &Rc<Self>, shell: &Rc<Shell>) {
-        let numbered = Some(shell.texlab.numbered());
+    fn learn_titles(self: &Rc<Self>, names: &Rc<Names>) {
+        let numbered = Some(names.numbered());
         self.map.take();
         self.numbered.set(numbered);
-        let (view, asked) = (Rc::downgrade(self), Rc::downgrade(shell));
-        shell.texlab.map(move |map| {
-            let (Some(view), Some(shell)) = (view.upgrade(), asked.upgrade()) else { return };
+        let (view, asked) = (Rc::downgrade(self), Rc::downgrade(names));
+        names.map(move |map| {
+            let (Some(view), Some(names)) = (view.upgrade(), asked.upgrade()) else { return };
             if view.numbered.get() != numbered {
                 return;
             }
-            if Some(shell.texlab.numbered()) == numbered {
+            if Some(names.numbered()) == numbered {
                 view.map.replace(map);
                 view.menu.update(|menu| menu.iter_mut().for_each(|menu| view.look_up(menu)));
-            } else if view.menu.with_untracked(Option::is_some) && shell.texlab.is_unavailable().is_none() {
+            } else if view.menu.with_untracked(Option::is_some) && names.is_unavailable().is_none() {
                 // A build ended meanwhile, and the list is still there to be read.
-                view.learn_titles(&shell);
+                view.learn_titles(&names);
             }
         });
     }
@@ -552,6 +604,7 @@ impl Writing {
                     label: one.label,
                     detail: one.detail,
                     text: one.text,
+                    caret: one.caret,
                     start: range.start,
                     after: range.end - caret,
                     more: one.more,
@@ -561,6 +614,10 @@ impl Writing {
         // Of several words it looks for the last one only.
         if naming == Some(Naming::Citation) && text[word.clone()].contains(' ') {
             narrow(&mut items, &text[word.clone()]);
+        }
+        let is_typst = source.kind.get_untracked() == Kind::Typst;
+        if is_typst && naming.is_none() {
+            sort_names(&mut items, &text[word.clone()]);
         }
         // TexLab also finds what only resembles a title.
         if naming == Some(Naming::Reference) {
@@ -581,9 +638,10 @@ impl Writing {
         let mut menu = Menu { word, naming, items, selected: 0, is_chosen: false };
         self.look_up(&mut menu);
         self.menu.set(Some(menu));
-        let is_late = |shell: &Rc<Shell>| self.numbered.get() != Some(shell.texlab.numbered());
-        if let Some(shell) = self.shell().filter(|shell| naming == Some(Naming::Reference) && is_late(shell)) {
-            self.learn_titles(&shell);
+        let is_late = |names: &Rc<Names>| self.numbered.get() != Some(names.numbered());
+        let is_titled = naming == Some(Naming::Reference) && !is_typst;
+        if let Some(names) = self.names().filter(|names| is_titled && is_late(names)) {
+            self.learn_titles(&names);
         }
         self.look_closer();
     }
@@ -634,8 +692,8 @@ impl Writing {
         let current = move || view.upgrade().filter(|view| view.looking.get() == turn);
         Timer::after(LOOKING, move || {
             let Some(view) = current() else { return };
-            let (Some(shell), Some(source)) = (view.shell(), view.source.upgrade()) else { return };
-            shell.texlab.ask(Query::Details(more), &source.file.path(), 0, move |reply| {
+            let (Some(names), Some(source)) = (view.names(), view.source.upgrade()) else { return };
+            names.ask(Query::Details(more), &source.file.path(), 0, move |reply| {
                 if let (Some(view), Some(Reply::Details(Some(text)))) = (current(), reply) {
                     view.more.set(Some((label, text)));
                 }
@@ -656,10 +714,14 @@ impl Writing {
             return;
         }
         let rest = text[range.end..].lines().next().unwrap_or_default();
-        let is_folder = menu.naming == Some(Naming::File) && self.is_folder(&text[menu.word.start..range.start], item);
+        let kind = source.kind.get_untracked();
+        let is_folder = kind == Kind::Tex
+            && menu.naming == Some(Naming::File)
+            && self.is_folder(&text[menu.word.start..range.start], item);
         // A field of a bibliography is no command, whatever it is called.
-        let is_plain = source.kind.get_untracked() != Kind::Tex && menu.naming.is_none();
+        let is_plain = kind != Kind::Tex && menu.naming.is_none();
         let (mut new, mut within) = match is_plain {
+            _ if kind == Kind::Typst => completed_typst(item, menu.naming, &text[..range.start], rest),
             true => (item.text.clone(), item.text.len()),
             false => completed(&item.text, menu.naming, is_folder, rest),
         };
@@ -681,11 +743,13 @@ impl Writing {
         let caret = range.start + within;
         // What is written next steps over the braces that came along.
         let line = new[within.min(new.len())..].lines().next().unwrap_or_default();
-        let braces: Vec<usize> = line.match_indices('}').map(|(at, _)| caret + at).collect();
+        let closing: &[char] = if kind == Kind::Typst { &[')', ']', '}'] } else { &['}'] };
+        let braces: Vec<usize> = line.match_indices(closing).map(|(at, _)| caret + at).collect();
         self.put(&editor, &[(range.start..to, new)], at(caret), EditType::Completion);
         self.closers.borrow_mut().extend(braces);
         source.focus();
-        if is_folder || (menu.naming.is_none() && syntax::naming(&item.text).is_some()) {
+        let names_more = kind != Kind::Typst && menu.naming.is_none() && syntax::naming(&item.text).is_some();
+        if is_folder || names_more {
             self.suggest_soon(caret);
         }
     }
@@ -729,8 +793,11 @@ impl Writing {
     fn typed(self: &Rc<Self>, typed: &str) -> bool {
         let mut characters = typed.chars();
         let (Some(c), None) = (characters.next(), characters.next()) else { return false };
-        let closing = syntax::closer(c);
-        if (closing.is_none() && !")]}".contains(c)) || !self.is_known() {
+        let kind = self.kind();
+        let closing = markup::closer(kind, c);
+        // A formula that is to stand alone has a space on both sides.
+        let is_display = kind == Kind::Typst && c == ' ';
+        if (closing.is_none() && !")]}".contains(c) && !is_display) || !self.is_known() {
             return false;
         }
         let Some((source, editor, selection)) = self.at_work() else { return false };
@@ -753,13 +820,27 @@ impl Writing {
             return false;
         }
         let caret = selection.min_offset();
+        let is_closer = self.closers.borrow().contains(&caret);
+        if is_display {
+            let is_empty = is_closer && text[..caret].ends_with('$') && text[caret..].starts_with('$');
+            if is_empty {
+                self.put(&editor, &[(caret..caret, "  ".into())], at(caret + 1), EditType::InsertChars);
+                self.closers.borrow_mut().push(caret + 2);
+            }
+            return is_empty;
+        }
+        if closing == Some(c) && is_closer && text[caret..].starts_with(c) {
+            self.closers.borrow_mut().retain(|at| *at != caret);
+            editor.cursor.set(Cursor::new(CursorMode::Insert(at(caret + 1)), None, None));
+            return true;
+        }
         if let Some(closing) = closing {
             let is_empty_pair = text[caret..].starts_with(&format!("{c}{closing}"));
             if is_empty_pair && self.closers.borrow().contains(&(caret + 1)) {
                 editor.cursor.set(Cursor::new(CursorMode::Insert(at(caret + 1)), None, None));
                 return true;
             }
-            if !syntax::wants_closing(&text, caret, c) {
+            if !markup::wants_closing(kind, &text, caret, c) {
                 return false;
             }
             let pair = format!("{c}{closing}");
@@ -793,7 +874,8 @@ impl Writing {
         }
         let (text, caret) = (source.file.text(), selection.min_offset());
         let before = text[..caret].chars().next_back();
-        let is_pair = before.and_then(syntax::closer).is_some_and(|closing| text[caret..].starts_with(closing));
+        let closer = before.and_then(|before| markup::closer(self.kind(), before));
+        let is_pair = closer.is_some_and(|closing| text[caret..].starts_with(closing));
         if !is_pair || syntax::is_escaped(&text, caret - 1) {
             return false;
         }
@@ -941,17 +1023,17 @@ impl Writing {
         self.card.set(Some(Card { about, text: text.into(), ..Card::default() }));
     }
 
-    /// If TexLab is why there is no answer, say so and offer to start it.
+    /// If the server is why there is no answer, say so and offer to start it.
     pub fn say_unavailable(&self, about: Range<usize>) {
-        let Some(reason) = self.shell().and_then(|shell| shell.texlab.is_unavailable()) else { return };
+        let Some(reason) = self.names().and_then(|names| names.is_unavailable()) else { return };
         self.dismiss_card();
         self.card.set(Some(Card { about, text: reason, retry: true, ..Card::default() }));
     }
 
     fn retry(self: &Rc<Self>) {
-        let (Some(shell), Some(source)) = (self.shell(), self.source.upgrade()) else { return };
+        let (Some(names), Some(source)) = (self.names(), self.source.upgrade()) else { return };
         self.dismiss_card();
-        shell.texlab.retry();
+        names.retry();
         source.focus();
         self.suggest(&source.file.text(), self.caret.get(), true);
     }
@@ -972,8 +1054,8 @@ impl Writing {
         let over = if pressed { None } else { self.offset_at(point) };
         let text = source.file.text();
         let over = over.and_then(|offset| {
-            let is_tex = source.kind.get_untracked() == Kind::Tex;
-            let thing = if is_tex { syntax::thing_at(&text, offset) } else { None };
+            let kind = source.kind.get_untracked();
+            let thing = if kind.is_manuscript() { markup::thing_at(kind, &text, offset) } else { None };
             // Something wrong can be where there is no name.
             let marked = || {
                 self.marks.with_untracked(|marks| {
@@ -1010,7 +1092,7 @@ impl Writing {
     }
 
     /// Say what is known about a word: first what is wrong with it, then what
-    /// TexLab answers. Where there is nothing, nothing appears.
+    /// is known of its name. Where there is nothing, nothing appears.
     fn explain(
         &self,
         source: &Rc<SourceView>,
@@ -1026,8 +1108,8 @@ impl Writing {
             let about = word.clone();
             self.card.set(Some(Card { about, problems: problems.clone(), ..Card::default() }));
         }
-        let Some(shell) = self.shell().filter(|_| source.kind.get_untracked() == Kind::Tex) else { return };
-        shell.texlab.ask(Query::Hover, &source.file.path(), offset, move |reply| {
+        let Some(names) = self.names().filter(|_| source.kind.get_untracked().is_manuscript()) else { return };
+        names.ask(Query::Hover, &source.file.path(), offset, move |reply| {
             if let (Some(view), Some(Reply::Hover(Some(text)))) = (still(), reply)
                 && !text.trim().is_empty()
             {
@@ -1043,11 +1125,7 @@ impl Writing {
         let Some(source) = self.source.upgrade() else { return };
         let since = self.edited_at.get().map_or(REST, |at| at.elapsed());
         if problems.is_empty() {
-            self.marking.set(self.marking.get() + 1);
-            if !self.marks.with_untracked(Vec::is_empty) {
-                self.marks.set(Vec::new());
-            }
-            return;
+            return self.mark(Vec::new());
         }
         // It has no version. What is about the text before the last edit is
         // followed by what is about the text after it.
@@ -1056,14 +1134,24 @@ impl Writing {
         }
         let text = source.file.text();
         let lines = Lines::of(&text);
-        let mark = |problem: Problem| Mark {
-            range: lines.range(problem.span),
-            severity: if problem.is_error { Severity::Error } else { Severity::Warning },
-            text: problem.text,
-        };
-        let marks: Vec<Mark> = problems.into_iter().map(mark).filter(|mark| !mark.range.is_empty()).collect();
+        self.mark(problems.into_iter().map(|one| (lines.range(one.span), one.is_error, one.text)).collect());
+    }
+
+    /// Mark what is wrong in the text as it is now, once typing rests: where, whether
+    /// it is an error, and what to say of it.
+    pub fn mark(self: &Rc<Self>, wrong: Vec<(Range<usize>, bool, String)>) {
+        let since = self.edited_at.get().map_or(REST, |at| at.elapsed());
+        let severity = |is_error| if is_error { Severity::Error } else { Severity::Warning };
+        let mark = |(range, is_error, text)| Mark { range, severity: severity(is_error), text };
+        let marks: Vec<Mark> = wrong.into_iter().map(mark).filter(|mark| !mark.range.is_empty()).collect();
         let turn = self.marking.get() + 1;
         self.marking.set(turn);
+        if marks.is_empty() || since >= REST {
+            if !(marks.is_empty() && self.marks.with_untracked(Vec::is_empty)) {
+                self.marks.set(marks);
+            }
+            return;
+        }
         let view = Rc::downgrade(self);
         Timer::after(REST.saturating_sub(since), move || {
             if let Some(view) = view.upgrade().filter(|view| view.marking.get() == turn) {

@@ -9,12 +9,15 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use crate::typst::syntax::Parsed;
+
 /// What an entry is to this application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Folder,
     /// LaTeX, with its styles and classes.
     Tex,
+    Typst,
     Lean,
     Pdf,
     /// Plain text that can be edited.
@@ -30,6 +33,7 @@ impl Kind {
     pub fn of(path: &Path) -> Self {
         match extension(path).as_str() {
             "tex" | "ltx" | "sty" | "cls" => Self::Tex,
+            "typ" => Self::Typst,
             "lean" => Self::Lean,
             "pdf" => Self::Pdf,
             "md" | "txt" | "bib" => Self::Text,
@@ -39,7 +43,12 @@ impl Kind {
 
     /// Whether it is edited here as a source beside the main document.
     pub fn is_source(self) -> bool {
-        matches!(self, Self::Tex | Self::Text)
+        matches!(self, Self::Tex | Self::Typst | Self::Text)
+    }
+
+    /// Whether manuscripts are written in it.
+    pub fn is_manuscript(self) -> bool {
+        matches!(self, Self::Tex | Self::Typst)
     }
 }
 
@@ -153,9 +162,75 @@ pub fn walk(root: &Path, limit: usize, mut give_up: impl FnMut() -> bool) -> Vec
     found
 }
 
-/// Whether a file starts a document of its own. A part of a manuscript that can
-/// also be compiled alone with `subfiles` does not count.
+/// Whether a file starts a document of its own, as far as can be told from it and
+/// the folders around it.
 pub fn is_document(path: &Path) -> bool {
+    match Kind::of(path) {
+        Kind::Typst => typst_source(path).is_some_and(|source| source.has_content()) && included_from(path).is_none(),
+        _ => has_class(path),
+    }
+}
+
+/// A larger file is not read only to find out what it is.
+const LARGEST: u64 = 2 * 1024 * 1024;
+
+fn typst_source(path: &Path) -> Option<Parsed> {
+    let is_small = fs::metadata(path).is_ok_and(|file| file.len() <= LARGEST);
+    let bytes = is_small.then(|| fs::read(path).ok()).flatten()?;
+    Some(Parsed::of(&String::from_utf8_lossy(&bytes)))
+}
+
+/// The Typst files that one names, wherever its project begins.
+fn named_by(path: &Path, source: &Parsed) -> Vec<PathBuf> {
+    let folder = path.parent().unwrap_or(path);
+    let named = source.links().into_iter().flat_map(|link| match link.path.strip_prefix('/') {
+        Some(from_root) => folder.ancestors().take(4).map(|root| root.join(from_root)).collect::<Vec<_>>(),
+        None => vec![folder.join(&link.path)],
+    });
+    named.filter(|path| Kind::of(path) == Kind::Typst).filter_map(|path| std::path::absolute(path).ok()).collect()
+}
+
+/// The Typst file that includes this one, in its folder or not far above.
+pub fn included_from(path: &Path) -> Option<PathBuf> {
+    const FOLDERS: usize = 3;
+    const FILES: usize = 40;
+    let path = std::path::absolute(path).ok()?;
+    let around = path.parent()?.ancestors().take(FOLDERS).flat_map(|folder| {
+        let files = list(folder).unwrap_or_default().into_iter().filter(|entry| entry.kind == Kind::Typst);
+        files.map(|entry| entry.path).take(FILES)
+    });
+    around.filter(|one| *one != path).find(|one| {
+        typst_source(one).is_some_and(|source| named_by(one, &source).iter().any(|named| is_same_name(named, &path)))
+    })
+}
+
+/// Whether two whole paths are the same one, whatever their case where that says
+/// nothing.
+fn is_same_name(one: &Path, other: &Path) -> bool {
+    one == other || cfg!(windows) && one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
+}
+
+/// Those of some manuscript files that start a document. A Typst file says nothing
+/// about it, so it is one that has text and that none of the others includes.
+pub fn documents(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut included = Vec::new();
+    let has_text = |path: &PathBuf| match Kind::of(path) {
+        Kind::Typst => typst_source(path).is_some_and(|source| {
+            included.extend(named_by(path, &source));
+            source.has_content()
+        }),
+        _ => has_class(path),
+    };
+    let mut found: Vec<PathBuf> = files.into_iter().filter(has_text).collect();
+    found.retain(|path| {
+        std::path::absolute(path).is_ok_and(|path| !included.iter().any(|one| is_same_name(one, &path)))
+    });
+    found
+}
+
+/// Whether a file begins a LaTeX document. A part of a manuscript that can also be
+/// compiled alone with `subfiles` does not count.
+fn has_class(path: &Path) -> bool {
     /// The class comes near the start of a file.
     const ENOUGH: u64 = 64 * 1024;
     let mut start = Vec::new();
@@ -170,7 +245,7 @@ pub fn is_document(path: &Path) -> bool {
 /// What a folder offers as its main document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Main {
-    /// `main.tex`, or the only file at the top that starts a document.
+    /// `main.tex` or `main.typ`, or the only file at the top that starts a document.
     One(PathBuf),
     Several(Vec<PathBuf>),
     None,
@@ -179,18 +254,22 @@ pub enum Main {
 /// Look only at the top of the folder. Nothing is compiled to find out.
 pub fn main_document(folder: &Path) -> Main {
     let entries = list(folder).unwrap_or_default();
-    let tex = entries.into_iter().filter(|entry| entry.kind == Kind::Tex && extension(&entry.path) == "tex");
-    let tex: Vec<Entry> = tex.collect();
-    if let Some(main) = tex.iter().find(|entry| entry.name.eq_ignore_ascii_case("main.tex")) {
-        return Main::One(main.path.clone());
+    let files: Vec<Entry> = entries.into_iter().filter(|entry| can_be_main(&entry.path)).collect();
+    let is_main = |entry: &&Entry| ["main.tex", "main.typ"].iter().any(|name| entry.name.eq_ignore_ascii_case(name));
+    let mut mains: Vec<PathBuf> = files.iter().filter(is_main).map(|entry| entry.path.clone()).collect();
+    if mains.is_empty() {
+        mains = documents(files.into_iter().map(|entry| entry.path).collect());
     }
-    let mut documents: Vec<PathBuf> =
-        tex.into_iter().map(|entry| entry.path).filter(|path| is_document(path)).collect();
-    match documents.len() {
+    match mains.len() {
         0 => Main::None,
-        1 => Main::One(documents.remove(0)),
-        _ => Main::Several(documents),
+        1 => Main::One(mains.remove(0)),
+        _ => Main::Several(mains),
     }
+}
+
+/// Whether pages can be made from a file of this name.
+pub fn can_be_main(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "tex" | "typ")
 }
 
 /// A path as it is shown below its project, such as `chapters/proof.tex`.
@@ -306,6 +385,31 @@ mod tests {
         assert_eq!(main_document(dir.path()), Main::One(paper.clone()));
         let supplement = file("supplement.tex", "\\documentclass{article}");
         assert_eq!(main_document(dir.path()), Main::Several(vec![paper, supplement]));
+    }
+
+    #[test]
+    fn a_typst_file_that_another_one_includes_is_no_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let notation = file("notation.typ", "// Ours\n#let R = $bb(R)$\n#import \"@preview/x:1.0.0\"\n");
+        let chapter = file("chapters/one.typ", "#import \"/notation.typ\": R\n= One\n");
+        let part = file("part.typ", "Text.");
+        assert_eq!(main_document(dir.path()), Main::One(part.clone()));
+        let paper = file("paper.typ", "#include \"chapters/one.typ\"\n#include \"part.typ\"\n");
+        assert_eq!(main_document(dir.path()), Main::One(paper.clone()));
+        assert_eq!([&notation, &chapter, &part, &paper].map(|path| is_document(path)), [false, false, false, true]);
+        assert_eq!(included_from(&chapter), Some(paper.clone()));
+        let talk = file("talk.typ", "#include \"part.typ\"\n");
+        assert_eq!(main_document(dir.path()), Main::Several(vec![paper, talk]));
+        let main = file("main.typ", "");
+        assert_eq!(main_document(dir.path()), Main::One(main.clone()));
+        let tex = file("main.tex", "");
+        assert_eq!(main_document(dir.path()), Main::Several(vec![tex, main]));
     }
 
     #[test]

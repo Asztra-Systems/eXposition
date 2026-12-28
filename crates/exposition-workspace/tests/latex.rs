@@ -8,7 +8,7 @@ use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::passage;
 use exposition_workspace::state::{PaperId, State};
 use exposition_workspace::tex::{
-    Build, CancelFlag, Effort, Engine, Job, Outcome, PagePoint, PageSpan, Place, Toolchain,
+    Build, CancelFlag, Effort, Engine, Job, Outcome, PagePoint, PageSpan, Place, Toolchain, Typesetter,
 };
 
 struct Paper {
@@ -38,7 +38,14 @@ fn paper() -> Option<Paper> {
 impl Paper {
     fn job(&self, revision: u64) -> Job {
         let file = files::load(&self.path).unwrap();
-        Job { revision, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash, effort: Effort::Known }
+        Job {
+            revision,
+            path: self.path.clone(),
+            source: Arc::from(file.text),
+            hash: file.hash,
+            effort: Effort::Known,
+            texts: Vec::new(),
+        }
     }
 
     fn build(&self, revision: u64) -> Arc<Build> {
@@ -56,7 +63,7 @@ fn find(build: &Build, needle: &str) -> PageSpan {
     for (page, view) in build.pages.iter().enumerate() {
         let mut text = String::new();
         let mut slots = Vec::new();
-        for (slot, glyph) in view.mapping.glyphs.iter().enumerate() {
+        for (slot, glyph) in view.glyphs().iter().enumerate() {
             let glyph = glyph.text.clone().unwrap_or_default();
             slots.extend(std::iter::repeat_n(slot, glyph.len()));
             text.push_str(&glyph);
@@ -101,7 +108,7 @@ fn a_selected_theorem_leads_to_its_source() {
     assert!(page > 0 || y > 500.0, "page {page}, y {y}");
 
     // Nearly everything on the pages is mapped, and mapped to the same text.
-    let stats: Vec<_> = build.pages.iter().map(|page| &page.mapping.stats).collect();
+    let stats: Vec<_> = build.pages.iter().map(|page| &page.mapping().stats).collect();
     let (glyphs, mapped): (u32, u32) = (stats.iter().map(|s| s.glyphs).sum(), stats.iter().map(|s| s.mapped).sum());
     let (exact, checked): (u32, u32) =
         (stats.iter().map(|s| s.roundtrip_exact).sum(), stats.iter().map(|s| s.roundtrip_checked).sum());
@@ -121,7 +128,7 @@ fn a_longer_paper_keeps_its_pages_in_order() {
     assert_eq!(build.pages.len(), 30);
     for n in 1..=30 {
         let span = find(&build, &format!("Marker{n} stands"));
-        assert_eq!((span.start.page, build.pages[n - 1].mapping.page), (n - 1, n as u32 - 1));
+        assert_eq!((span.start.page, build.pages[n - 1].mapping().page), (n - 1, n as u32 - 1));
         let range = build.span_source(&span).unwrap().range;
         assert_eq!(&text[range], format!("Marker{n} stands"));
     }
@@ -386,7 +393,7 @@ fn an_error_in_a_chapter_names_the_chapter() {
     assert_eq!(errors[0].file, Some(paper.beside("chapters/closed/proof.tex")));
     assert_eq!((errors[0].line, errors[0].message.as_str()), (Some(2), "Undefined control sequence \\Consider."));
     let compiled = fs::read(paper.beside("chapters/closed/proof.tex")).unwrap();
-    let place = Place { hash: ContentHash::of(&compiled), offset: "\\section{Closed}\n".len() };
+    let place = Place { hash: ContentHash::of(&compiled), offset: "\\section{Closed}\n".len(), length: 0 };
     assert_eq!(errors[0].place, Some(place));
     let kept = paper.engine.last_good(&paper.job(1), &CancelFlag::default()).unwrap();
     assert_eq!(kept.pages.len(), 4);

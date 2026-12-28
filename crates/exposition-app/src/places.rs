@@ -14,12 +14,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use exposition_workspace::language::session::Place;
 use exposition_workspace::lean::positions::{Lines, Position, Span};
 use exposition_workspace::project;
 use exposition_workspace::search::{self, Search, Wanted};
 use exposition_workspace::tex::formula::Formula;
 use exposition_workspace::tex::latex;
-use exposition_workspace::texlab::session::Place;
 use floem::kurbo::Size;
 use floem::prelude::*;
 use floem::ui_events::keyboard::Modifiers;
@@ -99,6 +99,14 @@ pub struct Hit {
     pub note: String,
     /// How far in it stands, in an outline.
     depth: usize,
+}
+
+impl Places {
+    /// Everything in the list: what is there, and what is said of it.
+    #[cfg(test)]
+    pub fn told(&self) -> Vec<(String, String)> {
+        self.all.with_untracked(|all| all.iter().map(|hit| (hit.excerpt.clone(), hit.note.clone())).collect())
+    }
 }
 
 impl Hit {
@@ -390,7 +398,8 @@ impl Shell {
     /// Show what the paper consists of, with the place of the caret chosen.
     pub fn show_outline(self: &Rc<Self>, title: String, hits: Vec<Hit>, at: Option<usize>) {
         let list = self.new_list(Purpose::Outline, title, Rc::new(hits));
-        if !self.texlab.are_numbers_current() {
+        let paper = self.session.get_untracked().map(|session| session.paper.path());
+        if !paper.is_some_and(|paper| self.names_for(&paper).are_numbers_current()) {
             list.hint.set(" Numbers come back once the paper is typeset again.");
         }
         let at = list.results.with_untracked(|results| results.iter().position(|hit| Some(hit.id) == at));
@@ -810,7 +819,8 @@ pub fn view(shell: &Rc<Shell>, places: &Rc<Places>) -> impl IntoView + use<> {
         _ => WIDE,
     };
     let mut stops = vec![id];
-    let sorts = has_sorts.then(|| sorts(places, &mut stops));
+    let is_typst = shell.session().is_some_and(|session| session.paper.is_typst);
+    let sorts = has_sorts.then(|| sorts(places, is_typst, &mut stops));
     let pages = has_pages.then(|| {
         let room = places.room;
         Effect::new(move |_| room.set(Size::new(width - 2.0, look() - 1.0)));
@@ -831,11 +841,11 @@ pub fn view(shell: &Rc<Shell>, places: &Rc<Places>) -> impl IntoView + use<> {
     sheet(parts, width)
 }
 
-/// What an outline can be narrowed to.
-fn sorts(places: &Rc<Places>, stops: &mut Vec<ViewId>) -> impl IntoView + use<> {
+/// What an outline can be narrowed to. In Typst nothing tells a proof from the rest.
+fn sorts(places: &Rc<Places>, is_typst: bool, stops: &mut Vec<ViewId>) -> impl IntoView + use<> {
     let sort = places.sort;
     let mut choices = Vec::new();
-    for (wanted, name) in Sort::ALL {
+    for (wanted, name) in Sort::ALL.into_iter().filter(|(sort, _)| !is_typst || *sort != Some(Sort::Proof)) {
         let is_on = move || sort.get() == wanted;
         let choice = press_button()
             .children(Label::new(name))

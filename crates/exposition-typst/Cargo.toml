@@ -1,0 +1,26 @@
+[package]
+name = "exposition-typst"
+description = "Typesets a Typst paper for the desktop, in a process of its own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "exposition-typst"
+path = "src/main.rs"
+
+# The compiler is some 380 crates. It is no part of the desktop, which only talks
+# to this program, and it is not built along with it.
+[dependencies]
+sha2.workspace = true
+typst.workspace = true
+typst-kit.workspace = true
+typst-layout.workspace = true
+typst-pdf.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

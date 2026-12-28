@@ -1,10 +1,10 @@
 # eXposition Native
 
-A desktop application for reading and writing mathematics with an assistant. The paper, its LaTeX source, the papers you refer to, your Lean files and a conversation with Lemma sit in one window. Lemma's edits go into the same document you type in, and each can be undone without losing your own work.
+A desktop application for reading and writing mathematics with an assistant. The paper, its source in LaTeX or Typst, the papers you refer to, your Lean files and a conversation with Lemma sit in one window. Lemma's edits go into the same document you type in, and each can be undone without losing your own work.
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So is help with writing LaTeX: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. Some of this needs TexLab, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So are papers in Typst, whose pages follow every letter. So is help with writing: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. Some of this needs TexLab or Tinymist, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -13,8 +13,10 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 
 - Windows 11, 64-bit. Nothing else has been tried.
 - [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
-- A LaTeX distribution: TeX Live, MiKTeX or TinyTeX. Papers with a bibliography or an index also need `latexmk`, with Perl, and `bibtex`, `biber` or `makeindex` from it. TeX Live for Windows brings Perl along. eXposition installs none of this and says what is missing. Only TeX Live 2026 was tried. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
+- For papers in LaTeX, a distribution: TeX Live, MiKTeX or TinyTeX. Papers with a bibliography or an index also need `latexmk`, with Perl, and `bibtex`, `biber` or `makeindex` from it. TeX Live for Windows brings Perl along. eXposition installs none of this and says what is missing. Only TeX Live 2026 was tried. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
 - For suggestions, definitions and the outline in LaTeX files, [TexLab](https://github.com/latex-lsp/texlab/releases) 5.26.0, the version that was tried. Put `texlab.exe` in a folder on `PATH`, or set `EXPOSITION_TEXLAB` to its full path. eXposition does not install or update it. Without it, everything else works.
+- For papers in Typst, nothing more: Typst 0.15.1 is built along with eXposition, see [Run](#run). Packages have to be on your computer already. To have one, compile a paper that uses it once with [Typst's own program](https://github.com/typst/typst/releases).
+- For the functions and symbols of Typst in suggestions, and what they are, [Tinymist](https://github.com/Myriad-Dreamin/tinymist/releases) 0.15.14, the version that was tried. Put `tinymist.exe` in a folder on `PATH`, or set `EXPOSITION_TINYMIST` to its full path. eXposition does not install or update it. Labels, citations, the outline and references work without it.
 - For Lean files, a Lake project that is ready to use: its Lean version installed with [elan](https://github.com/leanprover/elan), its packages fetched and, if it uses Mathlib, Mathlib's compiled files (`lake exe cache get`). eXposition checks this and says what is missing. It never installs, fetches or builds any of it. Everything else works without Lean.
 
 ## Run
@@ -26,11 +28,19 @@ target\debug\exposition.exe
 
 The first build compiles Floem and takes a few minutes. Later builds take seconds. It makes two programs, `exposition.exe` and `lemma.exe`. Start only the first. It starts Lemma from the same folder when you send the first message.
 
+For papers in Typst, build a third one once:
+
+```
+cargo build -p exposition-typst
+```
+
+It contains the compiler, so this takes some two minutes, and is needed again only when that program changes. `exposition.exe` looks for `exposition-typst.exe` in its own folder, or where `EXPOSITION_TYPST` says, and starts it with the first paper in Typst.
+
 | To | Do this |
 |---|---|
 | Begin a paper, open a folder, or go on with one | `target\debug\exposition.exe` |
 | Open a folder at once | `target\debug\exposition.exe C:\path\to\folder` |
-| Open a paper, with this file as its main document | `target\debug\exposition.exe C:\path\to\paper.tex` |
+| Open a paper, with this file as its main document | `target\debug\exposition.exe C:\path\to\paper.tex`, or `paper.typ` |
 | Try the sample paper, in a new copy | `target\debug\exposition.exe --fresh-demo` |
 | Open that copy as you left it | `target\debug\exposition.exe --demo` |
 | Read a PDF, with nothing else open | `target\debug\exposition.exe C:\path\to\article.pdf` |
@@ -44,7 +54,7 @@ Lemma also ends by itself one minute after it has nothing to do and no window is
 
 Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the earlier versions of your projects, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder. To remove only the earlier versions, of all projects, quit and delete `history.db` and the files whose names begin with it.
 
-eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read.
+eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read. Typst runs no programs and reads nothing outside the project except packages and fonts.
 
 ## Write a paper of several files
 
@@ -56,6 +66,14 @@ eXposition compiles the papers it opens, and Lean runs code from the projects wh
 6. Press Ctrl+Q. Start `exposition.exe` again and press **Resume**: the same tabs are open, with the caret, the open folders and the page where they were.
 
 A folder you already have is opened with **Open folder**. Nothing is added to it.
+
+## Write in Typst
+
+1. Choose **New paper**, give it a name and choose **Typst**. You get a `main.typ`, and its page beside it.
+2. Type a sentence. The page follows each letter, before anything is saved.
+3. Write `$ integral_0^1 x dif x = 1/2 $ <eq:line>` on a line of its own, and below it `By @eq`. The equation is in the list, with its label. Tab takes it.
+4. Remove the last `$` of the equation. The last good page stays, marked as from an earlier revision, and the error leads to its line. Put the `$` back.
+5. Double-click the integral on the page: the caret is at it. Rest the pointer on **Equation 1** to see where it leads.
 
 ## Go back to an earlier version
 
@@ -69,7 +87,7 @@ Text that you delete from a project stays in its history for a while. [What it d
 
 ## Write with references
 
-In a paper with a few labelled theorems:
+In a LaTeX paper with a few labelled theorems:
 
 1. Type `\ref{` and a word from the title of a theorem. The list shows its label, its number and its title. Tab takes it.
 2. Press F12 on it. The theorem opens, in whatever file it is. Ctrl+Enter shows it on the page, and Alt+Left brings you back.
@@ -183,14 +201,15 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 |---|---|
 | `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
-| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of TexLab and of Lean's language server, which only the window uses. No interface code. |
+| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
+| `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 380 crates are not built or linked with them. |
 
 ```
 cargo check --workspace --all-targets
 cargo test --workspace
 ```
 
-The tests that compile a paper need `pdflatex`, and those with a bibliography latexmk, BibTeX and Biber. On a machine without LaTeX they pass without checking anything. The test against a real Lean server does the same unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
+The tests that compile a paper need `pdflatex`, and those with a bibliography latexmk, BibTeX and Biber. On a machine without LaTeX they pass without checking anything. Those for Typst do the same as long as `exposition-typst` was not built. The test against a real Lean server does the same unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
 
 ```powershell
 $env:EXPOSITION_LEAN_PROJECT = "C:\path\to\project"

@@ -24,6 +24,10 @@ fn written(document: &Document, pointed: &Pointed) -> Option<String> {
     }
     let start = found.iter().map(|one| one.range.start).min()?;
     let end = found.iter().map(|one| one.range.end).max()?;
+    // Formulas of the two languages are not compared.
+    if Kind::of(&build.sources[file].path) != Kind::Tex {
+        return None;
+    }
     let text = &build.sources[file].text;
     let around = formula::around(text, &(start..end))?;
     let range = if matches!(pointed, Pointed::Passage(_)) { around.part } else { around.whole };
@@ -49,7 +53,15 @@ impl Shell {
     /// Look for the formula that is selected, or that the caret is in, or for one
     /// that is to be typed.
     pub fn find_formula(self: &Rc<Self>) {
-        if let Some(source) = self.source_with_keyboard() {
+        const ONLY_LATEX: &str = "Formulas are found in LaTeX only. Ctrl+Shift+F finds text in the project.";
+        let source = self.source_with_keyboard();
+        if let Some(source) = source.as_ref().filter(|source| source.kind.get_untracked() == Kind::Typst) {
+            return source.writing.say(source.caret()..source.caret(), ONLY_LATEX);
+        }
+        if let Some(session) = self.session.get_untracked().filter(|session| session.paper.is_typst) {
+            return session.tell(ONLY_LATEX);
+        }
+        if let Some(source) = source {
             let (text, selected) = (source.file.text(), source.selected());
             let is_tex = source.kind.get_untracked() == Kind::Tex;
             let around = is_tex.then(|| formula::around(&text, &selected)).flatten();

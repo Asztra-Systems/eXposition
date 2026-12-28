@@ -79,7 +79,7 @@ pub struct Frame {
 pub fn frame(document: &Document, place: &Place, room: Size) -> Frame {
     let page = place.page();
     let (width, height) = document.sizes[page];
-    let glyphs = document.view(page).map_or(&[][..], |view| &view.mapping.glyphs);
+    let glyphs = document.view(page).map_or(&[][..], |view| view.glyphs());
     let span = match place {
         Place::Target(target) => document.line_at(target),
         Place::Passage(span) => Some(*span),
@@ -374,7 +374,10 @@ impl Reader {
         let pointed = link.map(|link| Pointed::Link(link.target)).or(passage.map(Pointed::Passage));
         self.close_peek();
         match pointed {
-            Some(pointed) => self.host().find_references(&pointed),
+            Some(pointed) => {
+                let Some(shown) = self.shown.get_untracked() else { return };
+                self.host().find_references(&shown.document, &pointed);
+            }
             None => self.say("Choose a link with Ctrl+L, or select some text first"),
         }
     }

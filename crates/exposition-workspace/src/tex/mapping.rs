@@ -184,6 +184,9 @@ pub enum GlyphTarget {
         literal: bool,
         /// Byte range of the enclosing math construct, delimiters included.
         equation: Option<Range<usize>>,
+        /// The page only shows once more what belongs somewhere else, as a table
+        /// of contents does. That other place is where the source leads to.
+        is_echo: bool,
     },
     Unmapped {
         reason: UnmappedReason,
@@ -706,6 +709,7 @@ fn assign_targets(
                     construct: first.construct,
                     literal: model_units.iter().all(|u| u.is_literal(&file.text)),
                     equation,
+                    is_echo: false,
                 }
             }
             None => {

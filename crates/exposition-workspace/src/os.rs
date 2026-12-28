@@ -67,6 +67,10 @@ pub fn local_time(millis: u64) -> LocalTime {
 
 #[cfg(not(windows))]
 pub fn local_time(millis: u64) -> LocalTime {
+    in_utc(millis)
+}
+
+fn in_utc(millis: u64) -> LocalTime {
     // The days since 1970 as a date, after Howard Hinnant.
     let (days, seconds) = (millis / 86_400_000 + 719_468, millis / 1000 % 86_400);
     let (era, of_era) = (days / 146_097, days % 146_097);
@@ -81,6 +85,19 @@ pub fn local_time(millis: u64) -> LocalTime {
         hour: (seconds / 3600) as u16,
         minute: (seconds / 60 % 60) as u16,
     }
+}
+
+/// The minutes that the clock on the wall is ahead of UTC at a time.
+pub fn ahead_of_utc(millis: u64) -> i32 {
+    apart(local_time(millis), in_utc(millis))
+}
+
+/// The minutes from one time to another that is less than a day from it.
+fn apart(there: LocalTime, here: LocalTime) -> i32 {
+    let minutes = |time: LocalTime| i32::from(time.hour) * 60 + i32::from(time.minute);
+    let date = |time: LocalTime| (time.year, time.month, time.day);
+    let days = date(there).cmp(&date(here)) as i32;
+    days * 24 * 60 + minutes(there) - minutes(here)
 }
 
 /// Whether the user turned the animations of Windows off.
@@ -697,8 +714,21 @@ mod tests {
     };
     use windows::core::{HRESULT, HSTRING};
 
-    use super::Kept;
     use super::bin::{Bin, Seen, guard, outcome};
+    use super::{Kept, LocalTime, apart, in_utc};
+
+    #[test]
+    fn a_clock_may_show_another_day() {
+        let at = |day, hour| LocalTime { year: 2026, month: 12, day, hour, minute: 30 };
+        assert_eq!(in_utc(1_798_504_200_000), at(29, 0));
+        // New Zealand in summer and in winter, Hawaii, and here.
+        assert_eq!(apart(at(29, 1), at(28, 12)), 13 * 60);
+        assert_eq!(apart(at(29, 0), at(28, 12)), 12 * 60);
+        assert_eq!(apart(at(28, 14), at(29, 0)), -10 * 60);
+        assert_eq!(apart(at(28, 7), at(28, 12)), -5 * 60);
+        let new_year = LocalTime { year: 2027, month: 1, day: 1, hour: 2, minute: 30 };
+        assert_eq!(apart(new_year, at(31, 13)), 13 * 60);
+    }
 
     #[test]
     fn what_the_recycle_bin_cannot_hold_is_left_alone() {

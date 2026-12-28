@@ -1,10 +1,11 @@
-//! TexLab in the desktop: one language server for the open project, started by
-//! the first question and gone with the project.
+//! What is known of the names in a project: one language server for each language,
+//! started by the first question for it and gone with the project.
 //!
-//! It answers from the text on the screen, which goes to it with every edit, and
-//! says nothing about whether a number is still right. That is seen here, from
-//! what the last good build was made of. Nothing it says is built, saved or
-//! edited by itself.
+//! It answers from the text on the screen, which goes to it with every edit. TexLab
+//! says nothing about whether a number is still right. That is seen here, from what
+//! the last good build was made of. For Typst, what the sources say by themselves is
+//! read here, and Tinymist is asked about functions and symbols only. Nothing a
+//! server says is built, saved or edited by itself.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -16,16 +17,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 use exposition_workspace::changes::Splice;
 use exposition_workspace::files::{self, ContentHash};
+use exposition_workspace::language::Program;
+use exposition_workspace::language::session::{ITEM_NAME, News, Query, Reply, Session as Server, Symbol};
 use exposition_workspace::lean::positions::{Position, Span};
+use exposition_workspace::markup;
 use exposition_workspace::project::Kind;
 use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::{PaperId, State};
-use exposition_workspace::tex::{Source, syntax};
-use exposition_workspace::texlab;
-use exposition_workspace::texlab::session::{ITEM_NAME, News, Query, Reply, Session as Server, Symbol, is_known};
+use exposition_workspace::tex::log::Severity;
+use exposition_workspace::tex::{Diagnostic, Source, syntax};
+use exposition_workspace::typst::names::{Known, Project};
 use floem::prelude::*;
 use floem::reactive::ChannelSignal;
 
+use crate::paper::BuildState;
 use crate::reader::is_same;
 use crate::session::Session;
 use crate::sources::Sources;
@@ -67,7 +72,7 @@ pub struct Map {
     /// Every label in them.
     keys: HashSet<String>,
     titles: HashMap<String, String>,
-    /// The files that were not open, as they were on disk before TexLab was asked.
+    /// The files that were not open, as they were on disk before anybody was asked.
     closed: HashMap<PathBuf, Option<Stamp>>,
 }
 
@@ -190,7 +195,11 @@ struct Numberings {
     closed: HashMap<PathBuf, (Option<SystemTime>, u64)>,
 }
 
-pub struct TexLab {
+/// Every open file by its path.
+type Texts = HashMap<PathBuf, String>;
+
+pub struct Names {
+    program: Program,
     state: Arc<State>,
     scope: Scope,
     sources: Rc<Sources>,
@@ -215,16 +224,21 @@ pub struct TexLab {
     builds: Cell<u64>,
     /// No server may start. Questions wait until one may.
     is_held: Cell<bool>,
+    /// What is on the screen, and what was read of Typst before.
+    texts: RefCell<Option<(u64, Arc<Texts>)>>,
+    known: RefCell<Known>,
 }
 
-impl TexLab {
+impl Names {
     pub fn new(
+        program: Program,
         state: Arc<State>,
         scope: Scope,
         sources: Rc<Sources>,
         paper: RwSignal<Option<Rc<Session>>>,
     ) -> Rc<Self> {
-        let texlab = Rc::new(Self {
+        let names = Rc::new(Self {
+            program,
             state,
             scope,
             sources,
@@ -242,15 +256,17 @@ impl TexLab {
             numbered: Cell::default(),
             builds: Cell::default(),
             is_held: Cell::default(),
+            texts: RefCell::default(),
+            known: RefCell::default(),
         });
-        let this = Rc::downgrade(&texlab);
-        texlab.sources.on_edited(move |path, splices, after, revision| {
+        let this = Rc::downgrade(&names);
+        names.sources.on_edited(move |path, splices, after, revision| {
             if let Some(this) = this.upgrade() {
                 this.edited(path, splices, after, revision);
             }
         });
-        texlab.follow();
-        texlab
+        names.follow();
+        names
     }
 
     /// Follow which files are open, which project they are of and its builds.
@@ -272,6 +288,20 @@ impl TexLab {
             }
         });
         let this = Rc::downgrade(self);
+        if self.program == Program::Tinymist {
+            return self.scope.create_effect(move |_| {
+                list.track();
+                paper.with(|paper| {
+                    paper.as_ref().inspect(|paper| {
+                        paper.paper.build_state.track();
+                        paper.paper.build.track();
+                    });
+                });
+                if let Some(this) = this.upgrade() {
+                    Effect::untrack(|| this.mark());
+                }
+            });
+        }
         self.scope.create_effect(move |_| {
             let build = paper.with(|paper| paper.as_ref().map(|paper| paper.paper.build));
             build.inspect(|build| build.track());
@@ -292,6 +322,12 @@ impl TexLab {
         }
     }
 
+    /// Why nothing is known of what the paper consists of. A paper in Typst says
+    /// that itself.
+    pub fn is_blind(&self) -> Option<String> {
+        self.is_unavailable().filter(|_| self.program == Program::TexLab)
+    }
+
     // Texts
 
     /// See to it that the server has every open file as it is, and none else.
@@ -299,7 +335,8 @@ impl TexLab {
         self.edits.set(self.edits.get() + 1);
         let list = self.sources.list.get_untracked();
         self.with_server(|server| {
-            let open: Vec<_> = list.iter().map(|source| &source.file).filter(|file| is_known(&file.path())).collect();
+            let open: Vec<_> =
+                list.iter().map(|source| &source.file).filter(|file| self.program.knows(&file.path())).collect();
             for path in server.paths() {
                 if open.iter().all(|file| file.path() != path) {
                     server.close(&path);
@@ -315,6 +352,35 @@ impl TexLab {
     fn edited(&self, path: &Path, splices: &[Splice], after: &str, revision: u64) {
         self.edits.set(self.edits.get() + 1);
         self.with_server(|server| server.change(path, splices, after, revision as i64));
+    }
+
+    /// Mark in the open sources what the newest build says is wrong with them.
+    fn mark(&self) {
+        let paper =
+            self.paper.get_untracked().filter(|session| session.paper.is_typst).map(|session| session.paper.clone());
+        let mut said: Vec<Diagnostic> = Vec::new();
+        if let Some(paper) = &paper {
+            match paper.build_state.get_untracked() {
+                BuildState::Failed(errors) => said.extend(errors.iter().cloned()),
+                BuildState::Built => {
+                    said.extend(paper.build.get_untracked().iter().flat_map(|build| build.warnings.clone()))
+                }
+                _ => {}
+            }
+        }
+        for source in self.sources.list.get_untracked().iter().filter(|source| self.program.knows(&source.file.path()))
+        {
+            let (own, log) = (source.file.path(), source.file.log());
+            let place = |said: &Diagnostic| {
+                let main = paper.as_ref()?.path();
+                let file = said.file.as_ref().unwrap_or(&main);
+                let place = said.place.as_ref().filter(|_| is_same(file, &own))?;
+                let revision = source.file.revision_of(place.hash)?;
+                let range = log.translate(place.offset..place.offset + place.length, revision).ok()?;
+                Some((range, said.severity == Severity::Error, said.message.clone()))
+            };
+            source.writing.mark(said.iter().filter_map(place).collect());
+        }
     }
 
     /// New pages, and with them new numbers.
@@ -356,6 +422,10 @@ impl TexLab {
 
     /// Whether the next build would number everything as the last one did.
     pub fn are_numbers_current(&self) -> bool {
+        // Of Typst none are shown.
+        if self.program == Program::Tinymist {
+            return true;
+        }
         let Some(session) = self.paper.get_untracked() else { return false };
         let Some(build) = session.paper.build.get_untracked() else { return false };
         !build.sources.is_empty() && build.sources.iter().all(|source| self.is_numbered_alike(source))
@@ -392,6 +462,9 @@ impl TexLab {
 
     /// Show numbers only while they are those of the text as it is.
     fn see_to_numbers(&self) {
+        if self.program == Program::Tinymist {
+            return;
+        }
         let folder = self.are_numbers_current().then(|| self.numbers_folder()).flatten();
         if self.server.borrow().is_none() || self.numbers.borrow().as_ref() == Some(&folder) {
             return;
@@ -428,12 +501,57 @@ impl TexLab {
         if needs_place(&query) && closed.is_none() && self.sources.find(path).is_none() {
             return then(None);
         }
+        match self.program {
+            Program::TexLab => self.ask_server(query, path, closed, offset, Box::new(then)),
+            Program::Tinymist => self.look_up(query, path, closed, offset, Box::new(then)),
+        }
+    }
+
+    /// Answer from the sources what they say by themselves, and ask the server about
+    /// the rest.
+    fn look_up(self: &Rc<Self>, query: Query, path: &Path, closed: Option<String>, offset: usize, then: Then) {
+        let Some(root) = self.sources.folder.get_untracked() else { return then(None) };
+        let mut open = self.texts_now();
+        if let Some(closed) = &closed {
+            Arc::make_mut(&mut open).entry(path.to_path_buf()).or_insert_with(|| closed.clone());
+        }
+        let main =
+            self.paper.get_untracked().filter(|session| session.paper.is_typst).map(|session| session.paper.path());
+        let project = Project { root, main, open, known: self.known.borrow().clone() };
+        let (this, own, revision) = (self.clone(), path.to_path_buf(), self.revision_of(path));
+        let asked = query.clone();
+        let found = self.scope.create_sender(move |reply: Option<Reply>| {
+            if needs_place(&asked) && this.revision_of(&own) != revision {
+                return then(None);
+            }
+            match reply {
+                Some(reply) => then(Some(reply)),
+                None => this.ask_server(asked, &own, closed, offset, then),
+            }
+        });
+        let path = path.to_path_buf();
+        thread::spawn(move || found(project.answer(&query, &path, offset)));
+    }
+
+    fn texts_now(&self) -> Arc<Texts> {
+        let edits = self.edits.get();
+        let mut texts = self.texts.borrow_mut();
+        if let Some((_, texts)) = texts.as_ref().filter(|(seen, _)| *seen == edits) {
+            return texts.clone();
+        }
+        let open = self.sources.list.get_untracked();
+        let now: Arc<Texts> = Arc::new(open.iter().map(|source| (source.file.path(), source.file.text())).collect());
+        texts.replace((edits, now.clone()));
+        now
+    }
+
+    fn ask_server(self: &Rc<Self>, query: Query, path: &Path, closed: Option<String>, offset: usize, then: Then) {
         match self.status.get_untracked() {
             Status::Unavailable(_) => return then(None),
             Status::Running => {}
             Status::Off | Status::Starting => {
                 let (path, revision) = (path.to_path_buf(), self.revision_of(path));
-                self.early.borrow_mut().push(Early { query, path, offset, closed, revision, then: Box::new(then) });
+                self.early.borrow_mut().push(Early { query, path, offset, closed, revision, then });
                 return self.start();
             }
         }
@@ -442,7 +560,7 @@ impl TexLab {
         }
         let id = self.with_server(|server| server.ask(query, path, offset, closed.as_deref()));
         match id {
-            Some(id) => _ = self.waiting.borrow_mut().insert(id, Box::new(then)),
+            Some(id) => _ = self.waiting.borrow_mut().insert(id, then),
             None => then(None),
         }
     }
@@ -454,7 +572,7 @@ impl TexLab {
             return;
         }
         let Some(root) = self.sources.folder.get_untracked() else {
-            return self.fail("TexLab needs a project folder.".into());
+            return self.fail(format!("{} needs a project folder.", self.program.name()));
         };
         let number = self.number.get() + 1;
         self.number.set(number);
@@ -478,10 +596,11 @@ impl TexLab {
             let this = self.clone();
             self.scope.create_sender(move |result| this.started(number, since, result))
         };
+        let program = self.program;
         thread::spawn(move || {
-            started(texlab::locate().and_then(|program| {
-                let server = Server::start(&program, &root, move || knock.send(()).unwrap_or_default());
-                server.map_err(|error| format!("TexLab did not start: {error}"))
+            started(program.locate().and_then(|path| {
+                let server = Server::start(program, &path, &root, move || knock.send(()).unwrap_or_default());
+                server.map_err(|error| format!("{} did not start: {error}", program.name()))
             }));
         });
     }
@@ -494,7 +613,7 @@ impl TexLab {
         match result {
             Err(reason) => self.fail(reason),
             Ok(server) => {
-                trace("texlab started", &format!("process {} in {} ms", server.process(), since.elapsed().as_millis()));
+                self.trace("started", &format!("process {} in {} ms", server.process(), since.elapsed().as_millis()));
                 self.server.replace(Some(server));
                 self.numbers.take();
                 self.see_to_numbers();
@@ -511,13 +630,13 @@ impl TexLab {
         for news in self.with_server(Server::news).unwrap_or_default() {
             match news {
                 News::Ready(version) => {
-                    trace("texlab ready", &version);
+                    self.trace("ready", &version);
                     self.status.set(Status::Running);
                     for early in self.early.take() {
                         // Only while the text is the one it was asked about.
                         let is_same = early.revision == self.revision_of(&early.path);
                         match is_same || !needs_place(&early.query) {
-                            true => self.ask_in(early.query, &early.path, early.closed, early.offset, early.then),
+                            true => self.ask_server(early.query, &early.path, early.closed, early.offset, early.then),
                             false => (early.then)(None),
                         }
                     }
@@ -534,16 +653,20 @@ impl TexLab {
                     }
                 }
                 News::Ended(said) => {
-                    trace("texlab ended", &said);
-                    return self.fail(why_it_stopped(&said));
+                    self.trace("ended", &said);
+                    return self.fail(why_it_stopped(self.program, &said));
                 }
             }
         }
     }
 
+    fn trace(&self, what: &str, more: &str) {
+        trace(&format!("{} {what}", self.program.name().to_lowercase()), more);
+    }
+
     /// It cannot be used. Who waits for it is told, and what it said is gone.
     fn fail(self: &Rc<Self>, reason: String) {
-        trace("texlab unavailable", &reason);
+        self.trace("unavailable", &reason);
         end(self.server.take());
         self.status.set(Status::Unavailable(reason));
         self.forget();
@@ -556,7 +679,13 @@ impl TexLab {
         let early = self.early.take().into_iter().map(|early| early.then);
         let waiting = self.waiting.take().into_values();
         early.chain(waiting).collect::<Vec<_>>().into_iter().for_each(|then| then(None));
-        self.sources.list.get_untracked().iter().for_each(|source| source.writing.forget_server());
+        let list = self.sources.list.get_untracked();
+        let own = list.iter().filter(|source| self.program.knows(&source.file.path()));
+        own.for_each(|source| match self.program {
+            Program::TexLab => source.writing.forget_server(),
+            // What is wrong was said by a build, and still is.
+            Program::Tinymist => source.writing.close_menu(),
+        });
     }
 
     /// Try again, with every text as it is now.
@@ -574,10 +703,12 @@ impl TexLab {
         if let Some(server) = self.server.take() {
             let since = Instant::now();
             server.stop(GOODBYE);
-            trace("texlab retired", &format!("in {} ms", since.elapsed().as_millis()));
+            self.trace("retired", &format!("in {} ms", since.elapsed().as_millis()));
         }
         self.status.set(Status::Off);
         self.numberings.take();
+        self.texts.take();
+        self.known.take();
         self.forget();
     }
 
@@ -600,7 +731,9 @@ impl TexLab {
     /// server, that is nothing.
     pub fn map(self: &Rc<Self>, then: impl FnOnce(Rc<Map>) + 'static) {
         let main = self.paper.get_untracked().map(|session| session.paper.path());
-        let Some(main) = main.filter(|_| self.is_unavailable().is_none()) else { return then(Rc::default()) };
+        let Some(main) = main.filter(|main| self.is_blind().is_none() && self.program.knows(main)) else {
+            return then(Rc::default());
+        };
         self.see_to_numbers();
         let edits = self.edits.get();
         let known = self.map.borrow().as_ref().filter(|(seen, _)| *seen == edits).map(|(_, map)| map.clone());
@@ -645,7 +778,7 @@ impl TexLab {
                     Some(Reply::Symbols(symbols)) => walk.parts.borrow_mut().entry(own).or_default().symbols = symbols,
                     _ => {}
                 }
-                for path in links.iter().filter(|path| Kind::of(path) == Kind::Tex) {
+                for path in links.iter().filter(|path| Kind::of(path).is_manuscript()) {
                     let is_new = !walk.parts.borrow().contains_key(path);
                     if is_new {
                         this.visit(&walk, path);
@@ -666,6 +799,7 @@ impl TexLab {
         if self.edits.get() != walk.edits {
             return match self.status.get_untracked() {
                 Status::Running => self.map(then),
+                _ if self.program == Program::Tinymist => self.map(then),
                 _ => then(Rc::default()),
             };
         }
@@ -674,7 +808,7 @@ impl TexLab {
         for part in map.parts.values() {
             titles(&part.symbols, &mut map.titles);
         }
-        let texts: Vec<_> = map.files.iter().map(|path| (path.clone(), self.text_of(path))).collect();
+        let texts: Vec<_> = map.files.iter().map(|path| (path.clone(), self.sources.text_of(path))).collect();
         let (this, edits) = (self.clone(), walk.edits);
         let read = self.scope.create_sender(move |keys: HashSet<String>| {
             map.keys = keys;
@@ -685,37 +819,31 @@ impl TexLab {
             then(map);
         });
         thread::spawn(move || {
-            let texts =
-                texts.into_iter().filter_map(|(path, text)| text.or_else(|| Some(files::load(&path).ok()?.text)));
-            read(
-                texts
-                    .flat_map(|text| {
-                        let keys = syntax::labels(&text).into_iter().map(|range| text[range].trim().to_owned());
-                        keys.collect::<Vec<_>>()
-                    })
-                    .collect(),
-            );
+            let mut keys = HashSet::new();
+            for (path, text) in texts {
+                if let Some(text) = text.or_else(|| Some(files::load(&path).ok()?.text)) {
+                    let labels = markup::labels(Kind::of(&path), &text);
+                    keys.extend(labels.into_iter().map(|range| text[range].trim().to_owned()));
+                }
+            }
+            read(keys);
         });
     }
 
     fn revision_of(&self, path: &Path) -> Option<u64> {
         self.sources.find(path).map(|source| source.file.log().revision())
     }
-
-    /// The text of a file as it is on the screen, if it is open.
-    pub fn text_of(&self, path: &Path) -> Option<String> {
-        self.sources.find(path).map(|source| source.file.text())
-    }
 }
 
-/// What to tell of a TexLab that ended by itself, from the last it said.
-fn why_it_stopped(said: &str) -> String {
+/// What to tell of a server that ended by itself, from the last it said.
+fn why_it_stopped(program: Program, said: &str) -> String {
+    let name = program.name();
     // 5.26.0 cannot read such an address, though it made it itself.
-    if said.contains("valid URL: ParseError") {
+    if program == Program::TexLab && said.contains("valid URL: ParseError") {
         return "TexLab stopped. It cannot work with files whose path has [, ] or ^ in it.".into();
     }
     let line = said.lines().rfind(|line| !line.trim().is_empty() && !line.starts_with("note: "));
-    line.map_or_else(|| "TexLab stopped.".into(), |line| format!("TexLab stopped. It said: {line}"))
+    line.map_or_else(|| format!("{name} stopped."), |line| format!("{name} stopped. It said: {line}"))
 }
 
 /// Whether an answer is about one place in the text.
@@ -762,15 +890,15 @@ fn end(server: Option<Server>) {
 
 #[cfg(test)]
 mod tests {
-    use super::why_it_stopped;
+    use super::*;
 
     #[test]
     fn the_reason_is_what_the_program_said_and_not_a_hint_for_its_makers() {
         let said = "thread 'main' (7) panicked at crates\\texlab\\src\\util\\to_proto.rs:22:44:\nvalid URL: ParseError { index: 85, \
                     kind: UnexpectedChar }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace";
-        assert!(why_it_stopped(said).contains("[, ] or ^"));
+        assert!(why_it_stopped(Program::TexLab, said).contains("[, ] or ^"));
         let other = said.replace("valid URL: ParseError { index: 85, kind: UnexpectedChar }", "out of ideas");
-        assert_eq!(why_it_stopped(&other), "TexLab stopped. It said: out of ideas");
-        assert_eq!(why_it_stopped(""), "TexLab stopped.");
+        assert_eq!(why_it_stopped(Program::TexLab, &other), "TexLab stopped. It said: out of ideas");
+        assert_eq!(why_it_stopped(Program::Tinymist, ""), "Tinymist stopped.");
     }
 }

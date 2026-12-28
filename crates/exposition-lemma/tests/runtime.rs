@@ -419,7 +419,14 @@ fn both_processes_want_the_same_build_and_one_makes_it() {
     let hash = bench.state.save_edit(&edit, || files::save(&bench.paper, &text, file.bom, file.hash)).unwrap();
     window.to.send(&ToLemma::Applied { run: run.clone(), result: Applied::Saved }).unwrap();
     let engine = Engine::new(toolchain, State::open(bench.state.folder()).unwrap(), &bench.paper);
-    let job = Job { revision: 1, path: bench.paper.clone(), source: Arc::from(text), hash, effort: Effort::Known };
+    let job = Job {
+        revision: 1,
+        path: bench.paper.clone(),
+        source: Arc::from(text),
+        hash,
+        effort: Effort::Known,
+        texts: Vec::new(),
+    };
     assert!(matches!(engine.run(&job, &CancelFlag::default()), Outcome::Built(_)));
     let run = bench.ended(&run);
     assert_eq!((run.end, run.check), (Some(End::Corrected), Some(Check::Built)));

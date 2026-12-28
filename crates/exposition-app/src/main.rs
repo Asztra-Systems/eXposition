@@ -16,7 +16,6 @@ mod frame;
 mod glow;
 mod hover;
 mod infoview;
-mod latex_style;
 mod layout;
 mod lean;
 mod lean_editor;
@@ -28,6 +27,7 @@ mod manuscript;
 mod mascot;
 mod menu;
 mod motion;
+mod names;
 mod opening;
 mod output;
 mod over;
@@ -48,12 +48,12 @@ mod session;
 mod settings;
 mod shell;
 mod source;
+mod source_style;
 mod sources;
 #[cfg(debug_assertions)]
 mod staged;
 mod start;
 mod statements;
-mod texlab;
 mod theme;
 mod tiles;
 mod tracking;
@@ -71,7 +71,7 @@ use floem::Application;
 use floem::kurbo::Point;
 use floem::window::{Icon, RgbaIcon, WindowConfig, WindowsCornerPreference};
 
-const USAGE: &str = "Usage: exposition [FOLDER | PAPER.tex | PAPER.pdf | FILE.lean | --demo | --fresh-demo]
+const USAGE: &str = "Usage: exposition [FOLDER | PAPER.tex | PAPER.typ | PAPER.pdf | FILE.lean | --demo | --fresh-demo]
 
 Without an argument, the window begins with a new paper, a folder or a file to open, and the projects opened before. A PDF
 is opened for reading and nothing else. --demo opens the working copy of the sample paper as it was left, and --fresh-demo

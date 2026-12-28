@@ -27,6 +27,12 @@ impl std::fmt::Debug for ContentHash {
     }
 }
 
+impl From<[u8; 32]> for ContentHash {
+    fn from(hash: [u8; 32]) -> Self {
+        Self(hash)
+    }
+}
+
 /// All of it, in hexadecimal. This is how it is written down.
 impl std::fmt::Display for ContentHash {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

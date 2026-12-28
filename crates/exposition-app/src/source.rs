@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::file::{OpenFile, SaveState};
 use crate::glow::Glow;
-use crate::latex_style::LatexStyle;
 use crate::popup;
 use crate::shell::Shell;
+use crate::source_style::SourceStyle;
 use crate::theme;
 use crate::undo;
 use crate::widgets::{Emphasis, button, icon, keep_caret, maybe};
@@ -64,7 +64,7 @@ pub fn is_there(editor: &Editor) -> bool {
 /// An open file with its one editor.
 pub struct SourceView {
     pub file: Rc<OpenFile>,
-    /// Its new name can make LaTeX of a note.
+    /// Its new name can make a manuscript of a note.
     pub kind: RwSignal<Kind>,
     editor: RefCell<Option<Editor>>,
     place: Rc<Place>,
@@ -464,7 +464,7 @@ pub fn view(shell: &Rc<Shell>, source: Rc<SourceView>, shown: Memo<bool>) -> imp
 
 fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
     let (file, kind) = (source.file.clone(), source.kind);
-    let is_tex = kind.get_untracked() == Kind::Tex;
+    let language = kind.get_untracked();
     let keys = KeypressMap::default();
     let undone = source.writing.clone();
     let editor = TextEditor::with_key_handler("", move |editor, pressed: &KeypressKey| {
@@ -483,7 +483,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
         executed
     })
     .use_doc(file.document())
-    .styling(LatexStyle::new(file.document(), is_tex))
+    .styling(SourceStyle::new(file.document(), language))
     .editor_style(|s| {
         s.gutter_dim_color(theme::subtle())
             .gutter_accent_color(theme::text())
@@ -502,7 +502,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
     source.begin(editor.editor());
     let document = file.document();
     source.place.keep(editor.editor().clone(), &document, shown);
-    let styling = move || Rc::new(LatexStyle::new(document.clone(), kind.get_untracked() == Kind::Tex));
+    let styling = move || Rc::new(SourceStyle::new(document.clone(), kind.get_untracked()));
     let (named, place, again) = (editor.editor().clone(), source.place.clone(), styling.clone());
     Effect::new(move |before| {
         let now = kind.get();
@@ -538,7 +538,11 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
     let (moved, left) = (source.writing.clone(), source.writing.clone());
     let (shell, clicked) = (shell.clone(), source.clone());
     let editor = keep_caret(editor)
-        .accessible_label(if is_tex { "LaTeX source" } else { "Text" })
+        .accessible_label(match language {
+            Kind::Tex => "LaTeX source",
+            Kind::Typst => "Typst source",
+            _ => "Text",
+        })
         .on_event_cont(listener::PointerMove, move |_, e| {
             moved.pointer_moved(e.current.logical_point(), !e.current.buttons.is_empty());
         })
@@ -552,7 +556,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
                 // The caret goes there first.
                 Timer::next_frame(move || shell.source_menu(&clicked, at));
             } else if e.state.modifiers == Modifiers::CONTROL
-                && clicked.kind.get_untracked() == Kind::Tex
+                && clicked.kind.get_untracked().is_manuscript()
                 && let Some(offset) = clicked.writing.offset_at(point)
             {
                 shell.follow_name(&clicked, offset);

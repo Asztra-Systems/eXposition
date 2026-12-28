@@ -1,8 +1,8 @@
-//! The conversation with one TexLab: which texts it has, at which revision, what
+//! The conversation with one server: which texts it has, at which revision, what
 //! was asked, and which answers still count.
 //!
-//! TexLab reads the files of a project from the disk by itself, and takes the
-//! text of an open file from here only. It numbers its answers and not what
+//! It reads the files of a project from the disk by itself, and takes the text of
+//! an open file from here only. It numbers its answers and not what
 //! they are about, so an answer about a text that has changed since is dropped
 //! here. Places are in the protocol's lines and UTF-16 units: only who has the
 //! text of a file can say which bytes they are.
@@ -10,18 +10,17 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::{Program, is_bibliography};
 use crate::changes::Splice;
 use crate::lean::frames;
 use crate::lean::positions::{self, Lines, Position, Span};
 use crate::lean::uri::{path_to_url, same_path, uri_to_path};
-use crate::project::Kind;
 use crate::server::{Inbox, Said, Server, hold};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +55,8 @@ pub struct Suggestion {
     pub detail: String,
     /// What takes the place of `span`.
     pub text: String,
+    /// Where the caret goes in that text, if not after it.
+    pub caret: Option<usize>,
     pub span: Span,
     /// What to send back for more about it, if there is more.
     pub more: Option<Value>,
@@ -110,7 +111,7 @@ impl Said for Incoming {
 #[derive(Debug, PartialEq)]
 pub enum News {
     Ready(String),
-    /// Without a reply, the text has changed since or TexLab refused.
+    /// Without a reply, the text has changed since or the server refused.
     Answer(i64, Option<Reply>),
     Problems(PathBuf, Vec<Problem>),
     Ended(String),
@@ -129,6 +130,7 @@ struct Asked {
 }
 
 pub struct Session {
+    program: Program,
     to: mpsc::Sender<Vec<u8>>,
     expected: Arc<Mutex<HashMap<i64, Query>>>,
     inbox: Inbox<Incoming>,
@@ -142,48 +144,37 @@ pub struct Session {
 
 const INITIALIZE: i64 = 0;
 
-/// Whether TexLab knows the language of a file.
-pub fn is_known(path: &Path) -> bool {
-    Kind::of(path) == Kind::Tex || is_bibliography(path)
-}
-
-fn is_bibliography(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("bib"))
-}
-
-/// TexLab does not see a command that nothing at all follows, so every text has
-/// one more line for it.
-fn sent(text: &str) -> String {
-    format!("{text}\n")
+/// The text as a program gets it. TexLab does not see a command that nothing at all
+/// follows, so every text has one more line for it.
+fn sent(program: Program, text: &str) -> String {
+    match program {
+        Program::TexLab => format!("{text}\n"),
+        Program::Tinymist => text.to_owned(),
+    }
 }
 
 impl Session {
     /// Start the program for a project. `wake` is called on another thread
     /// whenever there is news.
-    pub fn start(program: &Path, root: &Path, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let mut command = Command::new(program);
-        // A process keeps the folder it is in from being renamed.
-        command.current_dir(program.parent().unwrap_or(root));
-        // It would ask a TeX distribution for every file it has, and look for a
-        // previewer. Without a PATH it answers from the project alone.
-        let system = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32"));
-        command.env("PATH", system.unwrap_or_default());
+    pub fn start(program: Program, path: &Path, root: &Path, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let expected: Arc<Mutex<HashMap<i64, Query>>> = Arc::default();
         let inbox = Inbox::new(wake);
         let asked = expected.clone();
-        let (server, to) = Server::start(command, inbox.clone(), move |body| decode(body, &asked))?;
-        let mut session = Self::over(root, to, expected, inbox);
+        let (server, to) = Server::start(program.command(path, root), inbox.clone(), move |body| decode(body, &asked))?;
+        let mut session = Self::over(program, root, to, expected, inbox);
         session.server = Some(server);
         Ok(session)
     }
 
     fn over(
+        program: Program,
         root: &Path,
         to: mpsc::Sender<Vec<u8>>,
         expected: Arc<Mutex<HashMap<i64, Query>>>,
         inbox: Inbox<Incoming>,
     ) -> Self {
         let session = Self {
+            program,
             to,
             expected,
             inbox,
@@ -202,6 +193,7 @@ impl Session {
                 "clientInfo": { "name": "eXposition Native", "version": env!("CARGO_PKG_VERSION") },
                 "rootUri": url,
                 "workspaceFolders": [{ "uri": url, "name": "project" }],
+                "initializationOptions": program.options(),
                 "capabilities": {
                     "textDocument": {
                         "definition": { "linkSupport": true },
@@ -258,7 +250,7 @@ impl Session {
         self.files.keys().cloned().collect()
     }
 
-    /// See to it that TexLab has this text for a file. The version grows with
+    /// See to it that the server has this text for a file. The version grows with
     /// every edit.
     pub fn hold(&mut self, path: &Path, text: &str, version: i64) {
         if self.files.get(path).is_some_and(|file| file.version == version && file.text == text) {
@@ -267,9 +259,13 @@ impl Session {
         if self.has(path) {
             self.close(path);
         }
-        let language = if is_bibliography(path) { "bibtex" } else { "latex" };
-        let document =
-            json!({ "uri": path_to_url(path), "languageId": language, "version": version, "text": sent(text) });
+        let language = match self.program {
+            Program::Tinymist => "typst",
+            Program::TexLab if is_bibliography(path) => "bibtex",
+            Program::TexLab => "latex",
+        };
+        let sent = sent(self.program, text);
+        let document = json!({ "uri": path_to_url(path), "languageId": language, "version": version, "text": sent });
         self.tell("textDocument/didOpen", json!({ "textDocument": document }));
         self.files.insert(path.to_path_buf(), File { version, text: text.to_owned() });
     }
@@ -277,14 +273,14 @@ impl Session {
     /// Pass an edit on. `splices` made `after` out of the text so far.
     pub fn change(&mut self, path: &Path, splices: &[Splice], after: &str, version: i64) {
         let Some(file) = self.files.get_mut(path) else { return };
-        let changes = positions::content_changes(&sent(&file.text), &sent(after), splices);
+        let changes = positions::content_changes(&sent(self.program, &file.text), &sent(self.program, after), splices);
         file.version = version;
         after.clone_into(&mut file.text);
         let document = json!({ "uri": path_to_url(path), "version": version });
         self.tell("textDocument/didChange", json!({ "textDocument": document, "contentChanges": changes }));
     }
 
-    /// Give a file back to the disk, which TexLab reads again.
+    /// Give a file back to the disk, which is read again.
     pub fn close(&mut self, path: &Path) {
         if self.files.remove(path).is_some() {
             self.tell("textDocument/didClose", json!({ "textDocument": { "uri": path_to_url(path) } }));
@@ -319,7 +315,8 @@ impl Session {
         let document = json!({ "uri": path_to_url(path) });
         let (method, params) = match query {
             Query::Suggestions => {
-                ("textDocument/completion", json!({ "textDocument": document, "position": position }))
+                let asked = json!({ "triggerKind": 1 });
+                ("textDocument/completion", json!({ "textDocument": document, "position": position, "context": asked }))
             }
             Query::Details(item) => ("completionItem/resolve", item),
             Query::Definition => ("textDocument/definition", json!({ "textDocument": document, "position": position })),
@@ -356,6 +353,8 @@ impl Session {
                 let version = self.files.get(&asked.file).map(|file| file.version);
                 News::Answer(id, reply.filter(|_| version == asked.version))
             }
+            // They would come without a build, and be about less than one says.
+            Incoming::Problems(..) if self.program == Program::Tinymist => return None,
             Incoming::Problems(path, problems) => {
                 let path = self.files.keys().find(|open| same_path(open, &path))?.clone();
                 News::Problems(path, problems)
@@ -376,12 +375,14 @@ impl Session {
 
 fn decode(body: &[u8], expected: &Mutex<HashMap<i64, Query>>) -> serde_json::Result<Option<Incoming>> {
     let envelope: Envelope = serde_json::from_slice(body)?;
-    Ok(match (envelope.method.as_deref(), envelope.id.and_then(|id| id.as_i64())) {
+    let number = envelope.id.as_ref().and_then(Value::as_i64);
+    Ok(match (envelope.method.as_deref(), number) {
         (Some("textDocument/publishDiagnostics"), _) => {
             let published: Published = serde_json::from_value(envelope.params)?;
             let problems = published.diagnostics.into_iter().filter_map(Diagnostic::read).collect();
             uri_to_path(&published.uri).map(|path| Incoming::Problems(path, problems))
         }
+        // What it asks itself is answered where it is read.
         (Some(_), _) | (None, None) => None,
         (None, Some(INITIALIZE)) => {
             let version = envelope.result["serverInfo"]["version"].as_str().unwrap_or_default();
@@ -417,7 +418,10 @@ fn answer(query: &Query, result: Value) -> serde_json::Result<Reply> {
             let place = |found: Location| Some(Place { file: uri_to_path(&found.uri)?, span: found.range });
             Reply::Places(found.into_iter().filter_map(place).collect())
         }
-        Query::Hover => Reply::Hover(markdown(&result["contents"])),
+        Query::Hover => {
+            let said = markdown(&result["contents"]).map(|said| in_short(&said));
+            Reply::Hover(said.filter(|said| !said.is_empty()))
+        }
         Query::Symbols => {
             let symbols = serde_json::from_value::<Option<Vec<DocumentSymbol>>>(result)?.unwrap_or_default();
             Reply::Symbols(symbols.into_iter().map(DocumentSymbol::read).collect())
@@ -433,7 +437,55 @@ fn answer(query: &Query, result: Value) -> serde_json::Result<Reply> {
 fn markdown(contents: &Value) -> Option<String> {
     let text = contents.as_str().or_else(|| contents["value"].as_str())?.trim();
     // Pictures of symbols come as text of their own.
-    (!text.is_empty() && !text.contains("data:image")).then(|| upright(text))
+    (!text.is_empty() && !text.contains("data:image")).then(|| upright(&unlinked(text)))
+}
+
+/// The same text with what its links are called, and not where they lead.
+fn unlinked(text: &str) -> String {
+    let (mut kept, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(middle) = rest.find("](http") {
+        let (Some(open), Some(length)) = (rest[..middle].rfind('['), rest[middle..].find(')')) else { break };
+        kept.push_str(&rest[..open]);
+        kept.push_str(&rest[open + 1..middle]);
+        rest = &rest[middle + length + 1..];
+    }
+    kept + rest
+}
+
+/// What Tinymist says of a name, up to where its manual goes into details.
+fn in_short(said: &str) -> String {
+    const VALUES: &str = "### Sampled Values";
+    let (mut kept, mut is_code) = (Vec::new(), false);
+    for line in said.lines() {
+        if line.starts_with("```") {
+            is_code = !is_code;
+        } else if line == VALUES {
+            continue;
+        } else if !is_code && line.starts_with('#') {
+            break;
+        }
+        kept.push(line);
+    }
+    let kept = kept.join("\n");
+    let kept = kept.trim_end();
+    kept.strip_suffix("---").unwrap_or(kept).trim_end().to_owned()
+}
+
+/// A text with places to fill in, such as `image(${1:})`: what it is without them,
+/// and where the first one is.
+fn filled_in(snippet: &str) -> (String, Option<usize>) {
+    let (mut text, mut caret, mut rest) = (String::with_capacity(snippet.len()), None, snippet);
+    while let Some(open) = rest.find("${") {
+        let Some(length) = rest[open..].find('}') else { break };
+        text.push_str(&rest[..open]);
+        caret.get_or_insert(text.len());
+        let inside = &rest[open + 2..open + length];
+        text.push_str(inside.split_once(':').map_or("", |(_, usual)| usual));
+        rest = &rest[open + length + 1..];
+    }
+    text.push_str(rest);
+    let caret = caret.filter(|caret| *caret < text.len());
+    (text, caret)
 }
 
 /// The same text without the stars around the name of a journal. The one in
@@ -460,19 +512,29 @@ fn upright(text: &str) -> String {
 }
 
 fn suggestion(mut item: Value) -> Option<Suggestion> {
+    const SNIPPET: u64 = 2;
     let edit = &item["textEdit"];
     let text = edit["newText"].as_str()?.to_owned();
+    let is_snippet = item["insertTextFormat"].as_u64() == Some(SNIPPET);
+    let (text, caret) = if is_snippet { filled_in(&text) } else { (text, None) };
     let span: Span = serde_json::from_value(edit["range"].clone()).ok()?;
-    let label = item["label"].as_str()?.to_owned();
+    let mut label = item["label"].as_str()?.to_owned();
+    // What Tinymist calls `figure.paren` is a call with its brackets.
+    for (name, brackets) in [(".paren", "()"), (".bracket", "[]")] {
+        if let Some(called) = label.strip_suffix(name).filter(|_| is_snippet) {
+            label = format!("{called}{brackets}");
+        }
+    }
     // An entry of a bibliography says who wrote what in what it is found by.
     let is_citation = !item["data"]["citation"].is_null();
     let found_by = item["filterText"].as_str().unwrap_or_default().trim_start_matches(label.as_str()).trim();
     let entry = found_by.split_once(' ').filter(|(kind, _)| kind.starts_with('@')).map_or(found_by, |(_, rest)| rest);
-    let detail = if is_citation { entry } else { item["detail"].as_str().unwrap_or_default() }.to_owned();
+    let short = item["labelDetails"]["description"].as_str().or_else(|| item["detail"].as_str()).unwrap_or_default();
+    let detail = if is_citation { entry } else { short.lines().next().unwrap_or_default() }.to_owned();
     if let Some(item) = item.as_object_mut() {
         item.remove("documentation");
     }
-    Some(Suggestion { label, detail, text, span, more: is_citation.then_some(item) })
+    Some(Suggestion { label, detail, text, caret, span, more: is_citation.then_some(item) })
 }
 
 #[derive(Deserialize)]
@@ -577,8 +639,12 @@ mod tests {
     use super::*;
 
     fn session() -> (Session, mpsc::Receiver<Vec<u8>>) {
+        session_with(Program::TexLab)
+    }
+
+    fn session_with(program: Program) -> (Session, mpsc::Receiver<Vec<u8>>) {
         let (to, sent) = mpsc::channel();
-        let mut session = Session::over(Path::new(ROOT), to, Arc::default(), Inbox::new(|| {}));
+        let mut session = Session::over(program, Path::new(ROOT), to, Arc::default(), Inbox::new(|| {}));
         session.hear(Incoming::Ready("5".into()));
         (session, sent)
     }
@@ -655,6 +721,35 @@ mod tests {
         assert_eq!(found[1].detail, "Rudin, Walter Principles 1976");
         assert!(found[1].more.as_ref().unwrap()["data"]["citation"]["key"] == "rudin1976");
         assert_eq!(reply(&Query::Suggestions, "null"), Reply::Suggestions(Vec::new()));
+    }
+
+    #[test]
+    fn what_is_to_be_filled_in_is_where_the_caret_goes() {
+        assert_eq!(filled_in("image(${1:})"), ("image()".into(), Some(6)));
+        assert_eq!(filled_in("func()${1:}"), ("func()".into(), None));
+        assert_eq!(filled_in("(${1:1, 2, 3})"), ("(1, 2, 3)".into(), Some(1)));
+        assert_eq!(filled_in("alpha"), ("alpha".into(), None));
+    }
+
+    #[test]
+    fn tinymist_says_nothing_of_problems() {
+        let (mut session, sent) = session_with(Program::Tinymist);
+        let path = Path::new(ROOT).join("a.typ");
+        session.hold(&path, "= A", 3);
+        let asked = r#"{"jsonrpc": "2.0", "id": "x", "method": "workspace/configuration", "params": {}}"#;
+        assert!(decode(asked.as_bytes(), &Mutex::default()).unwrap().is_none());
+        assert_eq!(session.hear(Incoming::Problems(path, Vec::new())), None);
+        let messages = messages(&sent);
+        let document = &messages.last().unwrap()["params"]["textDocument"];
+        assert_eq!((document["languageId"].as_str(), document["text"].as_str()), (Some("typst"), Some("= A")));
+        assert_eq!(messages[0]["params"]["initializationOptions"]["syntaxOnly"], "enable");
+    }
+
+    #[test]
+    fn a_manual_is_told_in_short() {
+        let said = "```typc\nlet f(a: any) = block;\n```\n\n---\n\nWith a [name](https://typst.app/x).\n\n# Positional Parameters\n\n## a";
+        assert_eq!(in_short(&unlinked(said)), "```typc\nlet f(a: any) = block;\n```\n\n---\n\nWith a name.");
+        assert_eq!(in_short("### Sampled Values\n```typc\n1\n```\n\n---\n"), "```typc\n1\n```");
     }
 
     #[test]

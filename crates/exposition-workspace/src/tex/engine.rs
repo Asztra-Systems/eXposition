@@ -53,6 +53,29 @@ pub struct Job {
     /// The bytes on disk that hold this revision.
     pub hash: ContentHash,
     pub effort: Effort,
+    /// The files that are open, as they are on the screen, for who typesets that.
+    /// LaTeX reads what is saved.
+    pub texts: Vec<Source>,
+}
+
+/// Makes the pages of one paper, one job at a time.
+pub trait Typesetter: Send + Sync {
+    /// The pages of a job, typeset now unless they are there already, with a number
+    /// to compare with [`Self::newest`].
+    fn run_numbered(&self, job: &Job, cancel: &CancelFlag) -> (Outcome, Option<i64>);
+    /// The number of the newest build, if it was of this job and every file it read
+    /// is still as it was. Nothing is typeset to find out.
+    fn newest(&self, job: &Job) -> Option<i64>;
+    /// The pages of the last good build, for a paper that was opened while it
+    /// cannot be typeset.
+    fn last_good(&self, job: &Job, cancel: &CancelFlag) -> Option<Arc<Build>>;
+    /// The pages of a job to be taken away, or nothing if it was cancelled or if
+    /// the paper kept changing.
+    fn take(&self, job: &Job, cancel: &CancelFlag) -> io::Result<Option<Taken>>;
+    /// Everything that the programs of the newest build said.
+    fn said(&self, job: &Job) -> String;
+    /// Let go of what is only there to be quick the next time.
+    fn rest(&self) {}
 }
 
 /// How much of what is there already may be used.
@@ -89,7 +112,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    fn new(severity: Severity, message: impl Into<String>) -> Self {
+    pub(crate) fn new(severity: Severity, message: impl Into<String>) -> Self {
         let message = message.into();
         Self { severity, message, file: None, line: None, context: None, place: None, is_unresolved: false }
     }
@@ -102,6 +125,9 @@ pub struct Place {
     /// Of the whole file.
     pub hash: ContentHash,
     pub offset: usize,
+    /// How much of the text it is about, if that is known.
+    #[serde(default)]
+    pub length: usize,
 }
 
 /// One file as it was compiled.
@@ -131,6 +157,17 @@ pub struct Build {
     pub detached: bool,
 }
 
+impl Build {
+    /// Pages from before the paper was opened.
+    pub(crate) fn detached(bytes: Vec<u8>, revision: u64, started: Instant, cancel: &CancelFlag) -> Option<Self> {
+        let document = PdfDocument::open(bytes).ok()?;
+        let synctex = SyncTex::default();
+        let pages = map_pages(&document, &synctex, &SourceSet::new([], &synctex, |_| None), cancel).ok()??;
+        let elapsed = started.elapsed();
+        Some(Self { revision, sources: Vec::new(), document, pages, warnings: Vec::new(), elapsed, detached: true })
+    }
+}
+
 pub enum Outcome {
     Built(Arc<Build>),
     Failed(Vec<Diagnostic>),
@@ -150,7 +187,8 @@ pub struct Taken {
     pub inputs: Vec<Input>,
     /// Of the main document that this is about.
     pub main: ContentHash,
-    pub compiler: Compiler,
+    /// For a paper that several compilers could be asked for.
+    pub compiler: Option<Compiler>,
 }
 
 /// Stops a running build from another thread.
@@ -259,12 +297,6 @@ impl Engine {
         self.run_numbered(job, cancel).0
     }
 
-    /// The same with the number of the build that this is the outcome of, to
-    /// compare with [`Engine::newest`].
-    pub fn run_numbered(&self, job: &Job, cancel: &CancelFlag) -> (Outcome, Option<i64>) {
-        self.pages(job, cancel).unwrap_or_else(|error| (Outcome::Failed(vec![trouble(&error)]), None))
-    }
-
     /// Only how a job compiles, for someone who does not look at the pages.
     pub fn check(&self, job: &Job, cancel: &CancelFlag) -> BuildOutcome {
         match self.settle(job, cancel) {
@@ -273,52 +305,9 @@ impl Engine {
         }
     }
 
-    /// The number of the newest build, if it was of this job and every file it
-    /// read is still as it was. Nothing is compiled to find out.
-    pub fn newest(&self, job: &Job) -> Option<i64> {
-        let identity = self.identity(self.compiler(&job.source));
-        Some(self.state.known_build(&self.paper, job.hash, &identity).ok()??.number)
-    }
-
     /// Whether there is nothing to compile.
     pub fn is_current(&self, job: &Job) -> bool {
         self.newest(job).is_some()
-    }
-
-    /// The pages of a job to be taken away, or nothing if it was cancelled or if
-    /// the paper kept changing. Compiled now unless they are there already.
-    pub fn take(&self, job: &Job, cancel: &CancelFlag) -> io::Result<Option<Taken>> {
-        let compiler = self.compiler(&job.source);
-        let settled = self.settle(job, cancel)?;
-        let mut inputs = settled.inputs;
-        let read = |path: &Path| crate::files::retry(|| fs::read(path));
-        let (pages, errors, warnings) = match settled.outcome {
-            BuildOutcome::Built { warnings } => (Some(read(&self.file(job, "pdf"))?), Vec::new(), warnings),
-            BuildOutcome::Failed(errors) => {
-                let known = self.state.last_good_inputs(&self.paper).map_err(io::Error::other)?;
-                let is_new = |input: &Input| inputs.iter().all(|other| plain(other.path()) != plain(input.path()));
-                let more: Vec<Input> = known.iter().map(|input| Input::of(input.path())).filter(is_new).collect();
-                inputs.extend(more);
-                let kept = self.good().join(self.file(job, "pdf").file_name().unwrap_or_default());
-                (read(&kept).ok(), errors, Vec::new())
-            }
-            BuildOutcome::Discarded => return Ok(None),
-        };
-        // One that LaTeX found beside the paper is made again by whoever compiles it.
-        let is_left = |path: &Path| path.extension().is_some_and(|kind| LEFTOVERS.iter().any(|known| kind == *known));
-        inputs.retain(|input| input.is_there() && !is_left(input.path()));
-        Ok(Some(Taken { pages, errors, warnings, inputs, main: job.hash, compiler }))
-    }
-
-    /// Everything that the programs of the newest build said.
-    pub fn said(&self, job: &Job) -> String {
-        let parts = [self.output.join(SAID), self.file(job, "blg"), self.file(job, "log")];
-        let parts = parts.iter().filter_map(|path| {
-            let text = fs::read(path).ok()?;
-            let name = path.file_name()?.to_string_lossy();
-            Some(format!("── {name} ──\n\n{}\n", String::from_utf8_lossy(&text).replace('\r', "")))
-        });
-        parts.collect::<Vec<_>>().join("\n")
     }
 
     fn pages(&self, job: &Job, cancel: &CancelFlag) -> io::Result<(Outcome, Option<i64>)> {
@@ -365,28 +354,6 @@ impl Engine {
             return Ok((Outcome::Built(Arc::new(build)), settled.number));
         }
         Ok(discarded)
-    }
-
-    /// The pages of the last good build, for a paper that was opened while it
-    /// does not compile.
-    pub fn last_good(&self, job: &Job, cancel: &CancelFlag) -> Option<Arc<Build>> {
-        let started = Instant::now();
-        let kept = self.good().join(self.file(job, "pdf").file_name()?);
-        let lock = Lock::wait(&self.state.build_lock(&self.paper), || cancel.is_cancelled()).ok()??;
-        let bytes = fs::read(kept).ok()?;
-        drop(lock);
-        let pdf = PdfDocument::open(bytes).ok()?;
-        let synctex = SyncTex::default();
-        let pages = map_pages(&pdf, &synctex, &SourceSet::new([], &synctex, |_| None), cancel).ok()??;
-        Some(Arc::new(Build {
-            revision: job.revision,
-            sources: Vec::new(),
-            document: pdf,
-            pages,
-            warnings: Vec::new(),
-            elapsed: started.elapsed(),
-            detached: true,
-        }))
     }
 
     fn file(&self, job: &Job, extension: &str) -> PathBuf {
@@ -828,6 +795,59 @@ impl Engine {
     }
 }
 
+impl Typesetter for Engine {
+    fn run_numbered(&self, job: &Job, cancel: &CancelFlag) -> (Outcome, Option<i64>) {
+        self.pages(job, cancel).unwrap_or_else(|error| (Outcome::Failed(vec![trouble(&error)]), None))
+    }
+
+    fn newest(&self, job: &Job) -> Option<i64> {
+        let identity = self.identity(self.compiler(&job.source));
+        Some(self.state.known_build(&self.paper, job.hash, &identity).ok()??.number)
+    }
+
+    fn last_good(&self, job: &Job, cancel: &CancelFlag) -> Option<Arc<Build>> {
+        let started = Instant::now();
+        let kept = self.good().join(self.file(job, "pdf").file_name()?);
+        let lock = Lock::wait(&self.state.build_lock(&self.paper), || cancel.is_cancelled()).ok()??;
+        let bytes = fs::read(kept).ok()?;
+        drop(lock);
+        Build::detached(bytes, job.revision, started, cancel).map(Arc::new)
+    }
+
+    fn take(&self, job: &Job, cancel: &CancelFlag) -> io::Result<Option<Taken>> {
+        let compiler = self.compiler(&job.source);
+        let settled = self.settle(job, cancel)?;
+        let mut inputs = settled.inputs;
+        let read = |path: &Path| crate::files::retry(|| fs::read(path));
+        let (pages, errors, warnings) = match settled.outcome {
+            BuildOutcome::Built { warnings } => (Some(read(&self.file(job, "pdf"))?), Vec::new(), warnings),
+            BuildOutcome::Failed(errors) => {
+                let known = self.state.last_good_inputs(&self.paper).map_err(io::Error::other)?;
+                let is_new = |input: &Input| inputs.iter().all(|other| plain(other.path()) != plain(input.path()));
+                let more: Vec<Input> = known.iter().map(|input| Input::of(input.path())).filter(is_new).collect();
+                inputs.extend(more);
+                let kept = self.good().join(self.file(job, "pdf").file_name().unwrap_or_default());
+                (read(&kept).ok(), errors, Vec::new())
+            }
+            BuildOutcome::Discarded => return Ok(None),
+        };
+        // One that LaTeX found beside the paper is made again by whoever compiles it.
+        let is_left = |path: &Path| path.extension().is_some_and(|kind| LEFTOVERS.iter().any(|known| kind == *known));
+        inputs.retain(|input| input.is_there() && !is_left(input.path()));
+        Ok(Some(Taken { pages, errors, warnings, inputs, main: job.hash, compiler: Some(compiler) }))
+    }
+
+    fn said(&self, job: &Job) -> String {
+        let parts = [self.output.join(SAID), self.file(job, "blg"), self.file(job, "log")];
+        let parts = parts.iter().filter_map(|path| {
+            let text = fs::read(path).ok()?;
+            let name = path.file_name()?.to_string_lossy();
+            Some(format!("── {name} ──\n\n{}\n", String::from_utf8_lossy(&text).replace('\r', "")))
+        });
+        parts.collect::<Vec<_>>().join("\n")
+    }
+}
+
 /// Whether an error is certainly about what the author wrote, and not about a file
 /// that an earlier run left behind.
 fn is_in_the_text(error: &Diagnostic) -> bool {
@@ -892,7 +912,7 @@ fn located(mut messages: Vec<Diagnostic>, job: &Job, inputs: &[Input]) -> Vec<Di
         };
         if let Some((hash, text)) = texts.entry(path.clone()).or_insert_with(read) {
             let before = text.split_inclusive('\n').take(line.saturating_sub(1) as usize);
-            message.place = Some(Place { hash: *hash, offset: before.map(str::len).sum() });
+            message.place = Some(Place { hash: *hash, offset: before.map(str::len).sum(), length: 0 });
         }
     }
     messages
@@ -973,7 +993,7 @@ fn copy_references(from: Option<&Path>, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn trouble(error: &io::Error) -> Diagnostic {
+pub(crate) fn trouble(error: &io::Error) -> Diagnostic {
     Diagnostic::new(Severity::Error, format!("The paper could not be compiled: {error}"))
 }
 

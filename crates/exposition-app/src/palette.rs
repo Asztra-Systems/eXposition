@@ -109,11 +109,10 @@ impl Shell {
                     folders.filter(|folder| !is_here(folder) && !project::is_within(path, &folder.path)).collect()
                 }
                 Purpose::Main => {
-                    let is_tex = |entry: &Entry| entry.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tex"));
-                    let tex: Vec<Entry> = entries.filter(is_tex).collect();
-                    let documents: Vec<Entry> =
-                        tex.iter().filter(|entry| project::is_document(&entry.path)).cloned().collect();
-                    if documents.is_empty() { tex } else { documents }
+                    let files: Vec<Entry> = entries.filter(|entry| project::can_be_main(&entry.path)).collect();
+                    let documents = project::documents(files.iter().map(|entry| entry.path.clone()).collect());
+                    let is_one = |entry: &&Entry| documents.contains(&entry.path);
+                    if documents.is_empty() { files } else { files.iter().filter(is_one).cloned().collect() }
                 }
             };
             found(entries.into_iter().map(|entry| Found::new(&root, entry)).collect());
@@ -157,7 +156,7 @@ pub fn view(shell: &Rc<Shell>, palette: &Rc<Palette>) -> impl IntoView + use<> {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             (format!("Move {name} to…"), "No folder is called that. Create it in the file list first.")
         }
-        Purpose::Main => ("Choose the main document".to_owned(), "There is no LaTeX document here."),
+        Purpose::Main => ("Choose the main document".to_owned(), "There is no LaTeX or Typst document here."),
     };
     let input = TextInput::new(palette.query);
     let id: ViewId = input.id();

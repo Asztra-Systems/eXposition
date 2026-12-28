@@ -16,6 +16,7 @@ use exposition_workspace::rehearsal::Hold;
 use exposition_workspace::runs::{Cause, Check, Edit, EditError, End, Plan, Run, Stage, Standing};
 use exposition_workspace::state::{Lock, PaperId};
 use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Toolchain};
+use exposition_workspace::typst;
 use exposition_workspace::wire::{Applied, Ask};
 
 use crate::runtime::Runtime;
@@ -218,6 +219,10 @@ impl Turn<'_> {
 
     /// How the paper compiles as it is saved now.
     fn check(&self) -> Result<Check, End> {
+        if typst::is_document(self.path) {
+            // The window typesets it as soon as it hears of the change.
+            return Ok(Check::Skipped("Lemma does not compile Typst itself.".into()));
+        }
         let Some(toolchain) = Toolchain::discover() else {
             return Ok(Check::Skipped("No LaTeX toolchain was found.".into()));
         };
@@ -225,8 +230,14 @@ impl Turn<'_> {
         for _ in 0..TRIES {
             let file = files::load(self.path).map_err(trouble)?;
             let source = Arc::from(file.text);
-            let job =
-                Job { revision: 0, path: self.path.to_path_buf(), source, hash: file.hash, effort: Effort::Known };
+            let job = Job {
+                revision: 0,
+                path: self.path.to_path_buf(),
+                source,
+                hash: file.hash,
+                effort: Effort::Known,
+                texts: Vec::new(),
+            };
             let outcome = engine.check(&job, &self.cancel);
             self.go_on()?;
             match outcome {

@@ -12,6 +12,7 @@ use super::*;
 mod past;
 mod projects;
 mod typesetting;
+mod typst;
 
 const PAPER: &str = "\\documentclass{article}\n\\begin{document}\nFirst passage.\n\nSecond passage.\n\\end{document}\n";
 

@@ -23,7 +23,7 @@ mod views;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use exposition_workspace::tex::{PagePoint, PageRect, PageSpan};
@@ -43,8 +43,8 @@ use self::history::History;
 pub use self::links::Target;
 use self::peek::Peek;
 pub use self::peek::{Place as Sight, piece};
-pub use self::placement::Spot;
-use self::placement::{Fit, Layout, MARGIN, Placement};
+pub use self::placement::{Fit, Layout, Spot};
+use self::placement::{MARGIN, Placement};
 pub use self::view::{full_view, view};
 pub use self::views::{Views, is_same};
 use crate::glow::Glow;
@@ -87,8 +87,9 @@ pub enum Pointed {
 /// What the owner of a reader adds to it.
 pub trait Host {
     /// A double-click on text. Returns whether that meant something here.
-    /// Otherwise it selects the word.
-    fn double_click(&self, _page: usize, _x: f64, _y: f64) -> bool {
+    /// Otherwise it selects the word. The document is the one that was looked at,
+    /// which may have been followed by another meanwhile.
+    fn double_click(&self, _document: &Document, _page: usize, _x: f64, _y: f64) -> bool {
         false
     }
 
@@ -99,7 +100,7 @@ pub trait Host {
 
     /// Look for what refers to something on the pages. Only asked of who reveals
     /// where a passage comes from.
-    fn find_references(&self, _pointed: &Pointed) {}
+    fn find_references(&self, _document: &Document, _pointed: &Pointed) {}
 
     /// Say what can be done with what is at a point of the window.
     fn open_menu(&self, _pointed: Option<Pointed>, _at: Point) {}
@@ -162,10 +163,21 @@ struct Docked {
 /// should not take for text of the new place.
 struct Followed {
     when: Instant,
+    /// The pages the link was in. New ones can come before the second click.
+    document: Weak<Document>,
     page: usize,
     at: Point,
     /// Whether the view moved.
     has_left: bool,
+}
+
+/// Where the last press was. New pages can come between the two of a double-click,
+/// and the first is the one that was aimed.
+struct Pressed {
+    when: Instant,
+    document: Arc<Document>,
+    page: usize,
+    at: Point,
 }
 
 pub struct Reader {
@@ -202,6 +214,7 @@ pub struct Reader {
     /// The place of a followed link, until its page can be read.
     target: Cell<Option<Target>>,
     followed: RefCell<Option<Followed>>,
+    pressed: RefCell<Option<Pressed>>,
     /// The field in which a page number, a zoom or a phrase is being typed.
     typing: RwSignal<Option<ViewId>>,
 
@@ -278,6 +291,7 @@ impl Reader {
             glow: Glow::new(scope),
             target: Cell::new(None),
             followed: RefCell::default(),
+            pressed: RefCell::default(),
             typing: scope.create_rw_signal(None),
             glide: RefCell::default(),
             pushed: Cell::default(),
@@ -438,7 +452,6 @@ impl Reader {
         let selection = selection.and_then(|(old, span)| host.carry_span(&old.document, &document, span));
         self.glide.replace(None);
         self.target.set(None);
-        self.followed.replace(None);
         Effect::batch(|| {
             self.selection.set(selection);
             self.glow.clear();
@@ -915,7 +928,7 @@ impl Reader {
         let spot = self.spot.get_untracked();
         let shown = self.shown.get_untracked();
         let view = shown.as_ref().and_then(|shown| shown.document.view(spot.page));
-        let slot = view.and_then(|view| view.mapping.glyphs.iter().position(|glyph| glyph.bbox.y0 >= spot.y));
+        let slot = view.and_then(|view| view.glyphs().iter().position(|glyph| glyph.bbox.y0 >= spot.y));
         match (view, slot) {
             (Some(_), None) => PagePoint { page: spot.page + 1, slot: 0 },
             (_, slot) => PagePoint { page: spot.page, slot: slot.unwrap_or(0) },
@@ -1007,14 +1020,21 @@ impl Reader {
         self.touched.set(self.touched.get() + 1);
     }
 
+    /// Where a point of a page is in the window now.
+    #[cfg(test)]
+    pub fn in_window(&self, page: usize, x: f64, y: f64) -> Point {
+        let corner = self.view().expect("it has a view").visual_rect().origin();
+        corner + (self.placement.get_untracked().on_sheet(page, x, y) - self.offset())
+    }
+
     /// Pixels of the screen for one of the layout.
     pub fn scale_of_screen(&self) -> f64 {
         self.device.get_untracked()
     }
 
-    /// Show where the text at a place comes from.
-    pub fn show_source(&self, page: usize, x: f64, y: f64) {
-        self.host().double_click(page, x, y);
+    /// Show where the text at a place of a document comes from.
+    pub fn show_source(&self, document: &Document, page: usize, x: f64, y: f64) {
+        self.host().double_click(document, page, x, y);
     }
 
     /// Give the keyboard to the pages.

@@ -3,8 +3,8 @@
 //!
 //! A number on a page or the place of a link is not a name. It leads to text that
 //! came from a source, and that is in something with a label. The label is looked
-//! up in the source as it is now, and TexLab is asked about it there, whether the
-//! file is open or not.
+//! up in the source as it is now, and [`crate::names`] is asked about it there,
+//! whether the file is open or not.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -12,10 +12,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use exposition_workspace::files;
+use exposition_workspace::language::session::{Place, Query, Reply};
 use exposition_workspace::lean::positions::{Lines, Span};
-use exposition_workspace::tex::statement::{self, Statements};
+use exposition_workspace::markup::{self, Labelled};
+use exposition_workspace::project::Kind;
 use exposition_workspace::tex::{Build, PagePoint, PageSpan, Source, SourceSpan};
-use exposition_workspace::texlab::session::{Place, Query, Reply};
 use floem::kurbo::Point;
 use floem::prelude::*;
 
@@ -69,7 +70,7 @@ pub fn sources_of(document: &Document, build: &Build, pointed: &Pointed) -> Vec<
             let rows =
                 document.span_rects(&PageSpan { end: PagePoint { page, slot: usize::MAX }, start: line.end }, page);
             let Some(last) = rows.iter().take(BELOW).map(|row| row.y1).reduce(f64::max) else { return Vec::new() };
-            let glyphs = &build.pages[page].mapping.glyphs;
+            let glyphs = build.pages[page].glyphs();
             let end = (line.end.slot..glyphs.len()).take_while(|slot| glyphs[*slot].bbox.center().1 < last).last();
             let Some(end) = end else { return Vec::new() };
             // Only the first of it: further on something else may begin.
@@ -93,7 +94,8 @@ fn labels_of(build: &Build, found: &[SourceSpan]) -> Vec<SourceSpan> {
     files.sort_unstable();
     files.dedup();
     for file in files {
-        let statements = Statements::of(&build.sources[file].text);
+        let source = &build.sources[file];
+        let statements = Labelled::of(Kind::of(&source.path), &source.text);
         let mut seen: Option<usize> = None;
         // A selection can be pages long. What it is in shows in fewer places.
         let step = found.len() / 200 + 1;
@@ -114,18 +116,16 @@ fn labels_of(build: &Build, found: &[SourceSpan]) -> Vec<SourceSpan> {
 
 impl Shell {
     /// Look for what refers to the thing that is pointed at on the pages.
-    pub fn find_references_from(self: &Rc<Self>, session: &Rc<Session>, pointed: &Pointed) {
-        let reader = &session.viewer.reader;
-        reader.leave_full();
-        let Some(shown) = reader.shown.get_untracked() else { return };
-        let Some(build) = shown.document.build() else { return };
+    pub fn find_references_from(self: &Rc<Self>, session: &Rc<Session>, document: &Document, pointed: &Pointed) {
+        session.viewer.reader.leave_full();
+        let Some(build) = document.build() else { return };
         if build.detached {
             return session.tell(OLDER);
         }
         if matches!(pointed, Pointed::Link(target) if target.y.is_none()) {
             return session.tell("This link leads to a page and names no place on it.");
         }
-        let found = sources_of(&shown.document, build, pointed);
+        let found = sources_of(document, build, pointed);
         if found.is_empty() {
             return session.tell("This text is generated. It has no source to look up.");
         }
@@ -147,7 +147,8 @@ impl Shell {
     /// place is followed through the edits. In a file that something else wrote,
     /// all of what has the label has to be there as it was.
     fn label_now(&self, typeset: &Source, range: Range<usize>) -> Result<Label, String> {
-        let again = |text: &str| statement::carry(&typeset.text, &range, text);
+        let kind = Kind::of(&typeset.path);
+        let again = |text: &str| markup::carry(kind, &typeset.text, &range, text);
         let (file, text, now) = match self.sources.find(&typeset.path) {
             Some(source) => {
                 let (file, text) = (&source.file, source.file.text());
@@ -169,7 +170,7 @@ impl Shell {
     /// The label that a hit names, if it is still there.
     pub fn label_of(&self, hit: &Hit) -> Option<Label> {
         let file = hit.place.file.clone();
-        let text = self.texlab.text_of(&file).or_else(|| Some(files::load(&file).ok()?.text))?;
+        let text = self.sources.text_of(&file).or_else(|| Some(files::load(&file).ok()?.text))?;
         let range = Lines::of(&text).range(hit.label?);
         (text.get(range.clone())?.trim() == hit.note).then_some(Label { file, text, range })
     }
@@ -187,7 +188,7 @@ impl Shell {
         });
     }
 
-    /// Ask TexLab where a label is used, and list that.
+    /// Ask where a label is used, and list that.
     pub fn look_up(self: &Rc<Self>, session: &Rc<Session>, label: Label) {
         let turn = self.asking.get() + 1;
         self.asking.set(turn);
@@ -212,13 +213,14 @@ impl Shell {
         });
         let (shell, session) = (self.clone(), session.clone());
         let (file, text, start) = (label.file.clone(), label.text.clone(), label.range.start);
-        self.texlab.ask_in(Query::References, &file, Some(text), start, move |reply| {
+        let names = self.names_for(&file).clone();
+        names.clone().ask_in(Query::References, &file, Some(text), start, move |reply| {
             is_answered.set(true);
             if !is_waited_for(&shell) {
                 return;
             }
             let Some(Reply::Places(places)) = reply else {
-                return session.tell(shell.texlab.is_unavailable().unwrap_or_else(|| CHANGED.into()));
+                return session.tell(names.is_unavailable().unwrap_or_else(|| CHANGED.into()));
             };
             // It has to have read the same text: then it knows the label there.
             let lines = Lines::of(&label.text);
@@ -229,7 +231,7 @@ impl Shell {
                 return session.tell(CHANGED);
             }
             let (listing, key, own) = (shell.clone(), label.key().to_owned(), label.file.clone());
-            shell.texlab.map(move |map| {
+            names.map(move |map| {
                 if is_waited_for(&listing) {
                     session.notice.set(None);
                     listing.list_uses(&key, places, &map, &own);
@@ -253,18 +255,21 @@ impl Shell {
                 shell.search_formula(formula.clone());
             });
         }
-        if let Some(pointed) = pointed {
+        // New pages may come while the menu is open. What is chosen is about these.
+        let shown = reader.shown.get_untracked();
+        if let Some((pointed, shown)) = pointed.zip(shown) {
             if let Pointed::Link(target) = pointed {
                 let followed = reader.clone();
                 menu = menu.row(format!("Go to page {}", target.page + 1), "", move |_| _ = followed.follow(target));
             }
-            let asked = session.clone();
-            menu = menu.row("Find references", "Shift+F12", move |shell| shell.find_references_from(&asked, &pointed));
+            let (asked, document) = (session.clone(), shown.document.clone());
+            menu = menu.row("Find references", "Shift+F12", move |shell| {
+                shell.find_references_from(&asked, &document, &pointed);
+            });
             if let Pointed::Text { page, x, y } = pointed {
                 let revealed = session.clone();
                 menu = menu.row("Show source", "", move |_| {
-                    let reader = &revealed.viewer.reader;
-                    reader.show_source(page, x, y);
+                    revealed.viewer.reader.show_source(&shown.document, page, x, y);
                 });
             }
             menu = menu.rule();
@@ -274,11 +279,16 @@ impl Shell {
     }
 }
 
-/// What TexLab does not see as a use, so that a count is not taken for all there is.
-const NOT_LISTED: &str = "Uses through your own commands or \\hyperref are not listed.";
+/// What is not seen as a use, so that a count is not taken for all there is.
+fn not_listed(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Typst => "Uses that your own functions make from a text are not listed.",
+        _ => "Uses through your own commands or \\hyperref are not listed.",
+    }
+}
 
 /// How many uses were found, and in how many files.
-pub fn tally(uses: usize, files: usize, definitions: usize, outside: usize) -> String {
+pub fn tally(kind: Kind, uses: usize, files: usize, definitions: usize, outside: usize) -> String {
     let mut said = match (uses, files) {
         (0, _) => "No references were found in this paper.".to_owned(),
         (1, _) => "1 reference.".to_owned(),
@@ -292,10 +302,11 @@ pub fn tally(uses: usize, files: usize, definitions: usize, outside: usize) -> S
         said.push_str(&format!(" {outside} more outside of this paper."));
     }
     said.push(' ');
-    said.push_str(NOT_LISTED);
+    said.push_str(not_listed(kind));
     said
 }
 
+/// Whether a key in LaTeX or in a bibliography is given there, and not used.
 pub fn is_definition(text: &str, start: usize) -> bool {
     // The label in a bibliography is that of its entry.
     let line = text[..start].rfind('\n').map_or(0, |end| end + 1);
@@ -303,7 +314,7 @@ pub fn is_definition(text: &str, start: usize) -> bool {
     before.ends_with("\\label{") || before.trim_start().starts_with('@')
 }
 
-pub fn is_in(map: &crate::texlab::Map, build: Option<&Build>, path: &Path) -> bool {
+pub fn is_in(map: &crate::names::Map, build: Option<&Build>, path: &Path) -> bool {
     let is_typeset = |build: &Build| build.sources.iter().any(|source| is_same(&source.path, path));
     map.contains(path) || build.is_some_and(is_typeset)
 }
@@ -315,8 +326,8 @@ mod tests {
     #[test]
     fn what_is_counted_is_said_with_what_makes_it_uncertain() {
         let said = |uses, files, definitions, outside| {
-            let said = tally(uses, files, definitions, outside);
-            said.strip_suffix(NOT_LISTED).expect("what is not listed is always said").trim_end().to_owned()
+            let said = tally(Kind::Tex, uses, files, definitions, outside);
+            said.strip_suffix(not_listed(Kind::Tex)).expect("what is not listed is always said").trim_end().to_owned()
         };
         assert_eq!(said(0, 0, 1, 0), "No references were found in this paper.");
         assert_eq!(said(1, 1, 1, 0), "1 reference.");

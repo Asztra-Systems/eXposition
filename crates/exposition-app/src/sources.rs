@@ -15,6 +15,7 @@ use exposition_workspace::changes::Splice;
 use exposition_workspace::files::ContentHash;
 use exposition_workspace::project::{self, Kind};
 use exposition_workspace::state::State;
+use exposition_workspace::tex::Source;
 use floem::prelude::*;
 
 use crate::file::{LAST_WRITE, OpenError, OpenFile, Saving};
@@ -44,7 +45,7 @@ pub struct Sources {
     pub list: RwSignal<Vec<Rc<SourceView>>>,
     on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
-    on_edited: RefCell<Option<OnEdited>>,
+    on_edited: RefCell<Vec<OnEdited>>,
 }
 
 impl Sources {
@@ -59,8 +60,9 @@ impl Sources {
         })
     }
 
+    /// Call `edited` too with each edit of a file that is opened from then on.
     pub fn on_edited(&self, edited: impl Fn(&Path, &[Splice], &str, u64) + 'static) {
-        self.on_edited.replace(Some(Rc::new(edited)));
+        self.on_edited.borrow_mut().push(Rc::new(edited));
     }
 
     pub fn on_saving(&self, saving: impl Fn(&Path, Saving) + 'static) {
@@ -81,6 +83,16 @@ impl Sources {
 
     pub fn find(&self, path: &Path) -> Option<Rc<SourceView>> {
         self.list.with_untracked(|list| list.iter().find(|source| is_same(&source.file.path(), path)).cloned())
+    }
+
+    /// The text of a file as it is on the screen, if it is open.
+    pub fn text_of(&self, path: &Path) -> Option<String> {
+        self.find(path).map(|source| source.file.text())
+    }
+
+    /// Every open file as it is on the screen.
+    pub fn on_screen(&self) -> Vec<Source> {
+        self.list.with_untracked(|list| list.iter().map(|source| source.file.on_screen()).collect())
     }
 
     /// Open a file that is not in the list yet. The main document may be waited
@@ -108,7 +120,7 @@ impl Sources {
         source.file.on_edit(move |splices, after| {
             let Some(source) = this.upgrade() else { return };
             source.writing.note_edit(splices);
-            if let Some(edited) = &edited {
+            for edited in &edited {
                 edited(&source.file.path(), splices, after, source.file.log().revision());
             }
         });

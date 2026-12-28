@@ -63,7 +63,7 @@ pub fn view(shell: &Rc<Shell>) -> (impl IntoView + use<>, ViewId) {
                             heading(
                                 "Text size",
                                 format!(
-                                    "For LaTeX, Lean and the conversation, {} to {}. Usually {CODE_SIZE}.",
+                                    "For LaTeX, Typst, Lean and the conversation, {} to {}. Usually {CODE_SIZE}.",
                                     CODE_SIZES.0, CODE_SIZES.1
                                 ),
                             )

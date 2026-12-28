@@ -18,8 +18,10 @@
 //! * [`state`] is what the desktop and Lemma share on disk, with its locks.
 //! * [`runs`] records what was asked of Lemma and what became of it.
 //! * [`wire`] is the connection between the two.
-//! * [`lean`] talks to Lean's language server for the desktop, and [`texlab`] to
-//!   the one of LaTeX. [`server`] runs the process of either.
+//! * [`lean`] talks to Lean's language server for the desktop, and [`language`] to
+//!   those of LaTeX and Typst. [`server`] runs the process of each.
+//! * [`markup`] reads a source in whichever of the two it is written.
+//! * [`typst`] typesets papers in Typst, in a program of its own.
 //! * [`rehearsal`] holds and traces steps in development builds.
 //!
 //! Offsets are byte offsets into UTF-8 text throughout. A document *revision*
@@ -32,7 +34,9 @@ pub mod export;
 pub mod fence;
 pub mod files;
 pub mod history;
+pub mod language;
 pub mod lean;
+pub mod markup;
 pub mod os;
 pub mod passage;
 pub mod project;
@@ -42,5 +46,5 @@ pub mod search;
 pub mod server;
 pub mod state;
 pub mod tex;
-pub mod texlab;
+pub mod typst;
 pub mod wire;

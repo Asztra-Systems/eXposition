@@ -17,6 +17,7 @@ use exposition_workspace::history::Author;
 use exposition_workspace::history::capture::Save;
 use exposition_workspace::runs::{Edit, EditError, Standing};
 use exposition_workspace::state::{Lock, PaperId, State, StateError, Typesetting};
+use exposition_workspace::tex::Source;
 use floem::prelude::*;
 use floem::views::editor::core::cursor::CursorAffinity;
 use floem::views::editor::core::editor::EditType;
@@ -117,6 +118,10 @@ pub struct OpenFile {
     /// The texts that were on disk, with the revision each one was of. Pages know
     /// the files they were made from by these.
     versions: RefCell<Vec<(ContentHash, u64)>>,
+    /// The same for texts that pages were made of before they were on disk.
+    drafts: RefCell<Vec<(ContentHash, u64)>>,
+    /// The text on the screen, as it was asked for last.
+    screen: RefCell<Option<(u64, Source)>>,
     responses: RefCell<Vec<RwSignal<ChangeSet>>>,
     unrecorded: RefCell<Option<Unrecorded>>,
     /// Who edits just now, and who did since the last save began.
@@ -170,6 +175,8 @@ impl OpenFile {
             text: RefCell::new(text),
             revision: scope.create_rw_signal(0),
             versions: RefCell::new(vec![(file.hash, 0)]),
+            drafts: RefCell::default(),
+            screen: RefCell::default(),
             responses: RefCell::default(),
             unrecorded: RefCell::default(),
             editing: Cell::new(Author::You),
@@ -216,10 +223,34 @@ impl OpenFile {
         lock(&self.on_disk).hash
     }
 
-    /// The revision that was on disk with this content. `None` when it was
-    /// never seen here.
+    /// The revision that had this content, on disk or on the screen. `None` when it
+    /// was never seen here.
     pub fn revision_of(&self, hash: ContentHash) -> Option<u64> {
-        self.versions.borrow().iter().rev().find(|(known, _)| *known == hash).map(|(_, revision)| *revision)
+        let find = |known: &RefCell<Vec<(ContentHash, u64)>>| {
+            known.borrow().iter().rev().find(|(known, _)| *known == hash).map(|(_, revision)| *revision)
+        };
+        find(&self.versions).max(find(&self.drafts))
+    }
+
+    /// The text on the screen, with what it would be on disk. Pages are made of it
+    /// whether it is saved or not, and its places can be followed from then on.
+    pub fn on_screen(&self) -> Source {
+        /// Pages stay up for as long as nothing newer can be typeset, and their text
+        /// has to be known as long as they do.
+        const MOST: usize = 10_000;
+        let revision = self.log.borrow().revision();
+        if let Some((_, source)) = self.screen.borrow().as_ref().filter(|(of, _)| *of == revision) {
+            return Source { path: self.path(), ..source.clone() };
+        }
+        let text = self.text();
+        let hash = ContentHash::of(&files::encode(&text, self.bom.get()));
+        let source = Source { path: self.path(), text: Arc::from(text), hash };
+        self.screen.replace(Some((revision, source.clone())));
+        let mut drafts = self.drafts.borrow_mut();
+        drafts.push((hash, revision));
+        let extra = drafts.len().saturating_sub(MOST);
+        drafts.drain(..extra);
+        source
     }
 
     /// Let others write the file again. The caller has saved it. After this

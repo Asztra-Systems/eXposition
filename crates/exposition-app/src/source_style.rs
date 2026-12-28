@@ -1,11 +1,13 @@
-//! How the source is set: its font, and the colours of LaTeX.
+//! How the source is set: its font, and the colours of LaTeX and Typst.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use exposition_workspace::project::Kind;
 use exposition_workspace::tex::syntax::{Token, tokens, verbatim};
+use exposition_workspace::typst::syntax::Parsed;
 use floem::prelude::*;
 use floem::text::{Attrs, AttrsList, FamilyOwned, FontStyle};
 use floem::views::editor::EditorStyle;
@@ -15,34 +17,55 @@ use floem::views::editor::text::{Document, Styling};
 
 use crate::theme;
 
-pub struct LatexStyle {
+pub struct SourceStyle {
     document: Rc<dyn Document>,
     family: Vec<FamilyOwned>,
     /// Plain text has the same font and no colours.
-    is_tex: bool,
-    /// Where the text is printed as it is, and the state of the document that
-    /// was looked at.
-    printed: RefCell<(Option<u64>, Vec<Range<usize>>)>,
+    kind: Kind,
+    /// What was found out about the text, and the state of the document that was
+    /// looked at.
+    known: RefCell<(Option<u64>, Known)>,
 }
 
-impl LatexStyle {
-    pub fn new(document: Rc<dyn Document>, is_tex: bool) -> Self {
-        Self { document, family: theme::families(theme::MONO), is_tex, printed: RefCell::default() }
+enum Known {
+    Nothing,
+    /// Where LaTeX prints the text as it is.
+    Printed(Vec<Range<usize>>),
+    Typst(Parsed),
+}
+
+impl SourceStyle {
+    pub fn new(document: Rc<dyn Document>, kind: Kind) -> Self {
+        Self { document, family: theme::families(theme::MONO), kind, known: RefCell::new((None, Known::Nothing)) }
     }
 
-    /// The part of a line that is inside a verbatim environment.
-    fn printed(&self, line: Range<usize>) -> Range<usize> {
+    /// The coloured parts of the line at `line`.
+    fn tokens(&self, line: Range<usize>, content: &str) -> Vec<(Range<usize>, Token)> {
         let state = self.document.cache_rev().get_untracked();
-        let mut printed = self.printed.borrow_mut();
-        if printed.0 != Some(state) {
-            *printed = (Some(state), verbatim(&String::from(&self.document.text())));
+        let mut known = self.known.borrow_mut();
+        if known.0 != Some(state) {
+            let text = || String::from(&self.document.text());
+            known.0 = Some(state);
+            match &mut known.1 {
+                Known::Typst(parsed) => parsed.update(&text()),
+                other if self.kind == Kind::Typst => *other = Known::Typst(Parsed::of(&text())),
+                other => *other = Known::Printed(verbatim(&text())),
+            }
         }
-        let found = printed.1.iter().find(|range| range.start < line.end && line.start < range.end);
-        found.map_or(0..0, |range| range.start.saturating_sub(line.start)..range.end.min(line.end) - line.start)
+        match &known.1 {
+            Known::Typst(parsed) => parsed.tokens(line),
+            Known::Printed(printed) => {
+                let found = printed.iter().find(|range| range.start < line.end && line.start < range.end);
+                let within =
+                    |range: &Range<usize>| range.start.saturating_sub(line.start)..range.end.min(line.end) - line.start;
+                tokens(content, &found.map_or(0..0, within)).into_iter().collect()
+            }
+            Known::Nothing => Vec::new(),
+        }
     }
 }
 
-impl Styling for LatexStyle {
+impl Styling for SourceStyle {
     fn id(&self) -> u64 {
         0
     }
@@ -66,13 +89,12 @@ impl Styling for LatexStyle {
     fn apply_attr_styles(&self, _: EditorId, _: &EditorStyle, line: usize, default: Attrs, attrs: &mut AttrsList) {
         attrs.clear_spans();
         let text = self.document.rope_text();
-        if !self.is_tex || line > text.last_line() {
+        if !self.kind.is_manuscript() || line > text.last_line() {
             return;
         }
         let start = text.offset_of_line(line);
         let content = text.line_content(line);
-        let printed = self.printed(start..start + content.len());
-        for (range, kind) in tokens(&content, &printed) {
+        for (range, kind) in self.tokens(start..start + content.len(), &content) {
             let span = default.clone();
             attrs.add_span(
                 range,

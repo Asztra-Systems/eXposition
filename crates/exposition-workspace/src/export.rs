@@ -1,7 +1,7 @@
 //! What leaves a project: its pages, and an archive of its sources.
 //!
-//! The archive holds what the paper was made from, as LaTeX and latexmk recorded
-//! it, and nothing else of the folder.
+//! The archive holds what the paper was made from, as LaTeX, latexmk or
+//! Typst recorded it, and nothing else of the folder.
 
 use std::fs;
 use std::io::{self, Cursor, Write};
@@ -13,7 +13,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::builds::Input;
 use crate::fence;
 use crate::files::{ContentHash, retry};
-use crate::project::{is_within, relative};
+use crate::project::{Kind, is_within, relative};
 
 pub struct Archive {
     pub bytes: Vec<u8>,
@@ -27,13 +27,16 @@ pub struct Archive {
 /// is not what was compiled any more.
 ///
 /// The folder of the main document is the top, since that is where LaTeX counts
-/// from. If a file lies above it, the top is the folder of the project.
+/// from. If a file lies above it, the top is the folder of the project. For Typst
+/// it always is, since that is what a path with a slash before it counts from.
 pub fn archive(project: &Path, main: (&Path, ContentHash), inputs: &[Input]) -> io::Result<Option<Archive>> {
     let (main, hash) = main;
     let folder = main.parent().unwrap_or(project);
     let (inside, outside): (Vec<&Input>, Vec<&Input>) =
         inputs.iter().partition(|input| is_within(project, input.path()) || is_within(folder, input.path()));
-    let top = if inside.iter().all(|input| is_within(folder, input.path())) { folder } else { project };
+    let is_typst = Kind::of(main) == Kind::Typst && is_within(project, main);
+    let is_whole = !is_typst && inside.iter().all(|input| is_within(folder, input.path()));
+    let top = if is_whole { folder } else { project };
 
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(false);

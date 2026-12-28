@@ -637,7 +637,10 @@ fn name_field(shell: &Rc<Shell>, name: &str, naming: Naming) -> impl IntoView + 
     });
     let mut styling = SimpleStyling::builder();
     styling.font_family(theme::families(theme::SANS)).font_size(13).line_height(1.4);
-    let placeholder = if matches!(naming, Naming::NewFolder(_)) { "Folder name" } else { "name.tex" };
+    let placeholder = match naming {
+        Naming::NewFolder(_) => "Folder name".to_owned(),
+        _ => format!("name.{}", shell.written_in()),
+    };
     let editor = editor.styling(styling.build()).placeholder(placeholder).editor_style(|s| {
         s.hide_gutter(true)
             .wrap_method(WrapMethod::None)

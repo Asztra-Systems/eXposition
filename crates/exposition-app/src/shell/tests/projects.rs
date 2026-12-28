@@ -239,7 +239,7 @@ fn a_line_that_latex_named_is_found_after_lines_were_put_above_it() {
     desk.open(&book.join("open/proof.tex"));
     let path = book.join("open/proof.tex");
     let hash = desk.test.shell.sources.find(&path).unwrap().file.hash();
-    let compiled = Place { hash, offset: "One.\nTwo.\n".len() };
+    let compiled = Place { hash, offset: "One.\nTwo.\n".len(), length: 0 };
     desk.test.type_in("Zero. ");
     desk.test.press(NamedKey::Enter);
     desk.test.press(NamedKey::Enter);
@@ -596,7 +596,7 @@ fn a_file_that_moves_keeps_its_history_and_its_caret() {
     // A note, and LaTeX again.
     shell.relocate(&now, &book, "claim.md");
     desk.test.settle();
-    assert_eq!(source.kind.get_untracked(), Kind::Text);
+    assert_eq!(source.kind.get_untracked(), project::Kind::Text);
     shell.relocate(&book.join("claim.md"), &book, "Claim.tex");
     desk.test.settle();
     shell.relocate(&book.join("Claim.tex"), &book, "claim.tex");

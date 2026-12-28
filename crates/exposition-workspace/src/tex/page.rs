@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use super::engine::{Build, Source};
 use super::mapping::{GlyphTarget, PageMapping, UnmappedReason};
@@ -16,8 +17,28 @@ use super::pdf::{PageGlyph, PageRect};
 pub struct PageView {
     pub width: f64,
     pub height: f64,
-    pub mapping: PageMapping,
+    glyphs: Leaves,
 }
+
+enum Leaves {
+    Read(PageMapping),
+    /// They are read when somebody looks at the page. A long paper gets new pages
+    /// with every edit, and most of them nobody looks at.
+    Folded {
+        page: PackedPage,
+        read: OnceLock<PageMapping>,
+    },
+}
+
+/// The glyphs of a page that are not read yet.
+pub trait Packed: Send + Sync {
+    fn unpack(&self) -> PageMapping;
+    /// Which bytes of which files something on the page came from: for each file
+    /// everything lies in one stretch.
+    fn reach(&self) -> &[SourceSpan];
+}
+
+pub type PackedPage = Box<dyn Packed>;
 
 /// A place in the text of a build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,11 +84,41 @@ pub struct Anchor {
 
 impl PageView {
     pub fn new((width, height): (f64, f64), mapping: PageMapping) -> Self {
-        Self { width, height, mapping }
+        Self { width, height, glyphs: Leaves::Read(mapping) }
     }
 
-    fn glyphs(&self) -> &[PageGlyph] {
-        &self.mapping.glyphs
+    pub fn packed((width, height): (f64, f64), page: PackedPage) -> Self {
+        Self { width, height, glyphs: Leaves::Folded { page, read: OnceLock::new() } }
+    }
+
+    pub fn mapping(&self) -> &PageMapping {
+        match &self.glyphs {
+            Leaves::Read(mapping) => mapping,
+            Leaves::Folded { page, read } => read.get_or_init(|| page.unpack()),
+        }
+    }
+
+    pub fn glyphs(&self) -> &[PageGlyph] {
+        &self.mapping().glyphs
+    }
+
+    /// How far a stretch of a file is at least from everything on this page, or
+    /// nothing if no text of the file is here. Of a page that was read it is not
+    /// known without looking.
+    fn is_at_least_from(&self, file: usize, range: &Range<usize>) -> Option<usize> {
+        let Leaves::Folded { page, .. } = &self.glyphs else { return Some(0) };
+        let reach = page.reach().iter().find(|reach| reach.file == file)?;
+        let (before, after) =
+            (reach.range.start.saturating_sub(range.end), range.start.saturating_sub(reach.range.end));
+        Some(before.max(after))
+    }
+
+    /// Whether the page may have something of a file that is none of these.
+    fn may_have_others(&self, files: &[usize]) -> bool {
+        match &self.glyphs {
+            Leaves::Read(_) => true,
+            Leaves::Folded { page, .. } => page.reach().iter().any(|reach| !files.contains(&reach.file)),
+        }
     }
 
     /// The glyph nearest to a point. Being on the right line counts for more
@@ -108,14 +159,24 @@ impl PageView {
         // Generated text, such as “Theorem 1.”, stands for what follows it.
         let after = (index..self.glyphs().len()).take_while(on_line);
         let before = (0..index).rev().take_while(on_line);
-        after.chain(before).find_map(|i| self.source_of(i))
+        // In a table of contents all of the line is from somewhere else.
+        let elsewhere = || {
+            let (file, range, _) = self.origin_of(index)?;
+            Some(SourceSpan { file, range: range.clone() })
+        };
+        after.chain(before).find_map(|i| self.source_of(i)).or_else(elsewhere)
+    }
+
+    /// Where a glyph came from, and whether it is only there once more.
+    fn origin_of(&self, index: usize) -> Option<(usize, &Range<usize>, bool)> {
+        match &self.mapping().targets[index] {
+            GlyphTarget::Source { file, range, is_echo, .. } => Some((*file, range, *is_echo)),
+            GlyphTarget::Unmapped { .. } => None,
+        }
     }
 
     fn range_of(&self, index: usize) -> Option<(usize, &Range<usize>)> {
-        match &self.mapping.targets[index] {
-            GlyphTarget::Source { file, range, .. } => Some((*file, range)),
-            GlyphTarget::Unmapped { .. } => None,
-        }
+        self.origin_of(index).filter(|(.., is_echo)| !is_echo).map(|(file, range, _)| (file, range))
     }
 
     fn source_of(&self, index: usize) -> Option<SourceSpan> {
@@ -162,7 +223,7 @@ impl PageView {
                 let last = &self.glyphs()[p];
                 if self.breaks_line(p, index) {
                     let hyphen =
-                        self.mapping.targets[p] == GlyphTarget::Unmapped { reason: UnmappedReason::Hyphenation };
+                        self.mapping().targets[p] == GlyphTarget::Unmapped { reason: UnmappedReason::Hyphenation };
                     if hyphen {
                         raw.pop();
                     } else {
@@ -258,7 +319,9 @@ impl Build {
                 *end = reach;
             }
         }
-        for (page, view) in self.pages.iter().enumerate() {
+        let is_on =
+            |view: &PageView| sources.iter().any(|source| view.is_at_least_from(source.file, &source.range) == Some(0));
+        for (page, view) in self.pages.iter().enumerate().filter(|(_, view)| is_on(view)) {
             for slot in 0..view.glyphs().len() {
                 let Some((file, range)) = view.range_of(slot) else { continue };
                 let Some(order) = order.get(file) else { continue };
@@ -286,6 +349,10 @@ impl Build {
     pub fn anchors_below(&self, page: usize, y: f64) -> Vec<Anchor> {
         let mut anchors: Vec<Anchor> = Vec::new();
         for (index, view) in self.pages.iter().enumerate().skip(page) {
+            let known: Vec<usize> = anchors.iter().map(|anchor| anchor.file).collect();
+            if !view.may_have_others(&known) {
+                continue;
+            }
             let from = if index == page { y } else { 0.0 };
             for (slot, glyph) in view.glyphs().iter().enumerate().filter(|(_, glyph)| glyph.bbox.y0 >= from) {
                 let Some(source) = view.source_of(slot) else { continue };
@@ -309,13 +376,25 @@ impl Build {
     /// file that is included more than once is there more than once; then the
     /// place nearest to page `near` counts.
     pub fn place_of(&self, file: usize, offset: usize, near: usize) -> Option<(usize, f64)> {
-        let mut best: Option<((usize, usize), usize, f64)> = None;
+        let mut best: Option<((usize, usize, usize), usize, f64)> = None;
+        // The likely pages first. The others need not even be read then.
+        let mut pages: Vec<(usize, usize, usize)> = Vec::new();
         for (page, view) in self.pages.iter().enumerate() {
+            pages
+                .extend(view.is_at_least_from(file, &(offset..offset)).map(|least| (least, page.abs_diff(near), page)));
+        }
+        pages.sort_unstable();
+        for (least, far, page) in pages {
+            if best.is_some_and(|((apart, by, _), ..)| (apart, by) < (least, far)) {
+                break;
+            }
+            let view = &self.pages[page];
             for (slot, glyph) in view.glyphs().iter().enumerate() {
-                let Some(source) = view.source_of(slot).filter(|source| source.file == file) else { continue };
-                let apart = if source.range.contains(&offset) { 0 } else { source.range.start.abs_diff(offset) };
-                let distance = (apart, page.abs_diff(near));
-                if best.is_none_or(|(least, ..)| distance < least) {
+                let Some((_, range)) = view.range_of(slot).filter(|(of, _)| *of == file) else { continue };
+                let apart = if range.contains(&offset) { 0 } else { range.start.abs_diff(offset) };
+                // The number of a figure is from all of the figure.
+                let distance = (apart, far, range.len());
+                if best.is_none_or(|(found, ..)| distance < found) {
                     best = Some((distance, page, glyph.bbox.y0));
                 }
             }

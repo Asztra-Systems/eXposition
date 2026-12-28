@@ -1,7 +1,7 @@
 //! Which files of a project are kept in its history.
 //!
 //! What a person writes is kept: every file that can be edited here, and the few
-//! others that LaTeX and Lean projects are written in. A figure or a table of data
+//! others that LaTeX, Typst and Lean projects are written in. A figure or a table of data
 //! is kept if a manuscript uses it and it is small. What programs generate or
 //! install is not, nor is anything behind a link, hidden, or that looks like it
 //! holds a password.
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::fold;
 use crate::files::{ContentHash, retry};
 use crate::project::{self, Kind, is_within, relative};
+use crate::typst::syntax::Parsed;
 
 /// Whatever can be edited here can be recovered.
 pub const LARGEST_SOURCE: u64 = 16 << 20;
@@ -66,9 +67,9 @@ const WRITTEN: [&str; 11] = ["bst", "bbx", "cbx", "lbx", "clo", "def", "tikz", "
 const LEAN: [&str; 3] = ["lakefile.toml", "lean-toolchain", "lake-manifest.json"];
 const GRAPHICS: [&str; 10] = ["pdf", "png", "jpg", "jpeg", "eps", "svg", "ps", "gif", "bmp", "webp"];
 /// What a manuscript lists or draws from.
-const USED: [&str; 27] = [
+const USED: [&str; 30] = [
     "csv", "tsv", "dat", "data", "json", "xml", "yaml", "yml", "toml", "py", "jl", "r", "m", "c", "h", "cpp", "hpp",
-    "rs", "js", "ts", "java", "hs", "sh", "sql", "gp", "asy", "bbl",
+    "rs", "js", "ts", "java", "hs", "sh", "sql", "gp", "asy", "bbl", "otf", "ttf", "ttc",
 ];
 
 fn extension(name: &str) -> String {
@@ -84,7 +85,7 @@ pub fn is_written(name: &str) -> bool {
         && !is_private(file)
 }
 
-/// By its name. Something that is written in LaTeX is a text, whatever it is
+/// By its name. Something that is written in LaTeX or Typst is a text, whatever it is
 /// called.
 fn is_private(name: &str) -> bool {
     const NAMES: [&str; 11] = [
@@ -103,7 +104,7 @@ fn is_private(name: &str) -> bool {
     const KINDS: [&str; 6] = ["pem", "key", "pfx", "p12", "kdbx", "env"];
     let lower = name.to_lowercase();
     let stem = lower.split('.').next().unwrap_or_default();
-    KINDS.contains(&&*extension(&lower)) || Kind::of(Path::new(&lower)) != Kind::Tex && NAMES.contains(&stem)
+    KINDS.contains(&&*extension(&lower)) || !Kind::of(Path::new(&lower)).is_manuscript() && NAMES.contains(&stem)
 }
 
 /// Folders that a program made or installed.
@@ -129,7 +130,7 @@ pub fn is_kept(root: &Path, name: &str) -> bool {
 pub struct Seen {
     stamp: (u64, u128),
     hash: ContentHash,
-    /// What stands in its braces: other files may be among it.
+    /// What stands in its braces or quotes: other files may be among it.
     names: Vec<String>,
 }
 
@@ -192,8 +193,11 @@ fn look(file: &Listed, seen: &mut HashMap<String, Seen>, with: &mut dyn FnMut(&s
         return Ok(known.clone());
     }
     let bytes = retry(|| fs::read(&file.full))?;
-    let is_tex = Kind::of(&file.full) == Kind::Tex;
-    let names = if is_tex { braces(&String::from_utf8_lossy(&bytes)) } else { Vec::new() };
+    let names = match Kind::of(&file.full) {
+        Kind::Tex => braces(&String::from_utf8_lossy(&bytes)),
+        Kind::Typst => quotes(&String::from_utf8_lossy(&bytes)),
+        _ => Vec::new(),
+    };
     let now = Seen { stamp: file.stamp, hash: ContentHash::of(&bytes), names };
     with(&file.path, &bytes);
     // What was changed just now may change again within the same tick of the clock.
@@ -315,6 +319,17 @@ fn join(folder: &str, name: &str) -> String {
     parts.join("/")
 }
 
+/// What stands in quotes and could be the name of a file. One that begins with a
+/// slash is found from the top of the project, where every name is looked for.
+fn quotes(text: &str) -> Vec<String> {
+    let strings = Parsed::of(text).strings().into_iter();
+    let names = strings.map(|name| name.trim_start_matches('/').to_owned());
+    let mut names: Vec<String> = names.filter(|name| name.contains('.') && name.len() <= 200).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// What stands between braces and could be the name of a file.
 fn braces(text: &str) -> Vec<String> {
     let mut names = Vec::new();
@@ -348,6 +363,25 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+    }
+
+    #[test]
+    fn what_a_typst_paper_reads_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let chapter = "#image(\"near.png\")\n#image(\"/plots/curve.svg\")\n#let rows = csv(\"../data.csv\")\n";
+        let files = [
+            ("main.typ", "#include \"a/one.typ\""),
+            ("a/one.typ", chapter),
+            ("a/near.png", "near"),
+            ("plots/curve.svg", "<svg/>"),
+            ("plots/other.svg", "<svg/>"),
+            ("data.csv", "1,2"),
+            ("tokens.typ", "On tokens"),
+        ];
+        make(dir.path(), &files);
+        let found = survey_of(dir.path(), &[]);
+        let names: Vec<&str> = found.files.values().map(|file| &*file.path).collect();
+        assert_eq!(names, ["a/near.png", "a/one.typ", "data.csv", "main.typ", "plots/curve.svg", "tokens.typ"]);
     }
 
     #[test]

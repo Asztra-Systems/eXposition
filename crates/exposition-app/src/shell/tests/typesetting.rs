@@ -50,7 +50,7 @@ fn is_outdated(desk: &Desk) -> bool {
 fn words(desk: &Desk) -> String {
     let build = desk.test.session().paper.build.get_untracked();
     let build = build.expect("there are pages");
-    build.pages.iter().flat_map(|page| &page.mapping.glyphs).filter_map(|glyph| glyph.text.clone()).collect()
+    build.pages.iter().flat_map(|page| page.glyphs()).filter_map(|glyph| glyph.text.clone()).collect()
 }
 
 /// Write over the paper in its editor, and save it.
@@ -192,7 +192,8 @@ fn pages_that_someone_else_made_are_shown_before_they_count() {
     let path = desk.at("Book/main.tex");
     let engine = Engine::new(Toolchain::discover().unwrap(), desk.test.shell.state.clone(), &path);
     let file = exposition_workspace::files::load(&path).unwrap();
-    let job = Job { revision: 0, path, source: file.text.into(), hash: file.hash, effort: Effort::Known };
+    let job =
+        Job { revision: 0, path, source: file.text.into(), hash: file.hash, effort: Effort::Known, texts: Vec::new() };
     assert!(matches!(engine.check(&job, &CancelFlag::default()), BuildOutcome::Built { .. }));
     desk.test.session().paper.see_whether_current();
     desk.until("the mark is gone", |desk| !is_outdated(desk));
@@ -217,7 +218,8 @@ fn the_window_catches_up_with_what_an_export_compiled() {
     let path = desk.at("Book/main.tex");
     let engine = Engine::new(Toolchain::discover().unwrap(), desk.test.shell.state.clone(), &path);
     let file = exposition_workspace::files::load(&path).unwrap();
-    let job = Job { revision: 0, path, source: file.text.into(), hash: file.hash, effort: Effort::Known };
+    let job =
+        Job { revision: 0, path, source: file.text.into(), hash: file.hash, effort: Effort::Known, texts: Vec::new() };
     assert!(matches!(engine.check(&job, &CancelFlag::default()), BuildOutcome::Built { .. }));
     desk.test.session().paper.see_whether_current();
     desk.until("the window shows Lemma's too", |desk| words(desk) == "Oneten.1");
@@ -343,7 +345,8 @@ fn a_running_build_does_not_keep_the_text_from_being_saved() {
         // Left to autosave, as a researcher does.
         retype(&mut desk, "Book/main.tex", &whole(text));
         desk.until("it is saved", |desk| desk.read("Book/main.tex").unwrap() == whole(text));
-        assert_eq!(session.source.file.save_state.get_untracked(), SaveState::Saved);
+        // The window hears of it a moment after the file is there.
+        desk.until("it says so", |_| session.source.file.save_state.get_untracked() == SaveState::Saved);
         // What was asked for by hand is done for the newer text.
         desk.until("it is shown", |desk| words(desk) == format!("{text}1") && !is_busy(desk) && !is_outdated(desk));
     }

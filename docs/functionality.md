@@ -9,7 +9,7 @@ A project is a folder. eXposition opens it in place and adds nothing to it. What
 Started without a file or folder, the window begins with these:
 
 - **Resume** goes on with the project that was open last. The others are listed below it, each with the folder it is in. The cross takes a project off the list and leaves the folder alone. A project that is no longer where it was can be found with **Locate…**, or removed.
-- **New paper** asks for a name and a place. It makes one folder with a short `main.tex` that compiles, and selects the place to begin writing. If there is something of that name already, nothing is changed.
+- **New paper** asks for a name, a place, and whether it is written in LaTeX or Typst. The next time, the language you took last is chosen. It makes one folder with a short `main.tex` or `main.typ` that compiles, and selects the place to begin writing. If there is something of that name already, nothing is changed.
 - **Open folder** takes any folder: a paper, notes, or an empty one.
 - **Open file** takes a paper, a PDF or a Lean file. A paper is opened with its folder. A PDF is opened alone, for reading.
 
@@ -19,15 +19,15 @@ Leaving a project saves its files first. If a file cannot be saved, or if there 
 
 ### The main document
 
-A paper can consist of many files, and LaTeX is given one of them. The list of files marks it with **main**.
+A paper can consist of many files, and LaTeX or Typst is given one of them. The list of files marks it with **main**.
 
 - A file named when you start the application is the main document. So is the one you chose the last time.
-- Otherwise it is `main.tex` in the folder itself, or else the only file there that contains `\documentclass`.
+- Otherwise it is `main.tex` or `main.typ` in the folder itself, or else the only file there that contains `\documentclass`, or that is written in Typst and that no other file includes.
 - If there are several, you are asked which one, and none is compiled until you answer. You can also go on without choosing.
 - A document in a folder below can be chosen with **Choose the main document…**, or with **Set as main document** in the menu of a file.
 - If it is gone, the window says so and offers to choose another. It never takes another by itself.
 
-Opening other files does not change the main document. LaTeX runs in the folder of the main document, so paths in `\input` count from there.
+Opening other files does not change the main document. LaTeX runs in the folder of the main document, so paths in `\input` count from there. In Typst a path counts from the file it is in, and one that begins with `/` from the folder of the project.
 
 ### Coming back
 
@@ -68,7 +68,7 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Ctrl+Shift+M | Find a formula in the whole project |
 | Ctrl+Shift+H | Open or close the version history |
 
-More keys for LaTeX are under [Writing](#writing).
+More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Where something is hidden, it says so.** If a build fails while the typeset paper is hidden, the status bar shows it, and a click there brings the pages and the errors. While Lemma works out of sight, the status bar shows **Lemma is working**. A file that cannot be saved shows that above its text and at the bottom left.
 
@@ -94,7 +94,7 @@ The layouts and settings are in `preferences.json` in your data folder, the proj
 ### Settings
 
 - **Theme:** dark or light. The typeset pages and other PDFs keep their own colours.
-- **Text size:** 10 to 24, for LaTeX, Lean and the conversation with Lemma. Zoom of the pages is separate.
+- **Text size:** 10 to 24, for LaTeX, Typst, Lean and the conversation with Lemma. Zoom of the pages is separate.
 
 A change shows at once and is kept without a button. The caret, the selection and the undo history stay.
 
@@ -107,18 +107,18 @@ One undo takes back what was typed in one place without a pause of a second. An 
 ## Files
 
 - The list shows the folder of the project, folders first. LaTeX byproducts, and files and folders whose name begins with a dot, are left out. That includes `.git` and `.lake`.
-- LaTeX and Lean files, `.md`, `.txt` and `.bib` can be edited, and PDFs can be read. Everything else is shown in grey. It is never read, but can be shown in File Explorer.
+- LaTeX, Typst and Lean files, `.md`, `.txt` and `.bib` can be edited, and PDFs can be read. Everything else is shown in grey. It is never read, but can be shown in File Explorer.
 - What another program changed in the folder appears when you come back to the window, or after **Refresh**.
 - Rest the pointer on a file or a tab for its path.
 - **Ctrl+P** finds files by parts of the name or path, such as `open pro` for `chapters/open/proof.tex`. Escape returns to where you were.
 
 ### Arranging files
 
-**New file** and **New folder** put the new one into the chosen folder, or beside the chosen file. A name without an ending gets `.tex`. The other actions are in the menu that a right-click opens: **Rename**, **Move to…**, **Delete** and **Reveal in File Explorer**.
+**New file** and **New folder** put the new one into the chosen folder, or beside the chosen file. A name without an ending gets `.tex`, or `.typ` in a project whose paper is in Typst. The other actions are in the menu that a right-click opens: **Rename**, **Move to…**, **Delete** and **Reveal in File Explorer**.
 
 - Nothing is ever overwritten. If the name is taken, or Windows does not allow it, the reason is shown and you can type another.
 - An open file is saved before it is renamed or moved. It stays open where it was, and Ctrl+Z still takes back what you did before. A Lean file, or one whose new name is not that of a text, has to be opened again, which begins a new undo history. You are asked before that happens.
-- **LaTeX files that refer to the old path are not changed.** The window says so. If the paper no longer compiles, the error leads to the line, and the last good pages stay until it is corrected.
+- **LaTeX and Typst files that refer to the old path are not changed.** The window says so. If the paper no longer compiles, the error leads to the line, and the last good pages stay until it is corrected.
 - **Delete** asks first and then uses the Recycle Bin of Windows. If it is not certain that you could restore it from there, nothing is deleted, and you can go to it in File Explorer. That is so without a bin, with one that is switched off, too small or too full, in network folders and on removable media. If something cannot be deleted, it stays open as it was.
 - The main document, and a folder that contains it, cannot be renamed, moved or deleted here while the paper is built from it. The window says so.
 - A file that is in use by another program or another window is left alone, with the reason.
@@ -147,7 +147,7 @@ Open the history with the clock at the top right, with **History** in the menu o
 - What another program changed is noticed when the project is opened, when you come back to the window, and when the history is opened. It is marked **Another program**, even if it was you with another editor.
 - Each version says who changed what: **You**, **Lemma**, **Another program** or **Restored**. If that is not known, it says **Unknown**.
 
-A version names all files of the project that are kept, not only the open ones. Those are the files you can edit here, further files that LaTeX projects are written in, and those that say how a Lean project is built. Figures and data are kept if the paper uses them and they are not larger than 8 MB each and 128 MB together. A source may have 16 MB. Not kept are hidden files and folders, what programs generate or install, anything behind a link, and files whose names suggest a password or a key. If something the paper needs is not kept, the version says so.
+A version names all files of the project that are kept, not only the open ones. Those are the files you can edit here, further files that LaTeX and Typst projects are written in, and those that say how a Lean project is built. Figures and data are kept if the paper uses them and they are not larger than 8 MB each and 128 MB together. A source may have 16 MB. Not kept are hidden files and folders, what programs generate or install, anything behind a link, and files whose names suggest a password or a key. If something the paper needs is not kept, the version says so.
 
 ### Look at a version
 
@@ -157,7 +157,7 @@ The versions are listed by day, the newest first. **All**, **You**, **Lemma** an
 - **Files** shows the text of each file and whether it is the same today. It can be selected and copied, not edited.
 - **Compare with now** puts the pages of today beside the earlier ones, or marks the lines that differ in a file. F3 and Shift+F3 go from one change to the next. Escape first clears a selection, then ends the comparison, then the history.
 
-If a version cannot be typeset, or there is no LaTeX, you see the reason and the files.
+If a version cannot be typeset, or there is no LaTeX or no Typst for it, you see the reason and the files.
 
 ### Keep a version
 
@@ -189,6 +189,8 @@ All versions are in `history.db` in your own data folder, never in the project, 
 The history is no backup: it is on the same disk as the project.
 
 ## Writing
+
+This is about LaTeX. What is different in Typst is under [Typst](#typst).
 
 LaTeX and bibliography files know the names in your paper: labels, citations, commands, environments and files. They come from [TexLab](https://github.com/latex-lsp/texlab), a program of its own that you install. It starts with the first question about a source, looks at the text on the screen, saved or not, and ends with the project. A PDF, a Lean file or the start view never starts it.
 
@@ -236,7 +238,7 @@ Each of these is one step for undo.
 
 Small and capital letters, whole words and regular expressions can be switched on in the bar. In a replacement for a regular expression, `$1` is the first group, and `\$` is a dollar. **Replace all** is one step for undo. A pattern that is not valid is explained in the bar, and changes nothing.
 
-Finding in the project looks through LaTeX, Lean, bibliography and text files, as they are on the screen or else on disk. It shows the first 500 places and changes nothing. It needs no TexLab. **$x$** at the end of the field looks for a [formula](#find-a-formula) instead.
+Finding in the project looks through LaTeX, Typst, Lean, bibliography and text files, as they are on the screen or else on disk. It shows the first 500 places and changes nothing. It needs no TexLab. **$x$** at the end of the field looks for a [formula](#find-a-formula) instead.
 
 ### Mistakes
 
@@ -246,7 +248,43 @@ An undefined reference or citation, a label that is there twice, and an environm
 
 Everything else works: typing, brackets, find, go to a line, find in the project, find a formula, saving, building and **Show in manuscript**. So do the previews of links in the pages. Statements and references cannot be looked up. Suggestions stay away without a message. Only when you ask for something that needs TexLab, the window says what is missing and offers **Retry**. It is the same if TexLab ends by itself, as it does in folders with `[`, `]` or `^` in their path. It is never started again without you.
 
+## Typst
+
+A paper in Typst has the same window, the same keys and the same pages as one in LaTeX. These things are different.
+
+### The pages follow the text
+
+- **Each letter is typeset as you type it**, saved or not, in all open files together. While one text is typeset only the newest one waits, so nothing piles up. The page, the zoom and the caret stay where they are.
+- If you type faster than a long paper can be typeset, the pages may be one or two letters behind. If they have to be older than that they are marked.
+- **While the text cannot be typeset**, as with a `$` that has no end yet, the last good pages stay. After a moment they are marked as from an earlier revision, with the reason and its place above them, and the place is underlined in the source. They are never exported as if they were current without a question.
+- The figures, bibliographies and chapters that are not open are read from the disk. What another program changed in them appears when you come back to the window or press **Refresh**.
+- Fonts come from Windows, from Typst itself, and from the files of the project.
+- **Packages are not fetched.** One that is not on your computer is named in the error. Typst's own program fetches it when it compiles the paper once.
+
+### Between the page and the source
+
+- A double-click puts the caret at the very letter that was clicked, in its own file. What you typed since is accounted for. If the pages change between the two clicks, the ones you saw at the first are meant.
+- What Typst makes by itself, such as numbers, leads to what it was made for or says that it has no place in the source. Nothing moves then.
+- Ctrl+Enter shows a line on the page, and all of the equation it is in.
+
+### Writing
+
+- After `@` the list has the labels and the entries of the bibliography, with what they stand for. Chapters that are not open count, and so does text that is not saved. So do labels made a moment ago, and those of a paper that cannot be typeset. Type a part of the label or of the title.
+- After `#`, and in formulas, the list has functions, variables and symbols. These come from [Tinymist](https://github.com/Myriad-Dreamin/tinymist), a program of its own that you install. It starts with the first such question and ends with the project. Without it these suggestions stay away, and all the rest works.
+- In `#include "`, `image("` and `bibliography("` the list has the files that fit.
+- F12 and Ctrl+click go to a label, an entry of a bibliography, a file, or a function of yours. Shift+F12 lists where a label or a citation is used, and Ctrl+Shift+O and Ctrl+T show headings, labelled equations, figures and other results over all files. Numbers are not shown in these lists.
+- Brackets and quotes get their other half, and `$` too. A space after `$` puts one on both sides, for a formula on a line of its own.
+- **Find a formula** is for LaTeX. In a paper in Typst the window says so.
+
+### Compiling, export and history
+
+The menu above the pages has no choice of compilers. **Export Typst source…** saves the files that the paper was made from. Packages that everybody can get are not in it. If the paper uses a package that is only on your computer, its files are listed before you go on. The history, restoring, reading and printing are the same as for LaTeX.
+
+If the program that typesets ends by itself, it is started again with the next change. If it is missing, or if Typst cannot get to an end, the window says so, and you can go on editing and saving.
+
 ## The paper
+
+This is about LaTeX, except where it says otherwise. The pages of Typst are described [above](#typst).
 
 - Saving the main document, or a file that it is made from, starts a build in the background. It always builds the main document: a chapter is never compiled alone. Edits made during a build lead to one more build, of the newest text. Saving a note that the paper does not use, or going to another tab, builds nothing.
 - **What the paper needs is found out from the paper.** Cross-references, the table of contents and other lists are brought up to date in the same build. If the paper has a bibliography, BibTeX or Biber runs when the bibliography or a citation changed, and only then. An index is made with MakeIndex.
@@ -361,7 +399,7 @@ These work from the source and from the pages. A right-click on the pages offers
 
 ### Find a formula
 
-**Ctrl+Shift+M** with the caret in a formula, or **Find this formula** on the pages, looks for that formula in all LaTeX files of the project. Without a formula at the caret you get a field to type one in. Part of a formula can be selected first.
+This is for LaTeX. **Ctrl+Shift+M** with the caret in a formula, or **Find this formula** on the pages, looks for that formula in all LaTeX files of the project. Without a formula at the caret you get a field to type one in. Part of a formula can be selected first.
 
 It compares how formulas are written, not what they mean. These make no difference:
 

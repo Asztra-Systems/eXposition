@@ -9,7 +9,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use exposition_workspace::project;
+use exposition_workspace::project::{self, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -152,6 +152,19 @@ impl Projects {
     pub fn set_place_for_papers(&self, place: &Path) {
         let Some(mut all) = self.all() else { return };
         all.insert("papers_in".into(), Value::String(place.to_string_lossy().into_owned()));
+        self.write(&all);
+    }
+
+    /// What the last new paper was written in.
+    pub fn language_for_papers(&self) -> Kind {
+        let is_typst = self.all().is_some_and(|all| all.get("papers_as").is_some_and(|name| name == "typst"));
+        if is_typst { Kind::Typst } else { Kind::Tex }
+    }
+
+    pub fn set_language_for_papers(&self, language: Kind) {
+        let Some(mut all) = self.all() else { return };
+        let name = if language == Kind::Typst { "typst" } else { "latex" };
+        all.insert("papers_as".into(), Value::String(name.into()));
         self.write(&all);
     }
 }

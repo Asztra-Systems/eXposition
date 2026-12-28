@@ -66,6 +66,7 @@ pub fn file_icon(name: &str) -> impl IntoView + use<> {
     let extension = name.rsplit('.').next().unwrap_or_default().to_lowercase();
     let svg = match extension.as_str() {
         "tex" | "sty" | "cls" => include_str!("../assets/files/tex.svg"),
+        "typ" => include_str!("../assets/files/typst.svg"),
         "lean" => include_str!("../assets/files/lean.svg"),
         "pdf" => include_str!("../assets/files/pdf.svg"),
         "bib" => include_str!("../assets/files/bibliography.svg"),
@@ -270,6 +271,38 @@ impl<T: Clone + 'static> VirtualVector<T> for Rows<T> {
     fn slice(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = T> {
         self.0[range].iter().cloned()
     }
+}
+
+/// One of a few choices beside each other.
+pub fn segment(
+    label: &'static str,
+    is_chosen: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn() + 'static,
+) -> impl IntoView {
+    press_button()
+        .children(Label::new(label))
+        .on_click(move |_| choose())
+        .semantics(move |node| {
+            node.set_label(if is_chosen() { format!("{label}, chosen") } else { label.to_owned() });
+        })
+        .style(move |s| {
+            s.height(24.0)
+                .padding_horiz(9.0)
+                .items_center()
+                .border_radius(6.0)
+                .font_size(12.5)
+                .medium()
+                .color(if is_chosen() { theme::text() } else { theme::muted() })
+                .apply_if(is_chosen(), |s| s.background(theme::raised()).ring(theme::border()))
+                .apply_if(!is_chosen(), |s| s.hover(|s| s.background(theme::hover())))
+                .focus_ring()
+        })
+}
+
+pub fn segment_row(segments: Vec<AnyView>) -> Stack {
+    Stack::horizontal().children(segments).style(|s| {
+        s.gap(2.0).padding(2.0).items_center().flex_shrink(0.0).border_radius(8.0).background(theme::sunken())
+    })
 }
 
 /// A row of a menu. Where something can be chosen, it has room for a check mark.

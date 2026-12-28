@@ -152,6 +152,34 @@ Checked with TexLab 5.26.0, with the two small papers of the assignment (five an
 | Leave no TexLab running after the window was closed or ended by force | Driven |
 | Rename and delete folders while TexLab watches them | Driven |
 
+### Typst
+
+Checked with Typst 0.15.1 and Tinymist 0.15.14, a paper of three chapters with a figure and a bibliography, a new paper, and generated papers of 10, 200 and 300 pages. "By hand" means with the real mouse, moved by a script.
+
+| Capability | Checked by |
+|---|---|
+| Show the text on the screen and not that of the disk, also right after opening, with two changed chapters, and after the compiler was ended from outside | Test, driven: five new windows, each typed into before the first pages were there |
+| Follow each letter in a paper of 10 pages. In 200 and 300, leave out what is overtaken and end with the newest | Driven, ordinary build |
+| Keep the last good pages while the text cannot be typeset, mark them, underline the place, and go on after the repair | Test, driven, ordinary build |
+| Lead from a double-click to the letter, in its own chapter: 64 places at four sizes and in all four layouts, with the same sentence in two chapters and a character outside the basic plane before it | Test |
+| Never lead to text that has moved under the pointer: 30 double-clicks on a target of a 300-page paper while it went to another page, with other text in its old place. One of the first 15 went wrong, which was repaired; none of the 15 after it did | Test, driven |
+| Leave the caret where it is, and say why, if there is no certain place | Test |
+| Bring the source back from behind Lemma with a double-click, at the place | Ordinary build, by hand |
+| Show a line of the source on the page | Test, driven |
+| Preview of references, citations and figures; follow and return | Driven, ordinary build |
+| Suggest labels and entries of the bibliography from closed and unsaved chapters, also in a paper that has never compiled | Test, driven |
+| Suggest functions and symbols with Tinymist, and put the caret between the brackets | Driven |
+| Definitions, uses, outline and mistakes over several files | Test, driven |
+| Bring all 300 references of the 300-page paper up to date after a new heading at its beginning | Driven, by the text of the PDF |
+| Notice changes of a figure and of the bibliography in another program | Driven, with **Refresh** |
+| Keep Windows line endings and a last line without an end, to the byte | Driven |
+| Make a new paper, and ask which of two documents is the main one and remember it | Test, driven |
+| Export the pages after a change that is not saved, with the new text on them; export the sources | Test |
+| Name the files of a package that is only on this computer | Test of the compiler's answer |
+| Look at, compare and restore earlier versions, with the live pages untouched | Test, driven |
+| Say so and go on editing without the compiler, without Tinymist, or with a package that is missing | Driven |
+| Start neither the compiler nor Tinymist for LaTeX, a PDF alone or Lean alone; end them with the project and the window | Driven, by the list of programs |
+
 ### Finding mathematics
 
 Checked with a generated paper of 300 pages in 30 chapters, made for this, in which each case is planted at a known place; with a paper of awkward cases (two files of one name, labels given twice, Windows line endings, characters outside the basic plane); and with the generated one of 100 pages above. "By hand" means with the real mouse, moved by a script. "Simulated" means a TexLab that was made to answer 1.5 s late.
@@ -409,6 +437,24 @@ Typing in the same paper on 28 December, by a script that sends keys and asks th
 | The first search right after an edit | 1.2 ms | 29 ms | 29 ms |
 | In the list of statements, 614 entries | 0.6 ms | 2.8 ms | 31 ms |
 
+Typst, measured on 28 December with an ordinary development build, in which the compiler itself is optimised. The papers are generated, with two formulas and two references on each page. The times are from the key to the pages on the screen, for 30 single letters in the first chapter:
+
+| | 10 pages | 200 pages | 300 pages |
+|---|---|---|---|
+| From starting the program to the first pages | 0.73 s | 0.73 s | 0.76 s |
+| A letter, middle | 15 ms | 91 ms | 123 ms |
+| A letter, 95% within | 20 ms | 97 ms | 130 ms |
+| Of that, showing the pages | 1 ms | 3 ms | 4 ms |
+| 102 letters, one every 40 ms: texts typeset | 103 | 63 | 42 |
+| The same: how often new pages were shown | 103 | 12 | 12 |
+| Longest time that the window did not answer meanwhile | at most 28 ms in all three | | |
+| Memory of the window, before and after 100 edits | 575 and 640 MB | 538 and 596 MB | 536 and 542 MB |
+| Memory of the compiler, before and after | 39 and 39 MB | 181 and 216 MB | 284 and 290 MB |
+
+Four later runs with the 300 pages gave 130 to 161 ms for the middle letter. In two of them other programs were busy on the machine; then single letters took up to 0.45 s, and the window did not answer for 0.15 s three times.
+
+After 700 edits of the 10 pages the window held about 580 MB. At rest the compiler used no processor time in ten seconds, and the window as much as before. The first paper after the computer was started takes most of a second longer, while the fonts are read. Tinymist held 25 MB, since it is not asked to typeset anything. Changing the desktop and building it again takes 4.4 s, against 4.6 s before Typst was there.
+
 Lean, on the same machine as above and on 25 December, with the project described above:
 
 | | Time |
@@ -481,6 +527,19 @@ The window held about 0.4 GB.
 - eXposition has no dialog for printing of its own. If your PDF program has no command for it, as browsers do not, the pages open there.
 - The archive of the sources holds what the last run read. A file that is only used under a condition that was not met is not in it.
 
+**Typst**
+- The version is the one built in, 0.15.1. A paper that needs another may not compile, or may look different.
+- Packages are not fetched, and fonts are not installed. A template from Typst's collection has to be there already.
+- In a long paper the pages lag behind fast typing by one or two letters, at most about 0.4 s. For 0.7 s after a letter that breaks the text the last pages still count as **Built**. An export looks at the text itself and is not fooled by either.
+- The list of statements and the suggestions have no numbers. A figure is previewed there with its caption, not always with the picture. There is no list of proofs.
+- Results are recognised by their label and by the names of common functions, such as `theorem`. What a function of yours writes, and labels that it makes, are not known.
+- Formulas cannot be searched for by what they are. In both languages **Ctrl+Shift+F** finds their text.
+- Bibliographies in the format of Typst's own (`.yml`) are read for their entries, but cannot be edited here.
+- References are listed within the paper. If a file is not part of it, then within that file and what it includes.
+- If a file is only read under a condition that was not met, it is not in the exported sources.
+- Settings such as inputs for `sys.inputs`, another root folder or HTML as the result are not offered.
+- Lemma's demonstration works with the LaTeX sample only.
+
 **Version history**
 - It is on this computer only and is no backup.
 - What was typed and not yet saved is in no version. Autosave writes about every two seconds at the latest while you type.
@@ -505,7 +564,7 @@ The window held about 0.4 GB.
 
 **Finding mathematics**
 - An item of a list is shown as "Item" with its label, since TexLab may give it a wrong number. A section with a formula in its title is listed without its number, and formulas in titles are shown as LaTeX.
-- Formulas are compared as they are written. No macro is replaced by what it stands for, and nothing is known about what is equal.
+- Formulas are looked for in LaTeX files only, and compared as they are written. No macro is replaced by what it stands for, and nothing is known about what is equal.
 - Formulas are looked for between `$`, `\(`, `\[` and in the displays of LaTeX and amsmath. Those in `\ensuremath`, in displays that you defined yourself, or between `\iffalse` and `\fi` are not found. Other conditions are not evaluated: both sides are searched.
 - A formula that does not end is left out, up to the next paragraph that can be read.
 - In a paper that is opened as a PDF alone, only previews work. References and formulas need the source.
@@ -529,7 +588,7 @@ The window held about 0.4 GB.
 - Mathematics in your own messages is shown as you typed it.
 
 **Security**
-- Papers are compiled with your permissions and no sandbox. Shell escape is off. Open only papers you trust.
+- Papers in LaTeX are compiled with your permissions and no sandbox. Shell escape is off. Open only papers you trust. Typst runs no programs, and what it may read ends at the folder of the project, apart from packages and fonts.
 - Lean runs code from the project and its packages with your permissions as soon as a file is opened. Open only projects you trust.
 
 **Interface**
@@ -550,7 +609,9 @@ The window held about 0.4 GB.
 - Real scanned books, papers with hundreds of pages, and PDFs from many different programs. In a few of many automated runs of the wheel, some of its steps never reached the window; the cause was not found, and it did not happen again.
 - Screen readers. Controls and messages have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
-- Other versions of TexLab than 5.26.0.
+- Other versions of TexLab than 5.26.0, and of Tinymist than 0.15.14.
+- Papers in Typst by real authors, and ones with large packages for drawings or presentations. Those here were generated or written for the test.
+- Exporting a Typst paper with the dialog of Windows. The same steps are tested up to the dialog and after it.
 - The version history over weeks of real work, in projects with more than 6,500 files, and with large figures. The passing of time was simulated.
 - A disk that is really full, and a real power failure in the middle of a restore. The test for it cannot tell whether a disk keeps what it says it has written.
 - MiKTeX, and TeX Live other than 2026.

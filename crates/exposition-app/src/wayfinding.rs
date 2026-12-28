@@ -12,11 +12,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use exposition_workspace::files;
+use exposition_workspace::language::session::{Place, Query, Reply};
 use exposition_workspace::lean::positions::{Lines, Position, Span};
+use exposition_workspace::markup;
 use exposition_workspace::passage;
 use exposition_workspace::project::Kind;
-use exposition_workspace::tex::{Build, PageSpan, Source, SourceSpan, formula, statement, syntax};
-use exposition_workspace::texlab::session::{Place, Query, Reply};
+use exposition_workspace::tex::{Build, PageSpan, Source, SourceSpan, formula, statement};
 use floem::ViewId;
 use floem::kurbo::Point;
 use floem::prelude::*;
@@ -25,13 +26,13 @@ use floem::views::editor::command::Command;
 use floem::views::editor::core::command::EditCommand;
 
 use crate::menu::Menu;
+use crate::names::{Entry, Map, PROOF, Part, RESULT, SECTION};
 use crate::places::{Hit, Sort};
 use crate::reader::{Shown, is_same};
 use crate::shell::Shell;
 use crate::source::{Left, SourceView};
 use crate::sources::CHANGED;
 use crate::statements::{is_definition, is_in, tally};
-use crate::texlab::{Entry, Map, PROOF, Part, RESULT, SECTION};
 
 /// No way back is longer than this.
 const LONGEST: usize = 100;
@@ -57,10 +58,11 @@ pub struct Trail {
 }
 
 /// The name at an offset, or the one that ends there, with its brace or without.
-fn name_at(text: &str, offset: usize) -> Option<Range<usize>> {
-    let before = text[..offset].strip_suffix('}').unwrap_or(&text[..offset]);
+fn name_at(kind: Kind, text: &str, offset: usize) -> Option<Range<usize>> {
+    let ends = if kind == Kind::Typst { ['>', '"'] } else { ['}', '}'] };
+    let before = text[..offset].strip_suffix(ends).unwrap_or(&text[..offset]);
     let places = [offset, offset.saturating_sub(1), before.len().saturating_sub(1)];
-    places.into_iter().filter(|at| text.is_char_boundary(*at)).find_map(|at| syntax::thing_at(text, at))
+    places.into_iter().filter(|at| text.is_char_boundary(*at)).find_map(|at| markup::thing_at(kind, text, at))
 }
 
 /// The line around an offset, without its ending.
@@ -125,7 +127,7 @@ impl Shell {
         let mut texts = HashMap::new();
         for file in files {
             if !texts.contains_key(file) {
-                texts.insert(file.clone(), self.texlab.text_of(file));
+                texts.insert(file.clone(), self.sources.text_of(file));
             }
         }
         Texts(texts)
@@ -168,7 +170,7 @@ impl Shell {
             ("f", _) if modifiers == Modifiers::CONTROL => self.open_finder(&source, false),
             ("h", _) if modifiers == Modifiers::CONTROL => self.open_finder(&source, true),
             ("g", _) if modifiers == Modifiers::CONTROL => self.ask_for_line(&source),
-            ("o", _) if modifiers == BOTH && source.kind.get_untracked() == Kind::Tex => self.outline(&source),
+            ("o", _) if modifiers == BOTH && source.kind.get_untracked().is_manuscript() => self.outline(&source),
             (_, Key::Named(NamedKey::F3)) if modifiers.is_empty() => self.find_next(&source, true),
             (_, Key::Named(NamedKey::F3)) if modifiers == Modifiers::SHIFT => self.find_next(&source, false),
             _ if source.has_keyboard(focused) => return self.caret_key(&source, pressed),
@@ -206,8 +208,9 @@ impl Shell {
             move |shell: &Rc<Self>| act(shell, &source)
         };
         let mut menu = Menu::default();
-        if source.kind.get_untracked() == Kind::Tex {
-            if name_at(&source.file.text(), source.caret()).is_some() {
+        let kind = source.kind.get_untracked();
+        if kind.is_manuscript() {
+            if name_at(kind, &source.file.text(), source.caret()).is_some() {
                 menu =
                     menu.row("Go to definition", "F12", on(|shell, source| shell.follow_name(source, source.caret())));
                 menu = menu.row(
@@ -216,7 +219,7 @@ impl Shell {
                     on(|shell, source| shell.find_references(source, source.caret())),
                 );
             }
-            if formula::around(&source.file.text(), &source.selected()).is_some() {
+            if kind == Kind::Tex && formula::around(&source.file.text(), &source.selected()).is_some() {
                 menu = menu.row("Find this formula", "Ctrl+Shift+M", Self::find_formula);
             }
             menu = menu.row("Show in manuscript", "Ctrl+Enter", on(Self::show_in_manuscript));
@@ -348,8 +351,11 @@ impl Shell {
         then: impl FnOnce(&Rc<Self>, &Rc<SourceView>, Range<usize>, Vec<Place>) + 'static,
     ) {
         let text = source.file.text();
-        let Some(word) = name_at(&text, offset) else {
-            return source.writing.say(offset..offset, "There is no command, label, citation or file name here.");
+        let kind = source.kind.get_untracked();
+        let Some(word) = name_at(kind, &text, offset) else {
+            let command = if kind == Kind::Typst { "function" } else { "command" };
+            let nothing = format!("There is no {command}, label, citation or file name here.");
+            return source.writing.say(offset..offset, nothing);
         };
         // The end of a name is not in it any more.
         let last = text[word.clone()].char_indices().next_back().map_or(0, |(at, _)| at);
@@ -358,7 +364,7 @@ impl Shell {
         self.asking.set(turn);
         source.writing.dismiss_card();
         let (shell, asked, revision) = (self.clone(), source.clone(), source.file.log().revision());
-        self.texlab.ask(query, &source.file.path(), offset, move |reply| {
+        self.names_for(&source.file.path()).ask(query, &source.file.path(), offset, move |reply| {
             let front = Effect::untrack(|| shell.front_source()).filter(|front| Rc::ptr_eq(front, &asked));
             let is_current = shell.asking.get() == turn && asked.file.log().revision() == revision;
             if front.is_none() || !is_current {
@@ -382,7 +388,7 @@ impl Shell {
                 return shell.go_to(place);
             }
             let (asking, source, turn) = (shell.clone(), source.clone(), shell.asking.get());
-            shell.texlab.map(move |map| {
+            shell.names_for(&source.file.path()).clone().map(move |map| {
                 if asking.asking.get() != turn {
                     return;
                 }
@@ -401,7 +407,7 @@ impl Shell {
     /// Open the file that is named at `word`, if one is.
     fn follow_file(self: &Rc<Self>, source: &Rc<SourceView>, word: Range<usize>) {
         let (shell, asked, turn) = (self.clone(), source.clone(), self.asking.get());
-        self.texlab.ask(Query::Links, &source.file.path(), 0, move |reply| {
+        self.names_for(&source.file.path()).ask(Query::Links, &source.file.path(), 0, move |reply| {
             if shell.asking.get() != turn {
                 return;
             }
@@ -430,7 +436,7 @@ impl Shell {
                 return source.writing.say(word, format!("Nothing in this project refers to `{name}`."));
             }
             let (listing, path, turn) = (shell.clone(), source.file.path(), shell.asking.get());
-            shell.texlab.map(move |map| {
+            shell.names_for(&path.clone()).map(move |map| {
                 if listing.asking.get() == turn {
                     listing.list_uses(&name, places, &map, &path);
                 }
@@ -473,7 +479,7 @@ impl Shell {
             }
         }
         let texts = self.texts_of(known.keys());
-        let (shell, turn) = (self.clone(), self.asking.get());
+        let (shell, turn, kind) = (self.clone(), self.asking.get(), Kind::of(own));
         let read = self.scope.create_sender(move |(hits, said, is_certain): (Vec<Hit>, String, bool)| {
             if shell.asking.get() == turn {
                 let title = if is_certain { &title } else { &uncertain };
@@ -483,12 +489,21 @@ impl Shell {
         std::thread::spawn(move || {
             let texts = texts.read();
             let lines = lines_of(&texts);
+            // In Typst only what comes before it tells a label from its use.
+            let given: HashMap<&Path, Vec<Range<usize>>> = texts
+                .iter()
+                .filter(|(path, _)| Kind::of(path) == Kind::Typst)
+                .map(|(path, text)| (path.as_path(), markup::labels(Kind::Typst, text)))
+                .collect();
             let mut hits: Vec<_> = places
                 .into_iter()
                 .filter_map(|place| {
                     let ((order, name), text) = (known.get(&place.file)?.clone(), texts.get(&place.file)?);
                     let range = lines[place.file.as_path()].range(place.span);
-                    let is_definition = is_definition(text, range.start);
+                    let is_definition = match given.get(place.file.as_path()) {
+                        Some(labels) => labels.contains(&range),
+                        None => is_definition(text, range.start),
+                    };
                     let note = match order {
                         usize::MAX => "Not in this paper",
                         _ if is_definition => "Defined here",
@@ -505,7 +520,7 @@ impl Shell {
             let files = uses.iter().collect::<HashSet<_>>().len();
             let outside = hits.iter().filter(|(key, _)| key.0).count();
             let definitions = hits.iter().filter(|(key, _)| !key.0 && !key.1).count();
-            let said = if is_counted { tally(uses.len(), files, definitions, outside) } else { String::new() };
+            let said = if is_counted { tally(kind, uses.len(), files, definitions, outside) } else { String::new() };
             read((hits.into_iter().map(|(_, hit)| hit).collect(), said, definitions < 2));
         });
     }
@@ -518,7 +533,8 @@ impl Shell {
         let turn = self.asking.get() + 1;
         self.asking.set(turn);
         let (shell, source) = (self.clone(), source.clone());
-        self.texlab.map(move |map| {
+        let names = self.names_for(&source.file.path()).clone();
+        names.clone().map(move |map| {
             let is_current =
                 move |shell: &Rc<Self>| shell.asking.get() == turn && shell.over.with_untracked(Option::is_none);
             if !is_current(&shell) {
@@ -529,7 +545,7 @@ impl Shell {
                 return shell.list_outline(Some(&source), (*map).clone());
             }
             let (listing, asked) = (shell.clone(), source.clone());
-            shell.texlab.ask(Query::Symbols, &own, 0, move |reply| match reply {
+            names.ask(Query::Symbols, &own, 0, move |reply| match reply {
                 Some(Reply::Symbols(symbols)) if is_current(&listing) => {
                     let mut map = Map::default();
                     let own = asked.file.path();
@@ -545,7 +561,8 @@ impl Shell {
 
     /// Look for a statement of the paper from wherever the keyboard is.
     pub fn find_statement(self: &Rc<Self>) {
-        if let Some(source) = self.source_with_keyboard().filter(|source| source.kind.get_untracked() == Kind::Tex) {
+        let source = self.source_with_keyboard();
+        if let Some(source) = source.filter(|source| source.kind.get_untracked().is_manuscript()) {
             return self.outline(&source);
         }
         let Some(session) = self.session.get_untracked() else { return };
@@ -553,11 +570,12 @@ impl Shell {
         let turn = self.asking.get() + 1;
         self.asking.set(turn);
         let shell = self.clone();
-        self.texlab.map(move |map| {
+        let names = self.names_for(&session.paper.path()).clone();
+        names.clone().map(move |map| {
             if shell.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
                 return;
             }
-            match shell.texlab.is_unavailable() {
+            match names.is_blind() {
                 Some(reason) => session.tell(format!("{reason} Ctrl+Shift+O lists the contents of the pages.")),
                 None => shell.list_outline(None, (*map).clone()),
             }
@@ -685,17 +703,24 @@ impl Shell {
     }
 }
 
-/// The rank of a heading, from the command it is made with. `None` for anything
-/// that is in a section and makes none.
+/// The rank of a heading, from the command it is made with or the marks before it.
+/// `None` for anything that is in a section and makes none.
 fn rank(source: &str) -> Option<usize> {
+    if source.starts_with('=') {
+        return Some(source.bytes().take_while(|byte| *byte == b'=').count());
+    }
     const RANKS: [&str; 7] = ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"];
     let command = source.trim_start().strip_prefix('\\')?;
     let end = command.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(command.len());
     RANKS.iter().position(|rank| *rank == &command[..end])
 }
 
-/// The proofs of a file. TexLab does not list them.
+/// The proofs of a file. TexLab does not list them, and Typst has none that could be
+/// told from anything else.
 fn proofs(file: &Path, text: &str) -> Vec<Entry> {
+    if Kind::of(file) != Kind::Tex {
+        return Vec::new();
+    }
     let lines = Lines::of(text);
     let found = statement::proofs(text).into_iter().map(|proof| {
         let start = lines.position(proof.range.start);
@@ -731,7 +756,7 @@ fn headings(entries: Vec<(String, Entry)>, texts: &HashMap<PathBuf, String>) -> 
         let (Some(text), Some(lines)) = (texts.get(&entry.file), known.get(entry.file.as_path())) else { continue };
         let begins = &text[lines.offset(entry.span.start)..];
         let (rank, sort) = (rank(begins), sort_of(&entry, begins));
-        let labels = labels.entry(entry.file.clone()).or_insert_with(|| syntax::labels(text));
+        let labels = labels.entry(entry.file.clone()).or_insert_with(|| markup::labels(Kind::of(&entry.file), text));
         let own = lines.range(entry.span);
         let is_its = |label: &&Range<usize>| {
             own.contains(&label.start) && entry.key.as_deref() == Some(text[(*label).clone()].trim())
@@ -767,8 +792,8 @@ fn headings(entries: Vec<(String, Entry)>, texts: &HashMap<PathBuf, String>) -> 
 
 #[cfg(test)]
 mod tests {
+    use exposition_workspace::language::session::Symbol;
     use exposition_workspace::lean::positions::Position;
-    use exposition_workspace::texlab::session::Symbol;
 
     use super::*;
 

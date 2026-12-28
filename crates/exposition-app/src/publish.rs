@@ -9,7 +9,7 @@ use std::rc::Rc;
 use exposition_workspace::export::{self, Archive};
 use exposition_workspace::os;
 use exposition_workspace::state::PaperId;
-use exposition_workspace::tex::{Compiler, Diagnostic, Effort, Taken, toolchain};
+use exposition_workspace::tex::{Compiler, Diagnostic, Effort, Taken};
 use floem::file::{FileDialog, FileSpec};
 use floem::kurbo::Point;
 use floem::prelude::*;
@@ -107,9 +107,11 @@ impl Order {
 impl Shell {
     /// Add what can be done with the paper as a whole.
     pub fn with_exports(&self, menu: Menu) -> Menu {
+        let paper = self.session.get_untracked().map(|session| session.paper.clone());
+        let language = paper.map_or("LaTeX", |paper| paper.language());
         let order = |way: Way| move |shell: &Rc<Self>| shell.publish(Order::new(way));
         menu.row("Export PDF…", "", order(Way::Pdf))
-            .row("Export LaTeX source…", "", order(Way::Sources))
+            .row(format!("Export {language} source…"), "", order(Way::Sources))
             .row("Print…", "", order(Way::Print))
             .row("Reveal PDF in File Explorer", "", order(Way::Reveal))
     }
@@ -119,7 +121,7 @@ impl Shell {
         let Some(session) = self.session.get_untracked() else { return };
         let paper = &session.paper;
         if !paper.can_compile() {
-            return self.show_menu(Menu::default().note(toolchain::GUIDANCE.into()), at);
+            return self.show_menu(Menu::default().note(paper.guidance().into()), at);
         }
         let mut menu = Menu::default();
         let build = paper.build.get_untracked();
@@ -164,7 +166,7 @@ impl Shell {
     pub fn publish(self: &Rc<Self>, order: Order) {
         let Some(session) = self.session.get_untracked() else { return };
         if !session.paper.can_compile() {
-            return self.ask(Question::new("There are no pages", toolchain::GUIDANCE, "Close"));
+            return self.ask(Question::new("There are no pages", session.paper.guidance(), "Close"));
         }
         if !self.unsaved().is_empty() {
             return session.tell("Your last changes are not saved, so they would be missing. Save them first.");
@@ -209,11 +211,11 @@ impl Shell {
         let stem = main.file_stem().unwrap_or_default().to_string_lossy();
         let (title, name, kind) = match order.way {
             Way::Sources => (
-                "Export LaTeX source",
+                format!("Export {} source", session.paper.language()),
                 format!("{stem}-source.zip"),
                 FileSpec { name: "ZIP archive", extensions: &["zip"] },
             ),
-            _ => ("Export PDF", format!("{stem}.pdf"), FileSpec { name: "PDF", extensions: &["pdf"] }),
+            _ => ("Export PDF".to_owned(), format!("{stem}.pdf"), FileSpec { name: "PDF", extensions: &["pdf"] }),
         };
         let mut dialog = FileDialog::new().title(title).default_name(name).allowed_types(vec![kind]);
         if let Some(folder) = main.parent() {
@@ -243,7 +245,7 @@ impl Shell {
         }
         let project = self.folder.get_untracked().unwrap_or_else(|| main.parent().unwrap_or(&main).to_path_buf());
         // Whoever compiles the archive has to know.
-        let compiler = Some(taken.compiler).filter(|one| *one != Compiler::default());
+        let compiler = taken.compiler.filter(|one| *one != Compiler::default());
         let (shell, session) = (self.clone(), session.clone());
         let (asked, target) = (order.clone(), to.clone());
         let done = self.scope.create_sender(move |done: io::Result<Exported>| {

@@ -65,7 +65,42 @@ fn open(folder: PathBuf, papers: Vec<Vec<u8>>) -> Test {
     test
 }
 
+/// An owner that is asked for the source of a passage, and of which pages.
+struct Asked(RefCell<Vec<*const Document>>);
+
+impl Host for Asked {
+    fn carry(&self, _from: &Document, _to: &Document, spot: Spot) -> Option<Spot> {
+        Some(spot)
+    }
+
+    fn double_click(&self, document: &Document, _page: usize, _x: f64, _y: f64) -> bool {
+        self.0.borrow_mut().push(document);
+        true
+    }
+
+    fn reveals(&self) -> bool {
+        true
+    }
+}
+
 impl Test {
+    /// Show other pages, so soon that a second click still makes a double-click.
+    fn bring_at_once(&mut self, bytes: Vec<u8>) -> Arc<Document> {
+        let (reader, next) = (self.reader(), Arc::new(Document::open(bytes).unwrap()));
+        reader.bring(next.clone());
+        let is_shown = || reader.shown.with_untracked(|shown| Arc::ptr_eq(&shown.as_ref().unwrap().document, &next));
+        for _ in 0..80 {
+            if is_shown() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+            self.window.advance_clock(Duration::from_millis(3));
+            self.window.settle().unwrap();
+        }
+        assert!(is_shown());
+        next
+    }
+
     /// Wait for the pages, for a search, for timers and for a glide to end.
     fn settle(&mut self) {
         let readers = self.readers.clone();
@@ -534,7 +569,7 @@ fn full_screen_does_not_search_again() {
 fn a_double_click_on_a_link_that_leads_nowhere_else_does_not_go_back() {
     struct Source(Cell<usize>);
     impl Host for Source {
-        fn double_click(&self, _page: usize, _x: f64, _y: f64) -> bool {
+        fn double_click(&self, _document: &Document, _page: usize, _x: f64, _y: f64) -> bool {
             self.0.set(self.0.get() + 1);
             true
         }
@@ -555,6 +590,53 @@ fn a_double_click_on_a_link_that_leads_nowhere_else_does_not_go_back() {
     test.settle();
     assert_eq!((reader.place(), host.0.get()), (place, 1));
     assert!(reader.history.get_untracked().can_go_back());
+}
+
+#[test]
+fn a_double_click_means_the_pages_of_its_first_click() {
+    let mut test = read("between", vec![paper()]);
+    let (reader, host) = (test.reader(), Rc::new(Asked(RefCell::default())));
+    reader.set_host(host.clone());
+    let first = reader.shown.get_untracked().unwrap().document.clone();
+    let at = test.on_screen(0, 73.0, 86.0);
+    test.window.click(at.x, at.y);
+    let next = test.bring_at_once([paper(), b"% changed\n".to_vec()].concat());
+    test.window.click(at.x, at.y);
+    assert_eq!(*host.0.borrow(), [Arc::as_ptr(&first)]);
+    // Later it is about the pages that are there then.
+    test.settle();
+    test.window.double_click(at.x, at.y);
+    assert_eq!(host.0.borrow()[1], Arc::as_ptr(&next));
+}
+
+#[test]
+fn a_link_is_not_followed_when_its_pages_go_before_the_release() {
+    let mut test = read("held-link", vec![paper()]);
+    let (reader, host) = (test.reader(), Rc::new(Asked(RefCell::default())));
+    reader.set_host(host.clone());
+    let first = reader.shown.get_untracked().unwrap().document.clone();
+    let at = test.on_screen(0, 80.0, 86.0);
+    test.window.pointer_down(at.x, at.y);
+    test.bring_at_once([paper(), b"% changed\n".to_vec()].concat());
+    test.window.pointer_up(at.x, at.y);
+    assert!(!reader.history.get_untracked().can_go_back());
+    test.window.click(at.x, at.y);
+    assert_eq!(*host.0.borrow(), [Arc::as_ptr(&first)]);
+}
+
+#[test]
+fn a_double_click_on_a_link_means_the_pages_the_link_was_in() {
+    let mut test = read("swapped-link", vec![paper()]);
+    let (reader, host) = (test.reader(), Rc::new(Asked(RefCell::default())));
+    reader.set_host(host.clone());
+    let (first, place) = (reader.shown.get_untracked().unwrap().document.clone(), reader.place());
+    let at = test.on_screen(0, 80.0, 86.0);
+    test.window.click(at.x, at.y);
+    test.bring_at_once([paper(), b"% changed\n".to_vec()].concat());
+    test.window.click(at.x, at.y);
+    assert_eq!(*host.0.borrow(), [Arc::as_ptr(&first)]);
+    test.settle();
+    assert_eq!(reader.place(), place);
 }
 
 #[test]

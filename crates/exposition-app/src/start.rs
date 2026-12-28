@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use exposition_workspace::arrange;
 use exposition_workspace::os;
-use exposition_workspace::project;
+use exposition_workspace::project::{self, Kind};
 use floem::kurbo::Point;
 use floem::prelude::*;
 use floem::views::PlaceholderTextClass;
@@ -22,7 +22,8 @@ use crate::reader::is_same;
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    Emphasis, button, icon, icon_button, maybe, press_button, quiet_scroll, spacer, text, with_live_tip,
+    Emphasis, button, icon, icon_button, maybe, press_button, quiet_scroll, segment, segment_row, spacer, text,
+    with_live_tip,
 };
 
 /// The projects that the start view shows, and those the menu does.
@@ -57,7 +58,7 @@ impl Shell {
 
     pub fn choose_file(self: &Rc<Self>) {
         let kinds = vec![
-            FileSpec { name: "Papers, Lean and text", extensions: &["tex", "pdf", "lean", "bib", "md", "txt"] },
+            FileSpec { name: "Papers, Lean and text", extensions: &["tex", "typ", "pdf", "lean", "bib", "md", "txt"] },
             FileSpec { name: "All files", extensions: &["*"] },
         ];
         choose(FileDialog::new().title("Open a file").allowed_types(kinds), self, |shell, path| shell.open(path));
@@ -93,6 +94,7 @@ impl Shell {
         self.show_over(Over::NewPaper(Rc::new(NewPaper {
             name: scope.create_rw_signal(String::new()),
             location: scope.create_rw_signal(location),
+            language: scope.create_rw_signal(self.projects.language_for_papers()),
             trouble: scope.create_rw_signal(None),
         })));
     }
@@ -356,6 +358,7 @@ fn remove(shell: &Rc<Shell>, folder: &Path, gone: Memo<bool>) -> AnyView {
 pub struct NewPaper {
     name: RwSignal<String>,
     location: RwSignal<PathBuf>,
+    language: RwSignal<Kind>,
     trouble: RwSignal<Option<String>>,
 }
 
@@ -372,9 +375,11 @@ impl NewPaper {
             return self.trouble.set(Some(reason));
         }
         shell.close_over();
-        shell.leave_then(move |shell| match arrange::new_paper(&location, &name) {
+        let language = self.language.get_untracked();
+        shell.leave_then(move |shell| match arrange::new_paper(&location, &name, language) {
             Ok(paper) => {
                 shell.projects.set_place_for_papers(&location);
+                shell.projects.set_language_for_papers(language);
                 let folder = paper.parent().unwrap_or(&location).to_path_buf();
                 shell.arrive(&folder, Wanted { main: Some(paper), is_new: true, ..Wanted::default() });
             }
@@ -384,7 +389,7 @@ impl NewPaper {
 }
 
 pub fn form(shell: &Rc<Shell>, form: &Rc<NewPaper>) -> impl IntoView + use<> {
-    let (name, location, trouble) = (form.name, form.location, form.trouble);
+    let (name, location, language, trouble) = (form.name, form.location, form.language, form.trouble);
     Effect::new(move |_| {
         name.track();
         location.track();
@@ -434,10 +439,11 @@ pub fn form(shell: &Rc<Shell>, form: &Rc<NewPaper>) -> impl IntoView + use<> {
         .style(|s| s.width_full().gap(8.0).items_center());
     let result = text(move || {
         let name = name.with(|name| name.trim().to_owned());
+        let file = if language.get() == Kind::Typst { "main.typ" } else { "main.tex" };
         match trouble.get() {
             Some(trouble) => trouble,
-            None if name.is_empty() => "A folder of this name is created there, with main.tex in it.".into(),
-            None => format!("Creates the folder {name} there, with main.tex in it."),
+            None if name.is_empty() => format!("A folder of this name is created there, with {file} in it."),
+            None => format!("Creates the folder {name} there, with {file} in it."),
         }
     })
     .style(move |s| {
@@ -452,7 +458,14 @@ pub fn form(shell: &Rc<Shell>, form: &Rc<NewPaper>) -> impl IntoView + use<> {
     let (cancel, third) = stop_button("Cancel".into(), Emphasis::Plain, move || gives_up.close_over());
     let (made, made_in) = (form.clone(), shell.clone());
     let (create, fourth) = stop_button("Create paper".into(), Emphasis::Primary, move || made.create(&made_in));
-    shell.stops_over.replace(vec![first, second, third, fourth]);
+    let mut stops = vec![first];
+    let languages = [(Kind::Tex, "LaTeX"), (Kind::Typst, "Typst")].map(|(kind, name)| {
+        let choice = segment(name, move || language.get() == kind, move || language.set(kind)).into_view();
+        stops.push(choice.id());
+        choice.into_any()
+    });
+    stops.extend([second, third, fourth]);
+    shell.stops_over.replace(stops);
     let label = |label: &'static str| Label::new(label).style(|s| s.color(theme::muted()).medium().font_size(12.5));
     let field = |name: &'static str, control: AnyView| {
         Stack::vertical().children((label(name), control)).style(|s| s.width_full().gap(6.0))
@@ -461,6 +474,7 @@ pub fn form(shell: &Rc<Shell>, form: &Rc<NewPaper>) -> impl IntoView + use<> {
     let views = vec![
         Label::new("New paper").style(|s| s.semibold().font_size(15.0)).into_any(),
         field("Name", input.into_any()).into_any(),
+        field("Written in", Stack::horizontal().children((segment_row(languages.into()),)).into_any()).into_any(),
         field("Location", place.into_any()).into_any(),
         result.into_any(),
         row.into_any(),
@@ -531,7 +545,7 @@ fn several(shell: &Rc<Shell>, candidates: &[PathBuf]) -> impl IntoView + use<> {
         let (name, path, shell) = (shell.sources.name(path), path.clone(), shell.clone());
         press_button()
             .children((
-                explorer::kind_icon(&name, project::Kind::Tex),
+                explorer::kind_icon(&name, Kind::of(&path)),
                 Label::new(name.clone()).style(|s| s.medium().min_width(0.0).text_ellipsis()),
             ))
             .on_click(move |_| shell.set_main(&path))
@@ -564,8 +578,7 @@ fn none(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let shell = shell.clone();
         button(Some(icon::FILE_PLUS), || "New file".into(), Emphasis::Plain, || true, move || shell.new_file())
     };
-    let about =
-        "Open a file from the list, or make a new one. To see pages, choose the LaTeX document they are built from.";
+    let about = "Open a file from the list, or make a new one. To see pages, choose the document they are built from.";
     let choose = choose_main(shell, Emphasis::Plain);
     column(vec![heading("Nothing is open".into(), about.into()).into_any(), buttons(vec![new.into_any(), choose])])
 }

@@ -63,7 +63,7 @@ impl Panes {
 
 /// A paragraph without the headings right above it, unless `offset` is in one.
 fn below_headings(text: &str, passage: Range<usize>, offset: usize) -> Range<usize> {
-    const HEADINGS: [&str; 6] = ["\\part", "\\chapter", "\\section", "\\subsection", "\\subsubsection", "\\label"];
+    const HEADINGS: [&str; 7] = ["\\part", "\\chapter", "\\section", "\\subsection", "\\subsubsection", "\\label", "="];
     let mut start = passage.start;
     for line in text[passage.clone()].split_inclusive('\n') {
         let next = start + line.len();
@@ -100,7 +100,7 @@ impl Session {
         lean: &Rc<Lean>,
     ) -> Rc<Self> {
         let scope = Scope::new();
-        let paper = Paper::of(state.clone(), source.file.clone(), scope);
+        let paper = Paper::of(state.clone(), source.file.clone(), sources.clone(), scope);
         let viewer = Viewer::new(paper.clone(), desk);
         let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone(), lean.clone());
         let notice = scope.create_rw_signal(None);

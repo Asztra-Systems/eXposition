@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use exposition_workspace::files;
 use exposition_workspace::state::{PaperId, State, Typesetting};
 use exposition_workspace::tex::{
-    Build, CancelFlag, Compiler, Diagnostic, Effort, Engine, Job, Outcome, PagePoint, PageSpan, Toolchain,
+    Build, CancelFlag, Compiler, Diagnostic, Effort, Engine, Job, Outcome, PagePoint, PageSpan, Toolchain, Typesetter,
 };
 
 struct Paper {
@@ -47,7 +47,14 @@ fn paper(folder: &str, text: &str) -> Option<Paper> {
 impl Paper {
     fn job(&self, effort: Effort) -> Job {
         let file = files::load(&self.path).unwrap();
-        Job { revision: 1, path: self.path.clone(), source: Arc::from(file.text), hash: file.hash, effort }
+        Job {
+            revision: 1,
+            path: self.path.clone(),
+            source: Arc::from(file.text),
+            hash: file.hash,
+            effort,
+            texts: Vec::new(),
+        }
     }
 
     fn run(&self, effort: Effort) -> Outcome {
@@ -93,7 +100,7 @@ impl Paper {
 
 /// The text of the pages without its spaces.
 fn text(build: &Build) -> String {
-    let glyphs = build.pages.iter().flat_map(|page| &page.mapping.glyphs);
+    let glyphs = build.pages.iter().flat_map(|page| page.glyphs());
     glyphs.filter_map(|glyph| glyph.text.as_deref()).collect::<String>().split_whitespace().collect()
 }
 
@@ -207,7 +214,7 @@ fn a_paper_is_typeset_with_the_compiler_it_names_or_was_given() {
         fs::write(&paper.path, named).unwrap();
         let build = paper.build();
         assert!(text(&build).contains(mark) && text(&build).contains("Institutiones"), "{}", text(&build));
-        let glyphs = &build.pages[0].mapping.glyphs;
+        let glyphs = build.pages[0].glyphs();
         let slot = glyphs.iter().position(|glyph| glyph.text.as_deref() == Some("M")).unwrap();
         let at = |slot| PagePoint { page: 0, slot };
         let source = build.span_source(&PageSpan { start: at(slot), end: at(slot + 4) }).unwrap();

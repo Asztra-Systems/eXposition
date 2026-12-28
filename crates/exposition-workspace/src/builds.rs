@@ -143,6 +143,12 @@ impl Input {
         Self { path: path.to_path_buf(), stamp, content }
     }
 
+    /// A file that was read and held this then. Nothing if it is another by now.
+    pub fn known(path: &Path, hash: ContentHash) -> Option<Self> {
+        let input = Self::of(path);
+        (input.hash() == Some(hash)).then_some(input)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

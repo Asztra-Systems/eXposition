@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/exposition-app", "crates/exposition-lemma", "crates/exposition-workspace"]
-# The desktop starts Lemma from the folder it is in itself, so both are built.
+members = ["crates/exposition-app", "crates/exposition-lemma", "crates/exposition-typst", "crates/exposition-workspace"]
+# The desktop starts Lemma from the folder it is in itself, so both are built. It
+# starts the program for Typst from there too, which takes a while to build once:
+# cargo build -p exposition-typst
 default-members = ["crates/exposition-app", "crates/exposition-lemma"]
 
 [workspace.package]
@@ -31,6 +33,13 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 tray-icon = { version = "0.29", default-features = false }
+# One version of all of Typst. Only the program that typesets has the compiler: the
+# desktop reads sources with the parser alone.
+typst = "=0.15.1"
+typst-kit = { version = "=0.15.1", default-features = false, features = ["embedded-fonts", "scan-fonts"] }
+typst-layout = "=0.15.1"
+typst-pdf = "=0.15.1"
+typst-syntax = "=0.15.1"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 widestring = "1"
@@ -52,3 +61,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# It looks at every glyph of a paper with each edit, and is seldom changed.
+[profile.dev.package.exposition-typst]
+opt-level = 2

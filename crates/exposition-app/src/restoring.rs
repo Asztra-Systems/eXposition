@@ -271,7 +271,7 @@ impl Shell {
         let has_written = !written.is_empty();
         if has_written && (open.len() < plan.steps.len() || !again.is_empty()) {
             // It knows files that are not open only from reading them earlier.
-            self.texlab.retire();
+            self.retire_servers();
         }
         again.iter().for_each(|path| self.open_anew(path));
         self.build_restored(plan, open, &written);
@@ -929,11 +929,8 @@ pub fn name_view(shell: &Rc<Shell>, form: &Rc<NameForm>) -> impl IntoView + use<
     let heading = if is_named { "Rename this version" } else { "Name this version" };
     let mut views = vec![title(heading.into()), paragraph(move || about.clone(), theme::muted), input];
     if form.can_keep {
-        let (check, id) = checkbox(
-            keeps,
-            "Preserve compiled PDF",
-            "Its pages stay the same, whatever LaTeX makes of the files later.",
-        );
+        let (check, id) =
+            checkbox(keeps, "Preserve compiled PDF", "Its pages stay the same, whatever is made of the files later.");
         views.push(check);
         stops.push(id);
     }

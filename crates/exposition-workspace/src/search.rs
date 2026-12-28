@@ -179,7 +179,7 @@ pub fn each_text(
 ) -> Extent {
     let mut extent = Extent::default();
     for entry in project::walk(root, MOST_FILES, &give_up) {
-        if !matches!(entry.kind, Kind::Tex | Kind::Text | Kind::Lean) {
+        if !matches!(entry.kind, Kind::Tex | Kind::Typst | Kind::Text | Kind::Lean) {
             continue;
         }
         if give_up() {

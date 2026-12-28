@@ -15,7 +15,7 @@ pub mod synctex;
 pub mod syntax;
 pub mod toolchain;
 
-pub use engine::{Build, CancelFlag, Diagnostic, Effort, Engine, Job, Outcome, Place, Source, Taken};
+pub use engine::{Build, CancelFlag, Diagnostic, Effort, Engine, Job, Outcome, Place, Source, Taken, Typesetter};
 pub use log::Severity;
 pub use page::{Anchor, PagePoint, PageSpan, SourceSpan};
 pub use pdf::{PageRect, RenderedPage};

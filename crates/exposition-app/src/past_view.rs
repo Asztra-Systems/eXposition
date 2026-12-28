@@ -15,16 +15,16 @@ use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 use floem::{AnyView, ViewId};
 
 use crate::explorer::kind_icon;
-use crate::latex_style::LatexStyle;
 use crate::menu::Menu;
 use crate::paper::BuildState;
 use crate::past::{Filter, Item, Past, Row, Shown, Side, Sight, Standing, clock, happened, moment, titles};
 use crate::reader;
 use crate::shell::Shell;
+use crate::source_style::SourceStyle;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
-    Emphasis, Rows, button, icon, icon_button, icon_of, maybe, notice, press_button, quiet_scroll, spacer, text,
-    with_live_tip,
+    Emphasis, Rows, button, icon, icon_button, icon_of, maybe, notice, quiet_scroll, segment, segment_row, spacer,
+    text, with_live_tip,
 };
 
 const TIMELINE: f64 = 286.0;
@@ -80,29 +80,9 @@ fn segments<T: Copy + PartialEq + 'static>(
     let buttons = choices.iter().map(|(choice, label)| {
         let (choice, label) = (*choice, *label);
         let is_chosen = move || now() == choice;
-        let view = press_button()
-            .children(Label::new(label))
-            .on_click(move |_| choose(choice))
-            .semantics(move |node| {
-                node.set_label(if is_chosen() { format!("{label}, chosen") } else { label.to_owned() });
-            })
-            .style(move |s| {
-                s.height(24.0)
-                    .padding_horiz(9.0)
-                    .items_center()
-                    .border_radius(6.0)
-                    .font_size(12.5)
-                    .medium()
-                    .color(if is_chosen() { theme::text() } else { theme::muted() })
-                    .apply_if(is_chosen(), |s| s.background(theme::raised()).ring(theme::border()))
-                    .apply_if(!is_chosen(), |s| s.hover(|s| s.background(theme::hover())))
-                    .focus_ring()
-            });
-        stop(past, view, is_shown)
+        stop(past, segment(label, is_chosen, move || choose(choice)), is_shown)
     });
-    Stack::horizontal().children(buttons.collect::<Vec<_>>()).style(|s| {
-        s.gap(2.0).padding(2.0).items_center().flex_shrink(0.0).border_radius(8.0).background(theme::sunken())
-    })
+    segment_row(buttons.collect())
 }
 
 fn rule() -> impl IntoView {
@@ -519,7 +499,9 @@ fn now_band(shell: &Rc<Shell>, past: &Rc<Past>) -> impl IntoView + use<> {
         let paper = &session.paper;
         match paper.build_state.get() {
             _ if paper.building.get() => ("Being typeset. These are the pages from before".into(), true),
-            BuildState::NoToolchain => ("LaTeX is not there, so these may be older pages".into(), true),
+            BuildState::NoToolchain => {
+                (format!("{} is not there, so these may be older pages", paper.language()), true)
+            }
             BuildState::Failed(_) => ("It does not compile now. These are older pages".into(), true),
             _ if paper.outdated.get() => ("Changed since these pages were typeset".into(), true),
             BuildState::NotBuilt => ("Not typeset yet".into(), true),
@@ -746,13 +728,13 @@ fn file_band(shell: &Rc<Shell>, past: &Rc<Past>) -> impl IntoView + use<> {
 
 /// The text of a file, which can be selected and copied and not changed.
 fn source(past: &Rc<Past>, shown: &Rc<Shown>) -> impl IntoView + use<> {
-    let is_tex = Kind::of(std::path::Path::new(&shown.path)) == Kind::Tex;
+    let kind = Kind::of(std::path::Path::new(&shown.path));
     let is_compared = !shown.sides.is_empty();
     let editor = TextEditor::new(shown.text.clone()).read_only();
     let document = editor.doc();
     let of = editor.editor().clone();
-    let styling = move || Rc::new(LatexStyle::new(document.clone(), is_tex));
-    let editor = editor.styling(LatexStyle::new(of.doc(), is_tex)).editor_style(move |s| {
+    let styling = move || Rc::new(SourceStyle::new(document.clone(), kind));
+    let editor = editor.styling(SourceStyle::new(of.doc(), kind)).editor_style(move |s| {
         s.hide_gutter(is_compared)
             .gutter_dim_color(theme::subtle())
             .gutter_accent_color(theme::subtle())

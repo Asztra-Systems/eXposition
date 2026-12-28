@@ -55,6 +55,14 @@ impl Shell {
         self.tree.name(Naming::NewFile(place));
     }
 
+    /// The ending of the files that this project is written in.
+    pub fn written_in(&self) -> &'static str {
+        let is_typst = |path: &Path| Kind::of(path) == Kind::Typst;
+        let main = self.session.with_untracked(|session| session.as_ref().map(|session| session.paper.path()));
+        let main = main.or_else(|| self.last_source.borrow().clone());
+        if main.is_some_and(|main| is_typst(&main)) { "typ" } else { "tex" }
+    }
+
     /// Take the name that was typed. A name that cannot be used stays there to be
     /// corrected.
     pub fn finish_naming(self: &Rc<Self>, name: &str) {
@@ -70,9 +78,9 @@ impl Shell {
                 let folder = path.parent().unwrap_or(&root).to_path_buf();
                 return self.relocate(path, &folder, name);
             }
-            // What is written here is LaTeX unless the name says otherwise.
+            // It is written in what the paper is, unless the name says otherwise.
             Naming::NewFile(folder) if !name.contains('.') && !name.trim().is_empty() => {
-                project.new_file(folder, &format!("{name}.tex"))
+                project.new_file(folder, &format!("{name}.{}", self.written_in()))
             }
             Naming::NewFile(folder) => project.new_file(folder, name),
             Naming::NewFolder(folder) => project.new_folder(folder, name),
@@ -196,7 +204,7 @@ impl Shell {
         let closed = self.close(&open);
         let own: Vec<PathBuf> = kept.iter().map(|one| one.file.path()).collect();
         kept.iter().for_each(|one| one.file.leave());
-        self.texlab.retire();
+        self.retire_servers();
         let timeline = self.state.tracked();
         let done = project.reserve(&self.state, path, &own).and_then(|locks| {
             let _alone = timeline.as_ref().map(|timeline| timeline.arrange());
@@ -368,12 +376,12 @@ impl Shell {
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         open.files().for_each(|file| file.leave());
-        self.texlab.hold();
+        [&self.texlab, &self.tinymist].into_iter().for_each(|names| names.hold());
         self.is_deleting.set(true);
         let (shell, home, gone) = (self.clone(), root.clone(), path.to_path_buf());
         let done = self.scope.create_sender(move |result: Result<(), ArrangeError>| {
             shell.is_deleting.set(false);
-            shell.texlab.release();
+            [&shell.texlab, &shell.tinymist].into_iter().for_each(|names| names.release());
             shell.deleted(&home, &gone, &open, result);
         });
         let path = path.to_path_buf();

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use exposition_workspace::language::Program;
 use exposition_workspace::project::{self, Kind};
 use exposition_workspace::state::State;
 use exposition_workspace::tex::Effort;
@@ -26,6 +27,7 @@ use crate::layout::{self, Arrangement, Columns, FILES, Placement};
 use crate::lean::{Lean, LeanFile};
 use crate::link;
 use crate::menu::Menu;
+use crate::names::Names;
 use crate::over::{self, Over, Stops};
 use crate::palette::Purpose;
 use crate::paper::{BuildState, Paper};
@@ -37,7 +39,6 @@ use crate::reader::{self, Desk, Views, is_same};
 use crate::session::{Panes, Session};
 use crate::source::SourceView;
 use crate::sources::Sources;
-use crate::texlab::TexLab;
 use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
 use crate::wayfinding::Trail;
@@ -85,7 +86,9 @@ pub struct Shell {
     /// Those that could be the main document, for the researcher to choose from.
     pub candidates: RwSignal<Vec<PathBuf>>,
     pub lean: Rc<Lean>,
-    pub texlab: Rc<TexLab>,
+    /// What is known of the names in LaTeX and in Typst.
+    pub texlab: Rc<Names>,
+    pub tinymist: Rc<Names>,
     pub trail: RefCell<Trail>,
     pub finder: Rc<Finder>,
     /// Counts what was asked about names, so that a late answer is known.
@@ -154,7 +157,8 @@ impl Shell {
         let folder = sources.folder;
         let session = scope.create_rw_signal(None);
         let shell = Rc::new(Self {
-            texlab: TexLab::new(state.clone(), scope, sources.clone(), session),
+            texlab: Names::new(Program::TexLab, state.clone(), scope, sources.clone(), session),
+            tinymist: Names::new(Program::Tinymist, state.clone(), scope, sources.clone(), session),
             trail: RefCell::default(),
             finder: Finder::new(scope),
             asking: Cell::default(),
@@ -615,6 +619,18 @@ impl Shell {
         self.references.with(|all| all.iter().find(|one| one.path == front).cloned())
     }
 
+    /// Who knows the names in a file of this language.
+    pub fn names_for(&self, path: &Path) -> &Rc<Names> {
+        if Kind::of(path) == Kind::Typst { &self.tinymist } else { &self.texlab }
+    }
+
+    /// Have no language server watch the project while its files are moved, or when
+    /// the window closes. The next question starts one.
+    pub fn retire_servers(&self) {
+        self.texlab.retire();
+        self.tinymist.retire();
+    }
+
     /// The source in front.
     pub fn front_source(&self) -> Option<Rc<SourceView>> {
         match self.panes.front.get() {
@@ -658,9 +674,7 @@ impl Shell {
     }
 
     pub fn can_be_main(&self, path: &Path) -> bool {
-        Kind::of(path) == Kind::Tex
-            && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("tex"))
-            && !Effect::untrack(|| self.is_main(path))
+        project::can_be_main(path) && !Effect::untrack(|| self.is_main(path))
     }
 
     /// Act on a key that nothing wanted. What fills the screen gets every one,
@@ -832,7 +846,7 @@ impl Shell {
             if shell.may_close() {
                 shell.end_stretch();
                 shell.lean.stop();
-                shell.texlab.retire();
+                shell.retire_servers();
                 Application::quit();
             } else {
                 set(&shell, false);
@@ -951,7 +965,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             if closing.may_close() {
                 closing.end_stretch();
                 closing.lean.stop();
-                closing.texlab.retire();
+                closing.retire_servers();
             } else {
                 cx.prevent_default();
             }
@@ -1587,7 +1601,10 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 format!("{}: {pages} · {count} {}", paper.name(), if count == 1 { "error" } else { "errors" })
             }
             BuildState::NotBuilt => format!("Compiling {}", paper.name()),
-            BuildState::NoToolchain => "No LaTeX toolchain".into(),
+            BuildState::NoToolchain => match paper.is_typst {
+                true => "No Typst compiler".into(),
+                false => "No LaTeX toolchain".into(),
+            },
         }
     });
     let took = {
@@ -1640,6 +1657,7 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
             None => {
                 match file.path().extension().map(|end| end.to_ascii_lowercase()).as_deref().and_then(|e| e.to_str()) {
                     Some("bib") => "BibTeX".into(),
+                    Some("typ") => "Typst".into(),
                     Some("md") => "Markdown".into(),
                     Some("txt") => "Text".into(),
                     _ => "LaTeX".into(),
