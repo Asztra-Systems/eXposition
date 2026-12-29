@@ -23,20 +23,32 @@ pub struct Archive {
     pub outside: Vec<PathBuf>,
 }
 
+/// Beside the sources in an archive that may lack some.
+pub const NOTE: &str = "INCOMPLETE.txt";
+const WARNING: &str = "This archive may lack files that the paper needs.\r\n\r\nThe paper did not compile when its \
+                       sources were exported. As long as it does not, some of the files it reads may not be \
+                       known. Once it compiles, its sources can be exported again.\r\n";
+
 /// Pack the main document and the files that go with it. Nothing if one of them
-/// is not what was compiled any more.
+/// is not what was compiled any more. `is_whole` says that those are certainly all.
+/// Otherwise the archive itself says so, to whoever gets it.
 ///
 /// The folder of the main document is the top, since that is where LaTeX counts
 /// from. If a file lies above it, the top is the folder of the project. For Typst
 /// it always is, since that is what a path with a slash before it counts from.
-pub fn archive(project: &Path, main: (&Path, ContentHash), inputs: &[Input]) -> io::Result<Option<Archive>> {
+pub fn archive(
+    project: &Path,
+    main: (&Path, ContentHash),
+    inputs: &[Input],
+    is_whole: bool,
+) -> io::Result<Option<Archive>> {
     let (main, hash) = main;
     let folder = main.parent().unwrap_or(project);
     let (inside, outside): (Vec<&Input>, Vec<&Input>) =
         inputs.iter().partition(|input| is_within(project, input.path()) || is_within(folder, input.path()));
     let is_typst = Kind::of(main) == Kind::Typst && is_within(project, main);
-    let is_whole = !is_typst && inside.iter().all(|input| is_within(folder, input.path()));
-    let top = if is_whole { folder } else { project };
+    let is_below = !is_typst && inside.iter().all(|input| is_within(folder, input.path()));
+    let top = if is_below { folder } else { project };
 
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(false);
@@ -59,6 +71,10 @@ pub fn archive(project: &Path, main: (&Path, ContentHash), inputs: &[Input]) -> 
             return Ok(None);
         }
         add(input.path(), &bytes)?;
+    }
+    if !is_whole {
+        writer.start_file(NOTE, options).map_err(io::Error::other)?;
+        writer.write_all(WARNING.as_bytes())?;
     }
     let bytes = writer.finish().map_err(io::Error::other)?.into_inner();
     let outside = outside.into_iter().map(|input| input.path().to_path_buf()).collect();
@@ -131,7 +147,7 @@ mod tests {
         let main = project.join("paper/main.tex");
         let input = |name: &str| Input::of(&dir.path().join(name));
         let hash = ContentHash::of(b"main");
-        let pack = |inputs: &[Input]| archive(&project, (&main, hash), inputs).unwrap();
+        let pack = |inputs: &[Input]| archive(&project, (&main, hash), inputs, true).unwrap();
         let own = pack(&[input("book/paper/réfs/a b.bib")]).unwrap();
         assert_eq!(
             unpacked(&own),
@@ -148,10 +164,15 @@ mod tests {
         let wide = pack(&all).unwrap();
         assert_eq!(wide.names, ["paper/main.tex", "paper/réfs/a b.bib", "shared/macros.sty"]);
         assert_eq!(wide.outside, [dir.path().join("elsewhere/figure.tex")]);
+        // One that may lack something says so itself, and does not count that among the sources.
+        let doubtful = archive(&project, (&main, hash), &[], false).unwrap().unwrap();
+        assert_eq!(doubtful.names, ["main.tex"]);
+        let mut zip = zip::ZipArchive::new(Cursor::new(&doubtful.bytes)).unwrap();
+        assert_eq!((zip.len(), zip.by_name(NOTE).is_ok()), (2, true));
         // Something was saved since.
         fs::write(project.join("shared/macros.sty"), "other").unwrap();
         assert!(pack(&all).is_none());
-        assert!(archive(&project, (&main, ContentHash::of(b"old")), &[]).unwrap().is_none());
+        assert!(archive(&project, (&main, ContentHash::of(b"old")), &[], true).unwrap().is_none());
     }
 
     #[test]

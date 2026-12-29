@@ -1577,9 +1577,10 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let shell = shell.clone();
         manuscript::runs_long(move || Some(shell.session()?.paper.building))
     };
+    let is_older = |paper: &Paper| paper.outdated.get() || paper.is_behind();
     let tone = {
         let shell = shell.clone();
-        move || match shell.session().map(|s| (s.paper.build_state.get(), s.paper.outdated.get())) {
+        move || match shell.session().map(|s| (s.paper.build_state.get(), is_older(&s.paper))) {
             _ if slow.get() => theme::muted(),
             Some((BuildState::Failed(_), _)) => theme::warning().text,
             Some((BuildState::Built, false)) => theme::success().text,
@@ -1621,7 +1622,7 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let sign = {
         let shell = shell.clone();
         icon_of(
-            move || match shell.session().map(|s| (s.paper.build_state.get(), s.paper.outdated.get())) {
+            move || match shell.session().map(|s| (s.paper.build_state.get(), is_older(&s.paper))) {
                 _ if slow.get() => icon::LOADER,
                 Some((BuildState::NotBuilt | BuildState::Built, true)) => icon::HISTORY,
                 Some((BuildState::Built, _)) => icon::CIRCLE_CHECK,

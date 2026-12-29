@@ -89,7 +89,8 @@ fn answer(paper: &mut Paper, question: Question) -> io::Result<Answer> {
         }
     }
     said.extend(warnings);
-    let problems = said.iter().map(|problem| paper.problem(problem)).collect();
+    let numbers = paper.numbers();
+    let problems = said.iter().map(|problem| paper.problem(problem, &numbers)).collect();
     let (files, packages) = paper.read();
     Ok(Answer { number, files, packages, problems, pages, spent: [laid_out, written, mapped] })
 }

@@ -65,6 +65,17 @@ fn name_at(kind: Kind, text: &str, offset: usize) -> Option<Range<usize>> {
     places.into_iter().filter(|at| text.is_char_boundary(*at)).find_map(|at| markup::thing_at(kind, text, at))
 }
 
+/// What to say of a name that no file defines.
+fn not_found(kind: Kind, text: &str, word: &Range<usize>) -> String {
+    let name = text.get(word.clone()).unwrap_or_default();
+    let is_label = text.get(..word.start).is_some_and(|before| before.ends_with(['@', '<']));
+    if kind == Kind::Typst && is_label {
+        // Only the compiler knows the labels that a function makes.
+        return format!("No file has the label `<{name}>`. A function of the paper may make it.");
+    }
+    format!("Nothing in this project defines `{name}`.")
+}
+
 /// The line around an offset, without its ending.
 fn line_at(text: &str, offset: usize) -> Range<usize> {
     let start = text[..offset].rfind('\n').map_or(0, |end| end + 1);
@@ -421,8 +432,8 @@ impl Shell {
                     shell.open_entry(&file, Kind::of(&file));
                 }
                 None => {
-                    let name = text.get(word.clone()).unwrap_or_default().to_owned();
-                    asked.writing.say(word, format!("Nothing in this project defines `{name}`."));
+                    let said = not_found(Kind::of(&asked.file.path()), &text, &word);
+                    asked.writing.say(word, said);
                 }
             }
         });
@@ -821,6 +832,18 @@ mod tests {
         // Named twice in one paper.
         assert_eq!(choose(&[place("main.tex"), place("common.tex")], Path::new("main.tex"), &map), None);
         assert_eq!(choose(&places[..1], Path::new("common.tex"), &map), Some(&places[0]));
+    }
+
+    #[test]
+    fn a_label_that_a_function_may_make_is_not_said_to_be_missing() {
+        let said =
+            |kind, text: &str| not_found(kind, text, &(text.find("one").unwrap()..text.find("one").unwrap() + 3));
+        assert_eq!(
+            said(Kind::Typst, "See @one."),
+            "No file has the label `<one>`. A function of the paper may make it."
+        );
+        assert_eq!(said(Kind::Typst, "#one()"), "Nothing in this project defines `one`.");
+        assert_eq!(said(Kind::Tex, "\\ref{one}"), "Nothing in this project defines `one`.");
     }
 
     #[test]

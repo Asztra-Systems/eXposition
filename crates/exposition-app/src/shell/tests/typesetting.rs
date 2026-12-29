@@ -89,14 +89,14 @@ fn exported(desk: &mut Desk) -> String {
     glyphs.filter_map(|glyph| glyph.text).collect()
 }
 
-fn question(desk: &Desk) -> Option<Rc<Question>> {
+pub fn question(desk: &Desk) -> Option<Rc<Question>> {
     match desk.test.shell.over.get_untracked() {
         Some(Over::Question(question)) => Some(question),
         _ => None,
     }
 }
 
-fn answer(desk: &mut Desk, label: &str) {
+pub fn answer(desk: &mut Desk, label: &str) {
     let question = question(desk).expect("a question");
     let choice = question.choices.iter().find(|choice| choice.label == label).expect(label);
     desk.test.shell.close_over();
@@ -104,11 +104,11 @@ fn answer(desk: &mut Desk, label: &str) {
     desk.test.settle();
 }
 
-fn notice(desk: &Desk) -> String {
+pub fn notice(desk: &Desk) -> String {
     desk.test.session().notice.get_untracked().unwrap_or_default()
 }
 
-fn order(way: Way, to: &Path) -> Order {
+pub fn order(way: Way, to: &Path) -> Order {
     Order { to: Some(to.to_path_buf()), ..Order::new(way) }
 }
 

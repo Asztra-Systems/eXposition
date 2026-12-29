@@ -45,6 +45,11 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Prints what the tests found on this machine, which a usual test cannot.
+[[test]]
+name = "prerequisites"
+harness = false
+
 [dev-dependencies]
 tempfile.workspace = true
 

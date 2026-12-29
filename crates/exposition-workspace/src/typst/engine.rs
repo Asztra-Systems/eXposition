@@ -6,16 +6,17 @@
 //! of them is something else by the time it is looked at here, the answer is
 //! dropped and asked for once more.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use super::names;
 use super::process::{Program, Reply};
 use super::wire::{self, Answer, Glyphs, Question, Reader, Sheet};
-use crate::builds::Input;
+use crate::builds::{Input, read_paths};
 use crate::files::{self, ContentHash};
 use crate::os;
 use crate::project::{is_within, relative};
@@ -86,6 +87,10 @@ pub struct Engine {
     kept: PathBuf,
     program: Mutex<Program>,
     last: Mutex<Option<Last>>,
+    /// The files of the project that the last good build read, without the main document.
+    good: Mutex<Vec<PathBuf>>,
+    /// Where the same are written down.
+    read: PathBuf,
     /// The texts of files that are not open, by what was in them.
     texts: Mutex<HashMap<ContentHash, Arc<str>>>,
     count: Mutex<i64>,
@@ -102,11 +107,14 @@ impl Engine {
         let own = paper.parent().unwrap_or(Path::new("."));
         let root = folder.filter(|folder| is_within(folder, paper)).unwrap_or(own);
         let name = Path::new(paper.file_stem().unwrap_or_default()).with_extension("pdf");
+        let (id, read) = (PaperId::of(paper), state.read_by(&PaperId::of(paper)));
         Self {
             root: root.to_path_buf(),
-            kept: state.good_output(&PaperId::of(paper)).join(name),
+            kept: state.good_output(&id).join(name),
             program: Mutex::new(Program::new(program)),
             last: Mutex::default(),
+            good: Mutex::new(read_paths(&read)),
+            read,
             texts: Mutex::default(),
             count: Mutex::default(),
         }
@@ -213,8 +221,13 @@ impl Engine {
                 sources.push(Source { path: path.clone(), text, hash: origin.hash().unwrap_or(job.hash) });
             }
         }
-        let problems: Vec<Diagnostic> =
+        let mut problems: Vec<Diagnostic> =
             answer.problems.iter().map(|said| diagnostic(said, &sources, &places)).collect();
+        // A font that is not there is said wherever it is asked for. It is one thing that is missing.
+        let mut lacking = HashSet::new();
+        for said in problems.iter_mut().filter(|said| said.is_unresolved) {
+            said.is_unresolved = lacking.insert(said.message.clone());
+        }
         let (errors, warnings): (Vec<_>, Vec<_>) =
             problems.into_iter().partition(|said| said.severity == Severity::Error);
         let said = self.report(&answer, &errors, &warnings);
@@ -241,6 +254,7 @@ impl Engine {
             return Err(io::Error::other("the pages and their glyphs do not belong together"));
         }
         last.pdf = Some(pdf);
+        self.note_read(&last);
         hold(&self.last).replace(last);
         Ok(Outcome::Built(Arc::new(Build {
             revision: job.revision,
@@ -299,6 +313,44 @@ impl Engine {
                 .collect::<String>()
     }
 
+    /// The files that a build which failed may not have got to: those of the last good
+    /// one, and those that the sources name. There can be more. Nothing outside of the
+    /// project is taken because a text names it.
+    fn unread(&self, main: &Path, inputs: &[Input]) -> Vec<Input> {
+        let real = fs::canonicalize(&self.root).ok();
+        let is_own = |path: &PathBuf| {
+            real.as_ref().zip(fs::canonicalize(path).ok()).is_some_and(|(real, path)| path.starts_with(real))
+        };
+        let named = names::read_by(&self.root, main).into_iter().filter(is_own);
+        let good = hold(&self.good).clone();
+        let mut found: Vec<Input> = Vec::new();
+        for path in good.into_iter().chain(named).filter(|path| path.is_file()) {
+            let is_known = |input: &Input| is_same(input.path(), &path);
+            if !is_same(main, &path) && !inputs.iter().any(is_known) && !found.iter().any(is_known) {
+                found.push(Input::of(&path));
+            }
+        }
+        found
+    }
+
+    /// Write down what a good build read, unless it is what the one before did.
+    fn note_read(&self, last: &Last) {
+        let is_own = |path: &&PathBuf| is_within(&self.root, path) && !is_same(path, &last.main);
+        let read: Vec<PathBuf> = last.files.iter().map(|(path, _)| path).filter(is_own).cloned().collect();
+        let mut good = hold(&self.good);
+        if *good == read && self.read.is_file() {
+            return;
+        }
+        let written = serde_json::to_vec(&read).map_err(io::Error::from).and_then(|list| {
+            fs::create_dir_all(self.read.parent().unwrap_or(Path::new(".")))?;
+            files::retry(|| fs::write(&self.read, &list))
+        });
+        if let Err(error) = written {
+            trace("typst trouble", &error.to_string());
+        }
+        *good = read;
+    }
+
     /// Keep the pages for when the paper is opened again, once all they are made of
     /// is saved.
     fn keep(&self, last: &mut Last) {
@@ -351,6 +403,9 @@ impl Typesetter for Engine {
                     None => return Ok(None),
                 },
             }
+        }
+        if !last.errors.is_empty() {
+            inputs.extend(self.unread(&job.path, &inputs));
         }
         let pages = match &last.pdf {
             Some(pdf) => Some(pdf.to_vec()),

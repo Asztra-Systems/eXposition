@@ -74,6 +74,25 @@ pub fn resolve(root: &Path, source: &Path, named: &str) -> PathBuf {
     path
 }
 
+/// What the saved sources of a paper read by name, the main document left out. A name
+/// that is put together while the paper is typeset is not among them, and some that
+/// are may never be needed.
+pub fn read_by(root: &Path, main: &Path) -> Vec<PathBuf> {
+    let mut found = vec![main.to_path_buf()];
+    let mut next = 0;
+    while let Some(source) = found.get(next).cloned() {
+        next += 1;
+        let Some(file) = files::load(&source).ok().filter(|_| Kind::of(&source) == Kind::Typst) else { continue };
+        for link in Parsed::of(&file.text).reads() {
+            let path = resolve(root, &source, &link.path);
+            if path.is_file() && !found.iter().any(|known| same_path(known, &path)) {
+                found.push(path);
+            }
+        }
+    }
+    found.split_off(1)
+}
+
 /// The files of a paper in the order they are read.
 struct Paper {
     sources: Vec<(PathBuf, Arc<Parsed>)>,

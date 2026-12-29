@@ -176,6 +176,11 @@ pub(crate) fn stamp(path: &Path) -> Option<(u64, u128)> {
     Some((data.len(), data.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
 }
 
+/// What a list of files says, or nothing if there is none.
+pub(crate) fn read_paths(list: &Path) -> Vec<PathBuf> {
+    std::fs::read(list).ok().and_then(|list| serde_json::from_slice(&list).ok()).unwrap_or_default()
+}
+
 /// Records older than this many builds of a paper are dropped.
 const KEPT: i64 = 500;
 
@@ -261,7 +266,8 @@ impl State {
     /// document.
     pub fn inputs_of(&self, paper: &PaperId) -> Vec<PathBuf> {
         let inputs = self.last_good_inputs(paper).unwrap_or_default();
-        inputs.into_iter().filter(Input::is_there).map(|input| input.path).collect()
+        let recorded = inputs.into_iter().filter(Input::is_there).map(|input| input.path);
+        recorded.chain(read_paths(&self.read_by(paper)).into_iter().filter(|path| path.is_file())).collect()
     }
 
     /// How many builds of this source ran to an end, and how often the

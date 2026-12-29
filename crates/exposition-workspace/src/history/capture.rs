@@ -477,9 +477,12 @@ impl Timeline {
                 self.settle(&transaction, &file.path, &packed, now)?;
                 continue;
             }
-            let is_late =
-                !known.contains_key(key) && !policy::is_written(&file.path) && appeared(&path) <= version.made;
-            if is_late { &mut late } else { &mut changed }.push((key.clone(), file.path.clone(), packed));
+            let since = appeared(&path);
+            if !known.contains_key(key) && !policy::is_written(&file.path) && since <= version.made {
+                late.push((file.path.clone(), packed, since));
+            } else {
+                changed.push((key.clone(), file.path.clone(), packed));
+            }
         }
         let gone: Vec<String> = known
             .iter()
@@ -490,14 +493,21 @@ impl Timeline {
             .map(|(key, _)| key.clone())
             .collect();
 
-        // A figure that was there all along, and only now is known to be used.
+        // A figure that was there all along, and only now is known to be used. It was
+        // as it is in every version since.
         if !late.is_empty() || version.omitted != omitted {
-            for (_, path, packed) in &late {
+            for (path, packed, since) in &late {
                 let (content, file) = (store(&transaction, packed)?, self.fresh(&transaction)?);
                 transaction.execute(
-                    "INSERT OR IGNORE INTO files (version, path, file, content) VALUES (?1, ?2, ?3, ?4)",
-                    params![number, path, file, content],
+                    "INSERT OR IGNORE INTO files (version, path, file, content)
+                     SELECT number, ?3, ?4, ?5 FROM versions WHERE timeline = ?1 AND made >= ?2",
+                    params![self.number, since, path, file, content],
                 )?;
+                let mut has_it = transaction.prepare("SELECT version FROM files WHERE file = ?1")?;
+                let versions = has_it.query_map([file], |row| row.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+                for version in versions {
+                    self.change_body(&transaction, version, |body| body.omitted.retain(|one| one.path != *path))?;
+                }
             }
             if changed.is_empty() && gone.is_empty() {
                 self.change_body(&transaction, number, |body| body.omitted.clone_from(&omitted))?;

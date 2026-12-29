@@ -206,10 +206,11 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 
 ```
 cargo check --workspace --all-targets
+cargo build -p exposition-typst
 cargo test --workspace
 ```
 
-The tests that compile a paper need `pdflatex`, and those with a bibliography latexmk, BibTeX and Biber. On a machine without LaTeX they pass without checking anything. Those for Typst do the same as long as `exposition-typst` was not built. The test against a real Lean server does the same unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
+The tests that compile a paper need `pdflatex`, and those with a bibliography latexmk, BibTeX and Biber. On a machine without LaTeX they pass without checking anything. Those for Typst fail if `exposition-typst` was not built, since `cargo test` does not build it for them. The test `prerequisites` prints what was found and what is therefore not checked, and fails if `exposition-typst` is missing or older than its source. Look at its lines before you trust a run. The test against a real Lean server passes without checking anything unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
 
 ```powershell
 $env:EXPOSITION_LEAN_PROJECT = "C:\path\to\project"

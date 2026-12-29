@@ -2,13 +2,13 @@
 //!
 //! What a person writes is kept: every file that can be edited here, and the few
 //! others that LaTeX, Typst and Lean projects are written in. A figure or a table of data
-//! is kept if a manuscript uses it and it is small. What programs generate or
+//! is kept if a manuscript uses it and it is small, and so is any other text. What programs generate or
 //! install is not, nor is anything behind a link, hidden, or that looks like it
 //! holds a password.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,14 @@ const USED: [&str; 30] = [
 
 fn extension(name: &str) -> String {
     Path::new(name).extension().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
+/// Whether a file begins like a text. What programs run and pack does not.
+fn is_text(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(8192).read_to_end(&mut head));
+    let is_utf8 = std::str::from_utf8(&head).map_or_else(|error| error.error_len().is_none(), |_| true);
+    read.is_ok() && is_utf8 && !head.contains(&0)
 }
 
 /// Whether a file of this name is kept for what it is.
@@ -154,6 +162,23 @@ struct Listed {
     stamp: (u64, u128),
 }
 
+/// A file that a build read although the explorer leaves its kind out, such as the
+/// output of a program that a paper prints. Not one that is hidden, installed or
+/// behind a link.
+fn unlisted(root: &Path, path: &Path) -> Option<Listed> {
+    let name = relative(root, path);
+    let mut at = root.to_path_buf();
+    for part in name.split('/') {
+        at.push(part);
+        let about = fs::symlink_metadata(&at).ok()?;
+        if part.starts_with('.') || about.is_symlink() || about.is_dir() && is_built(&at) {
+            return None;
+        }
+    }
+    let stamp = crate::builds::stamp(&at).filter(|_| at.is_file())?;
+    Some(Listed { path: name, full: at, stamp })
+}
+
 /// Every file below the project that can be reached without a link, by its path.
 fn list(root: &Path, mut give_up: impl FnMut() -> bool) -> io::Result<Option<BTreeMap<String, Listed>>> {
     let mut found = BTreeMap::new();
@@ -219,7 +244,15 @@ pub(super) fn survey(
     with: &mut dyn FnMut(&str, &[u8]),
     mut give_up: impl FnMut() -> bool,
 ) -> io::Result<Option<Survey>> {
-    let Some(listed) = list(root, &mut give_up)? else { return Ok(None) };
+    let Some(mut listed) = list(root, &mut give_up)? else { return Ok(None) };
+    for input in inputs.iter().filter(|input| is_within(root, input)) {
+        let key = fold(&relative(root, input));
+        if !listed.contains_key(&key)
+            && let Some(file) = unlisted(root, input)
+        {
+            listed.insert(key, file);
+        }
+    }
     let mut survey = Survey::default();
     let omit = |survey: &mut Survey, path: &str, why| {
         survey.omitted.push(Omitted { path: path.to_owned(), why });
@@ -285,10 +318,12 @@ pub(super) fn survey(
         }
         let kind = extension(&file.path);
         let is_known = GRAPHICS.contains(&&*kind) || USED.contains(&&*kind) || is_written(&file.path);
+        let is_private = is_private(file.path.rsplit('/').next().unwrap_or_default());
         let why = match file.stamp.0 {
-            _ if is_private(file.path.rsplit('/').next().unwrap_or_default()) => Some(Why::Private),
-            _ if !is_known => Some(Why::Kind),
-            size if size > LARGEST_ASSET => Some(Why::TooLarge),
+            _ if is_private => Some(Why::Private),
+            size if size > LARGEST_ASSET => Some(if is_known { Why::TooLarge } else { Why::Kind }),
+            // A paper may print any text, such as a Makefile or the output of a program.
+            _ if !is_known && !is_text(&file.full) => Some(Why::Kind),
             size if total + size > MOST_ASSETS => Some(Why::TooMuch),
             _ => None,
         };
@@ -368,7 +403,8 @@ mod tests {
     #[test]
     fn what_a_typst_paper_reads_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let chapter = "#image(\"near.png\")\n#image(\"/plots/curve.svg\")\n#let rows = csv(\"../data.csv\")\n";
+        let chapter = "#image(\"near.png\")\n#image(\"/plots/curve.svg\")\n#let rows = csv(\"../data.csv\")\n\
+                       #read(\"../code/Makefile\")\n#read(\"../graph.dot\")\n#plugin(\"../fast.wasm\")\n";
         let files = [
             ("main.typ", "#include \"a/one.typ\""),
             ("a/one.typ", chapter),
@@ -377,11 +413,32 @@ mod tests {
             ("plots/other.svg", "<svg/>"),
             ("data.csv", "1,2"),
             ("tokens.typ", "On tokens"),
+            ("code/Makefile", "all:"),
+            ("graph.dot", "digraph {}"),
+            ("fast.wasm", "\0asm"),
         ];
         make(dir.path(), &files);
         let found = survey_of(dir.path(), &[]);
         let names: Vec<&str> = found.files.values().map(|file| &*file.path).collect();
-        assert_eq!(names, ["a/near.png", "a/one.typ", "data.csv", "main.typ", "plots/curve.svg", "tokens.typ"]);
+        let kept = [
+            "a/near.png",
+            "a/one.typ",
+            "code/Makefile",
+            "data.csv",
+            "graph.dot",
+            "main.typ",
+            "plots/curve.svg",
+            "tokens.typ",
+        ];
+        assert_eq!(names, kept);
+        assert_eq!(found.omitted, [Omitted { path: "fast.wasm".into(), why: Why::Kind }]);
+
+        // What a build read is part of the paper, although the explorer leaves it out.
+        make(dir.path(), &[("run.log", "42"), ("other.log", "x"), (".env.log", "KEY=1"), (".git/x.log", "x")]);
+        let read = ["run.log", ".env.log", ".git/x.log", "gone.log"].map(|name| dir.path().join(name));
+        let more = survey_of(dir.path(), &read);
+        let new: Vec<&str> = more.files.values().map(|file| &*file.path).filter(|path| !kept.contains(path)).collect();
+        assert_eq!(new, ["run.log"]);
     }
 
     #[test]
@@ -408,7 +465,7 @@ mod tests {
                 ("figures/map.pdf", "pdf"),
                 ("code/run.py", "print()"),
                 ("code/other.py", "print()"),
-                ("tools/tool.exe", "MZ"),
+                ("tools/tool.exe", "MZ\0"),
                 ("tokens.txt", "secret"),
                 ("tokens.tex", "On tokens"),
                 ("main.pdf", "the paper"),

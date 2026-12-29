@@ -22,7 +22,6 @@ use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
     Emphasis, button, chip, file_icon, icon, icon_button, maybe, notice, press_button, spacer, text, with_live_tip,
-    with_tip,
 };
 
 /// Changed passages of the main document to point out once a build shows them.
@@ -299,10 +298,18 @@ fn toolbar(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
             }
         })
     };
+    // A text that is being written often cannot be typeset for a moment, up to twenty times
+    // a minute. That the pages are older is shown at once, but only by the sign and its
+    // colour, so that nothing moves. Words follow if it lasts.
+    let is_behind = {
+        let paper = paper.clone();
+        Memo::new(move |_| matches!(status.get(), Status::Built | Status::Unresolved(_)) && paper.is_behind())
+    };
+    let tone = move || if is_behind.get() { theme::neutral() } else { status.get().tone() };
     // The sign and its colour are enough in a narrow pane.
     let label = move || if width.get() < 520.0 { String::new() } else { status.get().label() };
     let sign = press_button().children((
-        chip(move || status.get().sign(), label, move || status.get().tone()),
+        chip(move || if is_behind.get() { icon::HISTORY } else { status.get().sign() }, label, tone),
         icon(icon::CHEVRON_DOWN, 12.0, theme::subtle).style(move |s| s.apply_if(width.get() < NARROW, |s| s.hide())),
     ));
     let (place, menu) = (sign.id(), shell.clone());
@@ -311,7 +318,10 @@ fn toolbar(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
             let below = place.visual_rect();
             menu.pages_menu(Point::new(below.x0, below.y1 + 4.0));
         })
-        .semantics(move |node| node.set_label(format!("{}, compile and export", status.get().label())))
+        .semantics(move |node| {
+            let older = if is_behind.get() { ", but these pages are of an earlier text" } else { "" };
+            node.set_label(format!("{}{older}, compile and export", status.get().label()));
+        })
         .style(|s| {
             s.gap(3.0)
                 .padding(3.0)
@@ -321,7 +331,10 @@ fn toolbar(shell: &Rc<Shell>, session: &Rc<Session>) -> impl IntoView + use<> {
                 .hover(|s| s.background(theme::hover()))
                 .focus_ring()
         });
-    let sign = with_tip(sign, "Compile and export");
+    let sign = with_live_tip(sign, move || {
+        let older = if is_behind.get() { "These pages are of an earlier text. " } else { "" };
+        format!("{older}Compile and export")
+    });
     let (rebuild, keys, pages) = (session.clone(), reader.clone(), reader.clone());
     let pdf = paper.path().with_extension("pdf");
     let pdf = pdf.file_name().unwrap_or_default().to_string_lossy().into_owned();

@@ -1,5 +1,5 @@
 //! Papers written in Typst, from the first page to the export. These need the program
-//! that typesets them, `cargo build -p exposition-typst`, and pass without it.
+//! that typesets them, `cargo build -p exposition-typst`, and fail without it.
 
 use exposition_workspace::tex::Build;
 use exposition_workspace::tex::mapping::GlyphTarget;
@@ -12,6 +12,7 @@ use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document;
 
 use super::projects::{Desk, desk};
+use super::typesetting::{answer, notice, order, question};
 use super::*;
 use crate::file::OpenFile;
 use crate::names::Status;
@@ -24,17 +25,22 @@ const MAIN: &str =
 const ONE: &str = "Nothing yet.\nDISK000 is here.\n";
 const TWO: &str = "The other one.\n";
 
-fn paper(files: &[(&str, &str)]) -> Option<Desk> {
-    typst::locate()?;
+/// A test that did nothing would look like one that passed.
+fn needs_typst() {
+    assert!(typst::locate().is_some(), "no exposition-typst here: run `cargo build -p exposition-typst` first");
+}
+
+fn paper(files: &[(&str, &str)]) -> Desk {
+    needs_typst();
     let mut desk = desk();
     desk.make(files);
     let book = desk.at("Book");
     desk.open(&book);
     desk.until("the first build ends", |desk| !is_busy(desk) && state(desk) != BuildState::NotBuilt);
-    Some(desk)
+    desk
 }
 
-fn book() -> Option<Desk> {
+fn book() -> Desk {
     paper(&[("Book/main.typ", MAIN), ("Book/chapters/one.typ", ONE), ("Book/chapters/two.typ", TWO)])
 }
 
@@ -44,6 +50,10 @@ fn is_busy(desk: &Desk) -> bool {
 
 fn state(desk: &Desk) -> BuildState {
     desk.test.session().paper.build_state.get_untracked()
+}
+
+fn has_pages(desk: &Desk) -> bool {
+    desk.test.session().paper.build.with_untracked(Option::is_some)
 }
 
 fn build(desk: &Desk) -> Arc<Build> {
@@ -79,7 +89,7 @@ fn printed(pdf: &std::path::Path) -> String {
 
 #[test]
 fn the_pages_follow_the_text_on_the_screen_and_not_the_disk() {
-    let Some(mut desk) = book() else { return };
+    let mut desk = book();
     let one = file(&mut desk, "Book/chapters/one.typ");
     let mut before = "DISK000".to_owned();
     for turn in 1..=20 {
@@ -103,7 +113,7 @@ fn the_pages_follow_the_text_on_the_screen_and_not_the_disk() {
 
 #[test]
 fn a_text_that_cannot_be_typeset_keeps_the_pages_and_says_so() {
-    let Some(mut desk) = book() else { return };
+    let mut desk = book();
     let one = file(&mut desk, "Book/chapters/one.typ");
     let good = words(&desk);
     change(&one, "Nothing yet.", "Nothing $integral_0^1 yet.");
@@ -125,7 +135,7 @@ fn a_text_that_cannot_be_typeset_keeps_the_pages_and_says_so() {
 
 #[test]
 fn a_jump_reaches_the_place_that_was_meant_or_none() {
-    let Some(mut desk) = book() else { return };
+    let mut desk = book();
     let one = file(&mut desk, "Book/chapters/one.typ");
     let span = |build: &Build, word: &str| {
         let file = build.sources.iter().position(|source| source.path.ends_with("one.typ")).unwrap();
@@ -170,7 +180,7 @@ fn a_double_click_opens_its_own_chapter_at_every_size_and_layout() {
     let same =
         "= Same\n𝕏 before.\n\nThe same words stand here.\n#pagebreak()\nThe same words stand here.\n#pagebreak()\n";
     let files = [("Book/main.typ", MAIN), ("Book/chapters/one.typ", same), ("Book/chapters/two.typ", same)];
-    let Some(mut desk) = paper(&files) else { return };
+    let mut desk = paper(&files);
     let build = build(&desk);
     let reader = desk.test.session().viewer.reader.clone();
     desk.until("the pages are there", |_| reader.shown.with_untracked(Option::is_some));
@@ -221,7 +231,7 @@ const NAMED: [(&str, &str); 3] = [
 
 #[test]
 fn a_link_to_an_equation_leads_to_all_of_it() {
-    let Some(mut desk) = paper(&NAMED) else { return };
+    let mut desk = paper(&NAMED);
     let reader = desk.test.session().viewer.reader.clone();
     desk.until("the pages are there", |_| reader.shown.with_untracked(Option::is_some));
     let document = reader.shown.get_untracked().unwrap().document.clone();
@@ -239,7 +249,7 @@ fn listed(desk: &Desk) -> Vec<String> {
 
 #[test]
 fn what_a_paper_consists_of_is_known_without_a_server() {
-    let Some(mut desk) = paper(&NAMED) else { return };
+    let mut desk = paper(&NAMED);
     let source = desk.test.session().source.clone();
     desk.test.shell.outline(&source);
     desk.until("the outline is there", |desk| !listed(desk).is_empty());
@@ -279,7 +289,7 @@ fn what_a_paper_consists_of_is_known_without_a_server() {
 
 #[test]
 fn a_new_paper_can_be_written_in_typst_and_is_so_the_next_time() {
-    let Some(_) = typst::locate() else { return };
+    needs_typst();
     let mut desk = desk();
     fs::create_dir_all(desk.at("Papers")).unwrap();
     let papers = desk.at("Papers");
@@ -308,7 +318,7 @@ fn a_new_paper_can_be_written_in_typst_and_is_so_the_next_time() {
 
 #[test]
 fn the_sources_are_exported_as_they_lie_in_the_project() {
-    let Some(mut desk) = book() else { return };
+    let mut desk = book();
     let one = file(&mut desk, "Book/chapters/one.typ");
     change(&one, "DISK000", "LIVE001");
     let zip = desk.at("out.zip");
@@ -316,6 +326,112 @@ fn the_sources_are_exported_as_they_lie_in_the_project() {
     desk.until("it is exported", |_| zip.is_file());
     let names = names_in(&fs::read(&zip).unwrap());
     assert_eq!(names, ["chapters/one.typ", "chapters/two.typ", "main.typ"]);
+}
+
+#[test]
+fn an_archive_of_a_paper_that_does_not_compile_says_that_it_may_lack_files() {
+    let main = "#include \"chapters/one.typ\"\n#include \"chapters/two.typ\"\n#let last = \"three\"\n#include \"chapters/\" + last + \".typ\"\n";
+    let files = [
+        ("Book/main.typ", main),
+        ("Book/chapters/one.typ", "One, #missing.\n"),
+        ("Book/chapters/two.typ", "Two.\n"),
+        ("Book/chapters/three.typ", "Three.\n"),
+    ];
+    let mut desk = paper(&files);
+    let zip = desk.at("out.zip");
+    let export = |desk: &mut Desk| desk.test.shell.publish(order(Way::Sources, &zip));
+    export(&mut desk);
+    desk.until("it is asked", |desk| question(desk).is_some());
+    let asked = question(&desk).unwrap();
+    assert_eq!(asked.title, "The paper does not compile");
+    assert!(asked.text.starts_with("chapters/one.typ:1 Unknown variable: missing"), "{}", asked.text);
+    assert!(asked.text.contains("may lack"), "{}", asked.text);
+    assert!(!zip.exists());
+    answer(&mut desk, "Export anyway");
+    desk.until("it is exported", |desk| notice(desk).starts_with("Exported out.zip"));
+    assert!(notice(&desk).contains("with 3 files") && notice(&desk).contains("may be incomplete"), "{}", notice(&desk));
+    // The third chapter is not known yet, and whoever gets the archive is told.
+    let names = names_in(&fs::read(&zip).unwrap());
+    assert_eq!(names, ["INCOMPLETE.txt", "chapters/one.typ", "chapters/two.typ", "main.typ"]);
+    let one = file(&mut desk, "Book/chapters/one.typ");
+    change(&one, "#missing", "good");
+    export(&mut desk);
+    desk.until("it is exported", |desk| notice(desk).contains("with 4 files"));
+    assert!(!notice(&desk).contains("incomplete"), "{}", notice(&desk));
+    let names = names_in(&fs::read(&zip).unwrap());
+    assert_eq!(names, ["chapters/one.typ", "chapters/three.typ", "chapters/two.typ", "main.typ"]);
+}
+
+#[test]
+fn a_missing_font_is_named_once_before_an_export() {
+    let face = |name: &str| format!("#text(font: \"{name}\")[a] ");
+    let main = face("No Such Face").repeat(3) + &face("Nor This");
+    let mut desk = paper(&[("Book/main.typ", &main)]);
+    let pdf = desk.at("out.pdf");
+    desk.test.shell.publish(order(Way::Pdf, &pdf));
+    desk.until("it is asked", |desk| question(desk).is_some());
+    let asked = question(&desk).unwrap();
+    assert_eq!(asked.title, "Some things are unresolved");
+    assert_eq!(asked.text, "Font no such face in main.typ:1\nFont nor this in main.typ:1");
+}
+
+#[test]
+fn the_earlier_version_that_is_exported_is_the_one_on_the_screen() {
+    let mut desk = book();
+    let one = file(&mut desk, "Book/chapters/one.typ");
+    // It is typeset, but the next edit comes before it is saved.
+    change(&one, "DISK000", "LIVE001");
+    for _ in 0..500 {
+        if words(&desk).contains("LIVE001") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        desk.test.window.settle().unwrap();
+        desk.test.window.advance_clock(Duration::from_millis(10));
+    }
+    assert!(words(&desk).contains("LIVE001") && !desk.read("Book/chapters/one.typ").unwrap().contains("LIVE001"));
+    change(&one, "Nothing yet.", "Nothing $yet.");
+    desk.until("it is said", |desk| matches!(state(desk), BuildState::Failed(_)));
+    let pdf = desk.at("out.pdf");
+    desk.test.shell.publish(order(Way::Pdf, &pdf));
+    desk.until("it is asked", |desk| question(desk).is_some());
+    answer(&mut desk, "Export the earlier version");
+    desk.until("it is exported", |desk| notice(desk).starts_with("Exported out.pdf"));
+    assert_eq!(printed(&pdf), words(&desk));
+    assert!(notice(&desk).contains("earlier version"), "{}", notice(&desk));
+}
+
+#[test]
+fn what_is_exported_is_the_paper_that_the_dialog_was_opened_for() {
+    let mut desk = book();
+    desk.make(&[("Other/main.typ", "Another paper.\n")]);
+    let (main, pdf) = (desk.at("Book/main.typ"), desk.at("out.pdf"));
+    // The dialog of Windows leaves the window as it is, and another paper can be opened meanwhile.
+    let other = desk.at("Other");
+    desk.open(&other);
+    desk.until("the other one is there", |desk| has_pages(desk) && words(desk).starts_with("Another paper"));
+    let chosen = |desk: &mut Desk| {
+        desk.test.shell.target_chosen(&main, &Order::new(Way::Pdf), desk.at("out"), "pdf");
+        desk.test.settle();
+    };
+    chosen(&mut desk);
+    assert_eq!(question(&desk).unwrap().title, "Nothing was exported");
+    desk.test.shell.close_over();
+    let book = desk.at("Book");
+    desk.open(&book);
+    desk.until("it is there again", |desk| has_pages(desk) && words(desk).contains("DISK000"));
+    assert!(!pdf.exists());
+    // What was typed since the dialog was opened is in it.
+    let one = file(&mut desk, "Book/chapters/one.typ");
+    change(&one, "DISK000", "LIVE001");
+    chosen(&mut desk);
+    desk.until("it is exported", |desk| notice(desk).starts_with("Exported out.pdf"));
+    assert!(printed(&pdf).contains("LIVE001"));
+    // No name was asked about with this ending, so nothing is replaced.
+    fs::write(&pdf, "mine").unwrap();
+    chosen(&mut desk);
+    assert!(question(&desk).unwrap().text.starts_with("out.pdf is there already"));
+    assert_eq!(fs::read(&pdf).unwrap(), b"mine");
 }
 
 fn names_in(zip: &[u8]) -> Vec<String> {

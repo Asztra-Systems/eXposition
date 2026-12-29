@@ -147,7 +147,7 @@ Open the history with the clock at the top right, with **History** in the menu o
 - What another program changed is noticed when the project is opened, when you come back to the window, and when the history is opened. It is marked **Another program**, even if it was you with another editor.
 - Each version says who changed what: **You**, **Lemma**, **Another program** or **Restored**. If that is not known, it says **Unknown**.
 
-A version names all files of the project that are kept, not only the open ones. Those are the files you can edit here, further files that LaTeX and Typst projects are written in, and those that say how a Lean project is built. Figures and data are kept if the paper uses them and they are not larger than 8 MB each and 128 MB together. A source may have 16 MB. Not kept are hidden files and folders, what programs generate or install, anything behind a link, and files whose names suggest a password or a key. If something the paper needs is not kept, the version says so.
+A version names all files of the project that are kept, not only the open ones. Those are the files you can edit here, further files that LaTeX and Typst projects are written in, and those that say how a Lean project is built. Figures, data and any other text that the paper prints, such as a Makefile or the output of a program, are kept if the paper uses them and they are not larger than 8 MB each and 128 MB together. A name that a function of the paper puts together is known once the paper has compiled; the file is then added to the versions it was there for. A source may have 16 MB. Not kept are hidden files and folders, what programs generate or install, anything behind a link, and files whose names suggest a password or a key. If something the paper needs is not kept, the version says so.
 
 ### Look at a version
 
@@ -256,7 +256,7 @@ A paper in Typst has the same window, the same keys and the same pages as one in
 
 - **Each letter is typeset as you type it**, saved or not, in all open files together. While one text is typeset only the newest one waits, so nothing piles up. The page, the zoom and the caret stay where they are.
 - If you type faster than a long paper can be typeset, the pages may be one or two letters behind. If they have to be older than that they are marked.
-- **While the text cannot be typeset**, as with a `$` that has no end yet, the last good pages stay. After a moment they are marked as from an earlier revision, with the reason and its place above them, and the place is underlined in the source. They are never exported as if they were current without a question.
+- **While the text cannot be typeset**, as with a `$` that has no end yet, the last good pages stay. The sign above them turns grey at once and has a clock instead of a tick, also at the bottom left. Nothing moves, since this happens at every open bracket. Once you pause for 0.7 seconds, the pages are marked as from an earlier revision, with the reason and its place above them, and the place is underlined in the source. If you type on without a pause, the sign says **Out of date** after three seconds. The pages are never exported as if they were current without a question.
 - The figures, bibliographies and chapters that are not open are read from the disk. What another program changed in them appears when you come back to the window or press **Refresh**.
 - Fonts come from Windows, from Typst itself, and from the files of the project.
 - **Packages are not fetched.** One that is not on your computer is named in the error. Typst's own program fetches it when it compiles the paper once.
@@ -272,7 +272,7 @@ A paper in Typst has the same window, the same keys and the same pages as one in
 - After `@` the list has the labels and the entries of the bibliography, with what they stand for. Chapters that are not open count, and so does text that is not saved. So do labels made a moment ago, and those of a paper that cannot be typeset. Type a part of the label or of the title.
 - After `#`, and in formulas, the list has functions, variables and symbols. These come from [Tinymist](https://github.com/Myriad-Dreamin/tinymist), a program of its own that you install. It starts with the first such question and ends with the project. Without it these suggestions stay away, and all the rest works.
 - In `#include "`, `image("` and `bibliography("` the list has the files that fit.
-- F12 and Ctrl+click go to a label, an entry of a bibliography, a file, or a function of yours. Shift+F12 lists where a label or a citation is used, and Ctrl+Shift+O and Ctrl+T show headings, labelled equations, figures and other results over all files. Numbers are not shown in these lists.
+- F12 and Ctrl+click go to a label, an entry of a bibliography, a file, or a function of yours. Shift+F12 lists where a label or a citation is used, and Ctrl+Shift+O and Ctrl+T show headings, labelled equations, figures and other results over all files. Numbers are not shown in these lists. A label that a function of the paper makes is not found; F12 says so.
 - Brackets and quotes get their other half, and `$` too. A space after `$` puts one on both sides, for a formula on a line of its own.
 - **Find a formula** is for LaTeX. In a paper in Typst the window says so.
 
@@ -302,7 +302,7 @@ The state of the paper is above its pages: **Built**, **Compiling** if it takes 
 
 | In the menu | What it does |
 |---|---|
-| What is unresolved | References, citations and files that were not found, and characters that a font does not have. A click leads to the place, if there is one |
+| What is unresolved | References, citations and files that were not found, fonts that are not on this computer, and characters that a font does not have. A click leads to the place, if there is one. In Typst a missing font counts once, however often it is asked for |
 | Compile now (F5) | Compiles, also if nothing changed |
 | Stop compiling | Ends the run. The last pages stay and count as out of date until you save a change in a LaTeX or bibliography file, or compile again |
 | Compile automatically | On at first. If it is off, saving compiles nothing: the pages are marked as out of date until you press F5 |
@@ -323,7 +323,29 @@ These are in the same menu, and in the menu at the project's name.
 - **Print…** hands the pages to your PDF program. If that program has no command for printing, the pages open in it, and you print from there.
 - **Reveal PDF in File Explorer** shows a copy of the pages in your data folder.
 
-All of them wait until your last changes are saved and compiled, so they never use an older version without a word. If the paper changes before they are ready, nothing is exported and you are told. If something is unresolved, or if the paper does not compile, you are told what and where, and decide whether to go on. With a paper that does not compile you get the pages of the last version that did, and the question says so.
+All of them wait until your last changes are saved and compiled, so they never use an older version without a word. If the paper changes before they are ready, nothing is exported and you are told. If something is unresolved, or if the paper does not compile, you are told what and where, and decide whether to go on. With a paper that does not compile you get the pages of the last version that did, and the question says so. In Typst these are the pages you see.
+
+If a paper does not compile, it may stop before it has read everything. **The archive of its sources may then lack files.** You are told so before, and again when it is saved, and the archive has a note, `INCOMPLETE.txt`, that says it to whoever opens it. For Typst the files that the last good version needed are added, and those that are named in the text. A name that the text puts together itself is not found.
+
+#### The dialog for saving
+
+If there is something to decide, you are asked first, and the dialog of Windows comes after. It does not hold up the window: you can go on writing while it is open.
+
+| What happens | What you get |
+|---|---|
+| **Cancel** or Escape in the dialog | Nothing is written, and nothing is said |
+| The name is there already | Windows asks. **No** goes back to the dialog, and the file stays as it is |
+| A name without an ending | It gets `.pdf` or `.zip`. If that name is taken, Windows asks too |
+| You type while it is open, or another program changes a chapter | The text of the moment when you press **Save** |
+| The paper stops compiling while it is open | You are asked after **Save**. **Cancel** writes nothing |
+| You chose **Export the earlier version**, and repair the paper while it is open | The repaired paper |
+| You chose **Export the earlier version**, and it is still broken | The earlier pages. The message at the end says that they are |
+| You open another project, or close this one, while it is open | Nothing is exported, and you are told |
+| The file is open in a program that locks it | Nothing is exported, and the file stays as it is. You are told |
+| You choose Export again while it is open | A second dialog. Each saves what you give it |
+| You close eXposition while it is open | The dialog goes too, and nothing is written |
+
+The dialog can lie behind the window if you click there. It is still open, and Alt+Tab brings it back.
 
 ### Without some of the programs
 

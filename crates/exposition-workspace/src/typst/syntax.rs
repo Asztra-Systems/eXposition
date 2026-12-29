@@ -131,12 +131,19 @@ impl Parsed {
 
     /// The source files that this one includes or imports, and the bibliographies.
     pub fn links(&self) -> Vec<Link> {
+        self.files(|reader| reader == "bibliography")
+    }
+
+    /// All files that are read here by their name, figures and data too.
+    pub fn reads(&self) -> Vec<Link> {
+        self.files(|_| true)
+    }
+
+    fn files(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Link> {
         let mut found = Vec::new();
         each(&self.root(), &mut |node| {
             let is_source = matches!(node.parent_kind(), Some(SyntaxKind::ModuleInclude | SyntaxKind::ModuleImport));
-            if node.kind() == SyntaxKind::Str
-                && (is_source || reader(node).is_some_and(|(name, _)| name == "bibliography"))
-            {
+            if node.kind() == SyntaxKind::Str && (is_source || reader(node).is_some_and(|(name, _)| is_wanted(name))) {
                 let range = inner(node);
                 let path = self.text()[range.clone()].to_owned();
                 // The name of a package is no file.

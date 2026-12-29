@@ -206,6 +206,12 @@ impl State {
         self.output(paper).join(".good")
     }
 
+    /// The list of the files that its last good build read, for a paper whose builds
+    /// are too many to record each of them.
+    pub(crate) fn read_by(&self, paper: &PaperId) -> PathBuf {
+        self.good_output(paper).join("read.json")
+    }
+
     /// Where copies of its pages for other programs go.
     pub fn copies(&self, paper: &PaperId) -> PathBuf {
         self.folder.join("papers").join(format!("{}-pages", paper.key))

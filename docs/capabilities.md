@@ -154,13 +154,15 @@ Checked with TexLab 5.26.0, with the two small papers of the assignment (five an
 
 ### Typst
 
-Checked with Typst 0.15.1 and Tinymist 0.15.14, a paper of three chapters with a figure and a bibliography, a new paper, and generated papers of 10, 200 and 300 pages. "By hand" means with the real mouse, moved by a script.
+Checked with Typst 0.15.1 and Tinymist 0.15.14, a paper of three chapters with a figure and a bibliography, a new paper, and generated papers of 10, 200 and 300 pages. "Thesis" means a finished master's thesis of 99 pages by someone else, in 44 Typst files with eight packages, among them CeTZ, Diagraph, Codly and Glossarium. "By hand" means with the real mouse, moved by a script.
 
 | Capability | Checked by |
 |---|---|
 | Show the text on the screen and not that of the disk, also right after opening, with two changed chapters, and after the compiler was ended from outside | Test, driven: five new windows, each typed into before the first pages were there |
 | Follow each letter in a paper of 10 pages. In 200 and 300, leave out what is overtaken and end with the newest | Driven, ordinary build |
 | Keep the last good pages while the text cannot be typeset, mark them, underline the place, and go on after the repair | Test, driven, ordinary build |
+| Show at once that the pages are older, without moving anything, and say it in words after a pause of 0.7 s or after three seconds of typing | Test, driven, in both themes and a narrow window |
+| Finish a paper that takes longer than ten seconds while someone types: 16 s each time, 145 letters, new pages about every 26 s | Test, driven |
 | Lead from a double-click to the letter, in its own chapter: 64 places at four sizes and in all four layouts, with the same sentence in two chapters and a character outside the basic plane before it | Test |
 | Never lead to text that has moved under the pointer: 30 double-clicks on a target of a 300-page paper while it went to another page, with other text in its old place. One of the first 15 went wrong, which was repaired; none of the 15 after it did | Test, driven |
 | Leave the caret where it is, and say why, if there is no certain place | Test |
@@ -174,9 +176,17 @@ Checked with Typst 0.15.1 and Tinymist 0.15.14, a paper of three chapters with a
 | Notice changes of a figure and of the bibliography in another program | Driven, with **Refresh** |
 | Keep Windows line endings and a last line without an end, to the byte | Driven |
 | Make a new paper, and ask which of two documents is the main one and remember it | Test, driven |
-| Export the pages after a change that is not saved, with the new text on them; export the sources | Test |
+| Make the same PDF as Typst 0.15.1 | Thesis: against the official program `typst` for Windows. All 11,207 objects of the PDF have the same content, except the number that identifies the file. 24 are compressed a little differently, so the two files are not the same to the byte. Against the compiler's libraries, built here, they are |
+| Show the pages as Typst draws them, with CeTZ, CeTZ-Plot and Diagraph figures | Thesis: all 99 pages against Typst's own pictures; only thin lines in small drawings are slightly heavier |
+| Lead from 40 double-clicks in 28 files to the letter, or for text that a function makes to the place that uses it | Thesis, driven |
+| Export the sources so that they make the same PDF again in an empty folder, to the byte | Thesis, driven, with the dialog of Windows |
+| Count a font that is missing once, and name it | Test, driven |
+| Export the pages after a change that is not saved, with the new text on them; export the sources | Test, driven, with the dialog of Windows |
+| What the dialog for saving does when it is cancelled, when the paper changes, breaks or is repaired meanwhile, and when another project is opened: the table in [functionality](functionality.md#the-dialog-for-saving) | Driven, with the dialog of Windows; test for another project |
+| Say that an archive may lack files if the paper does not compile, and add what it did not get to | Test with a mistake before a later chapter; driven |
 | Name the files of a package that is only on this computer | Test of the compiler's answer |
-| Look at, compare and restore earlier versions, with the live pages untouched | Test, driven |
+| Look at, compare and restore earlier versions, with the live pages untouched | Test, driven; thesis: restored to the byte |
+| Keep in a version what only a build knows: pictures whose names a function puts together, and texts of any kind that are printed | Test, driven |
 | Say so and go on editing without the compiler, without Tinymist, or with a package that is missing | Driven |
 | Start neither the compiler nor Tinymist for LaTeX, a PDF alone or Lean alone; end them with the project and the window | Driven, by the list of programs |
 
@@ -453,6 +463,8 @@ Typst, measured on 28 December with an ordinary development build, in which the 
 
 Four later runs with the 300 pages gave 130 to 161 ms for the middle letter. In two of them other programs were busy on the machine; then single letters took up to 0.45 s, and the window did not answer for 0.15 s three times.
 
+The thesis of 99 pages, 40 single letters in a long chapter: 0.25 s to typeset, 0.30 s to the pages on the screen, 95% within 0.33 s. Typst's own libraries need 0.22 s for the same edits. The first pages took 1.4 to 1.9 s. Over 300 edits the compiler stayed at about 920 MB and the window between 650 and 740 MB.
+
 After 700 edits of the 10 pages the window held about 580 MB. At rest the compiler used no processor time in ten seconds, and the window as much as before. The first paper after the computer was started takes most of a second longer, while the fonts are read. Tinymist held 25 MB, since it is not asked to typeset anything. Changing the desktop and building it again takes 4.4 s, against 4.6 s before Typst was there.
 
 Lean, on the same machine as above and on 25 December, with the project described above:
@@ -530,13 +542,15 @@ The window held about 0.4 GB.
 **Typst**
 - The version is the one built in, 0.15.1. A paper that needs another may not compile, or may look different.
 - Packages are not fetched, and fonts are not installed. A template from Typst's collection has to be there already.
-- In a long paper the pages lag behind fast typing by one or two letters, at most about 0.4 s. For 0.7 s after a letter that breaks the text the last pages still count as **Built**. An export looks at the text itself and is not fooled by either.
+- In a long paper the pages lag behind fast typing by one or two letters, at most about 0.4 s. While a text cannot be typeset, the sign above the pages turns grey at once, but its word stays **Built** for a moment. An export looks at the text itself and is not fooled by either.
 - The list of statements and the suggestions have no numbers. A figure is previewed there with its caption, not always with the picture. There is no list of proofs.
 - Results are recognised by their label and by the names of common functions, such as `theorem`. What a function of yours writes, and labels that it makes, are not known.
 - Formulas cannot be searched for by what they are. In both languages **Ctrl+Shift+F** finds their text.
 - Bibliographies in the format of Typst's own (`.yml`) are read for their entries, but cannot be edited here.
 - References are listed within the paper. If a file is not part of it, then within that file and what it includes.
-- If a file is only read under a condition that was not met, it is not in the exported sources.
+- If a file is only read under a condition that was not met, it is not in the exported sources. The archive of a paper that does not compile may lack more, and says so in a note.
+- If something goes wrong inside a package while the pages are laid out, for example in a CeTZ drawing, Typst does not say which place of the paper used it. The message has no line then.
+- A paper that is long and uses many packages takes much memory: the compiler about 0.9 GB for the thesis named above.
 - Settings such as inputs for `sys.inputs`, another root folder or HTML as the result are not offered.
 - Lemma's demonstration works with the LaTeX sample only.
 
@@ -610,8 +624,7 @@ The window held about 0.4 GB.
 - Screen readers. Controls and messages have names, but none has been tried with one.
 - Input methods for Chinese, Japanese or Korean, and symbols typed with AltGr. How AltGr reaches the editor was only read in the code.
 - Other versions of TexLab than 5.26.0, and of Tinymist than 0.15.14.
-- Papers in Typst by real authors, and ones with large packages for drawings or presentations. Those here were generated or written for the test.
-- Exporting a Typst paper with the dialog of Windows. The same steps are tested up to the dialog and after it.
+- Papers in Typst by more than one real author, and packages for presentations. One thesis was tried, without the fonts it was made with.
 - The version history over weeks of real work, in projects with more than 6,500 files, and with large figures. The passing of time was simulated.
 - A disk that is really full, and a real power failure in the middle of a restore. The test for it cannot tell whether a disk keeps what it says it has written.
 - MiKTeX, and TeX Live other than 2026.

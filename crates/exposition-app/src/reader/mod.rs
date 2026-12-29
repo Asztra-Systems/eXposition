@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use self::bar::Contents;
 pub use self::bar::controls;
 pub use self::document::Document;
+#[cfg(test)]
+pub use self::document::tests::pdf_from;
 pub use self::drawing::Crop;
 use self::drawing::{Picture, Pictures, Scene};
 use self::find::Find;

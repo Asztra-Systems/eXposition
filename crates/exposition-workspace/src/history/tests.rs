@@ -261,6 +261,29 @@ fn some_minutes_of_writing_are_one_version() {
 }
 
 #[test]
+fn what_only_a_build_knows_is_in_every_version_since_it_was_there() {
+    let desk = known(&[("main.typ", "One"), ("output/run.log", "42")]);
+    desk.save("main.typ", "Two");
+    desk.timeline.close().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    desk.write("output/later.log", "43");
+    let numbers: Vec<i64> = desk.versions().iter().map(|version| version.number).collect();
+    assert_eq!(numbers.len(), 2);
+    let inputs = ["output/run.log", "output/later.log"].map(|name| desk.root.join(name));
+    assert!(desk.timeline.observe(&inputs, || false).unwrap());
+    assert_eq!(desk.versions().len(), 3, "the one that came later makes a version");
+    for number in &numbers {
+        assert_eq!(desk.text(*number, "output/run.log").as_deref(), Some("42"));
+        assert_eq!(desk.text(*number, "output/later.log"), None);
+    }
+    let newest = desk.newest();
+    assert_eq!(desk.text(newest.number, "output/later.log").as_deref(), Some("43"));
+    // It stays known when no build says so.
+    desk.look();
+    assert_eq!(desk.versions().len(), 3);
+}
+
+#[test]
 fn an_edit_of_lemma_has_a_version_before_and_after_it() {
     let desk = study();
     desk.save("afterword.tex", "Mine.");

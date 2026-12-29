@@ -37,6 +37,10 @@ const GATHERING: Duration = Duration::from_millis(8);
 /// How long typing rests before it is said that the text cannot be typeset. While
 /// something is being written, much of it cannot.
 const REST: Duration = Duration::from_millis(700);
+/// How long someone types on in a text that cannot be typeset before words say that the
+/// pages are out of date. Until then only the sign of the build does. In mathematics such a
+/// stretch often lasts a second and rarely three, and words that come and go distract.
+const LASTING: Duration = Duration::from_secs(3);
 /// While typing goes on in a long paper, every build is of a text that is older by
 /// the time it is done. Its pages are shown all the same if there were none for this
 /// long, or they would stand still until the last letter.
@@ -45,6 +49,13 @@ const STANDSTILL: Duration = Duration::from_millis(400);
 /// Whatever it learned is lost then, so the next one is given twice as long.
 const PATIENCE: Duration = Duration::from_secs(10);
 const MOST_PATIENCE: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    /// Typesets in place of the real one, to have a build that is slow or fails when a
+    /// test needs that.
+    pub static STAND_IN: RefCell<Option<Arc<dyn Typesetter>>> = const { RefCell::new(None) };
+}
 
 /// How the newest build ended.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,7 +85,6 @@ pub struct Paper {
     started_at: Cell<Option<Instant>>,
     patience: Cell<Duration>,
     shown_at: Cell<Option<Instant>>,
-    failing_since: Cell<Option<Instant>>,
     queue: RefCell<BuildQueue>,
     /// Counts what asked for a build.
     requests: Cell<u64>,
@@ -104,6 +114,9 @@ pub struct Paper {
     pub build_state: RwSignal<BuildState>,
     /// What is saved is not what was built last, and waits to be.
     pub outdated: RwSignal<bool>,
+    /// Since when no text in Typst could be typeset, so that the pages are of an earlier
+    /// one. This is known at once. What is wrong waits for `REST`.
+    pub failing_since: RwSignal<Option<Instant>>,
     pub typesetting: RwSignal<Typesetting>,
     /// The newest successful build, or pages of one from before the paper was
     /// opened.
@@ -135,6 +148,8 @@ impl Paper {
             }),
             None => None,
         };
+        #[cfg(test)]
+        let engine = STAND_IN.with_borrow(Clone::clone).or(engine);
         let build_state = if engine.is_some() { BuildState::NotBuilt } else { BuildState::NoToolchain };
         let paper = Rc::new(Self {
             file,
@@ -149,7 +164,6 @@ impl Paper {
             started_at: Cell::default(),
             patience: Cell::new(PATIENCE),
             shown_at: Cell::default(),
-            failing_since: Cell::default(),
             queue: RefCell::default(),
             requests: Cell::default(),
             checks: Cell::default(),
@@ -167,6 +181,7 @@ impl Paper {
             building: scope.create_rw_signal(false),
             build_state: scope.create_rw_signal(build_state),
             outdated: scope.create_rw_signal(false),
+            failing_since: scope.create_rw_signal(None),
             typesetting: scope.create_rw_signal(typesetting),
             build: scope.create_rw_signal(None),
         });
@@ -305,7 +320,8 @@ impl Paper {
             match newest {
                 Some(_) if newest == paper.shown.get() => {
                     // The newest may be one that failed, without that being said yet.
-                    let is_failing = paper.failing_since.get().is_some_and(|since| since.elapsed() >= REST);
+                    let is_failing =
+                        paper.failing_since.get_untracked().is_some_and(|since| since.elapsed() >= LASTING);
                     paper.outdated.set(is_failing && matches!(paper.build_state.get_untracked(), BuildState::Built));
                 }
                 // Until those are here, the pages in the window are the old ones.
@@ -361,6 +377,12 @@ impl Paper {
         let named = self.job.borrow().as_ref().and_then(|job| Compiler::named_in(&job.source));
         let chosen = self.typesetting.get_untracked().compiler;
         (chosen.or(named).unwrap_or_default(), chosen.is_none() && named.is_some())
+    }
+
+    /// Whether the pages are known to be of an earlier text than the one on the screen,
+    /// which could not be typeset, while nothing else has been said about it yet.
+    pub fn is_behind(&self) -> bool {
+        self.failing_since.with(Option::is_some) && self.build_state.with(|state| *state == BuildState::Built)
     }
 
     /// What it is written in.
@@ -423,8 +445,17 @@ impl Paper {
         self.taking.replace(cancel.clone()).cancel();
         self.is_overtaken.set(false);
         let (paper, ended) = (Rc::downgrade(self), cancel.clone());
-        let taken = self.scope.create_sender(move |taken| {
+        let taken = self.scope.create_sender(move |mut taken: std::io::Result<Option<Taken>>| {
             let Some(paper) = paper.upgrade() else { return };
+            // The earlier version is the one on the screen. In Typst that can be of a text
+            // that was never saved, which the engine keeps no pages of.
+            if let Ok(Some(taken)) = &mut taken
+                && paper.is_typst
+                && !taken.errors.is_empty()
+                && let Some(shown) = paper.build.get_untracked()
+            {
+                taken.pages = Some(shown.document.syntax().data().as_ref().to_vec());
+            }
             if !ended.is_cancelled() || paper.is_overtaken.take() {
                 then(taken);
             }
@@ -516,10 +547,7 @@ impl Paper {
         if since >= REST || is_known {
             return self.build_state.set(state);
         }
-        // The pages are of another text meanwhile, which is no secret.
-        let failing = self.failing_since.get().unwrap_or_else(Instant::now);
-        self.failing_since.set(Some(failing));
-        if failing.elapsed() >= REST {
+        if self.failing_since.get_untracked().is_some_and(|failing| failing.elapsed() >= LASTING) {
             self.outdated.set(true);
         }
         let (paper, request) = (Rc::downgrade(self), self.requests.get());
@@ -548,6 +576,10 @@ impl Paper {
         match result {
             Finished::Discarded => self.owed.set(self.owed.get().max(effort)),
             _ => self.patience.set(PATIENCE),
+        }
+        if self.is_typst && result == Finished::Failed && self.failing_since.with_untracked(Option::is_none) {
+            // The pages are of another text from now on, which is no secret.
+            self.failing_since.set(Some(Instant::now()));
         }
         let (verdict, next) = self.queue.borrow_mut().finished(ticket, result);
         if matches!(verdict, Verdict::Show | Verdict::Report) {

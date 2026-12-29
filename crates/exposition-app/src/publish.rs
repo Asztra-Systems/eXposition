@@ -87,7 +87,10 @@ impl Order {
             };
             let first = taken.errors.first().map(said).unwrap_or_default();
             let text = match self.way {
-                Way::Sources => format!("{first}\n\nThe archive would hold its files as they are now."),
+                Way::Sources => format!(
+                    "{first}\n\nUntil it does, not every file that it needs can be known. The archive may lack some, and \
+                     a note in it says so."
+                ),
                 _ => format!("{first}\n\nThe newest pages are from an earlier version, without your last changes."),
             };
             return Some(("The paper does not compile".into(), text, earlier));
@@ -99,7 +102,14 @@ impl Order {
         };
         let mut lines: Vec<String> = lacking.iter().take(PLACES).map(named).collect();
         lines.extend((lacking.len() > PLACES).then(|| format!("and {} more", lacking.len() - PLACES)));
-        let title = if lacking.len() == 1 { "Something is unresolved" } else { "Some references are unresolved" };
+        let is_name = |one: &&Diagnostic| {
+            ["Citation ", "Reference "].iter().any(|kind| unresolved(&one.message).starts_with(kind))
+        };
+        let title = match lacking.len() {
+            1 => "Something is unresolved",
+            _ if lacking.iter().all(is_name) => "Some references are unresolved",
+            _ => "Some things are unresolved",
+        };
         Some((title.into(), lines.join("\n"), again))
     }
 }
@@ -131,8 +141,13 @@ impl Shell {
                 Some(_) => {
                     let (lack, session) = (lack.clone(), session.clone());
                     let file = lack.file.clone().unwrap_or_else(|| session.paper.path());
-                    let place = format!("{}:{}", file_name(&file), lack.line.unwrap_or_default());
-                    menu.row(unresolved(&lack.message), place, move |_| session.reveal_problem(&lack))
+                    let name = unresolved(&lack.message);
+                    // A font is asked for in many places, and its name is often as long as the row.
+                    let place = match name.starts_with("Font ") {
+                        true => String::new(),
+                        false => format!("{}:{}", file_name(&file), lack.line.unwrap_or_default()),
+                    };
+                    menu.row(name, place, move |_| session.reveal_problem(&lack))
                 }
             };
         }
@@ -223,17 +238,27 @@ impl Shell {
         }
         let shell = self.clone();
         dialog.save(move |chosen| {
-            let Some(mut path) = chosen.and_then(|chosen| chosen.paths().first().cloned()) else { return };
-            if path.extension().is_none() {
-                path.set_extension(kind.extensions[0]);
-                // Nobody was asked about this one.
-                if path.exists() {
-                    let text = format!("{} is there already. Choose another name.", file_name(&path));
-                    return shell.ask(Question::new("Nothing was exported", text, "Close"));
-                }
+            if let Some(path) = chosen.and_then(|chosen| chosen.paths().first().cloned()) {
+                shell.target_chosen(&main, &order, path, kind.extensions[0]);
             }
-            shell.publish(Order { to: Some(path), ..order.clone() });
         });
+    }
+
+    /// The dialog leaves the window as it is, so anything can have happened since it was
+    /// opened. What was asked for is this paper, as it is now.
+    pub fn target_chosen(self: &Rc<Self>, main: &Path, order: &Order, mut path: PathBuf, ending: &str) {
+        let refuse = |text| self.ask(Question::new("Nothing was exported", text, "Close"));
+        if self.session.get_untracked().is_none_or(|session| !is_same(&session.paper.path(), main)) {
+            return refuse(format!("{} is not open any more. Open it and export it again.", file_name(main)));
+        }
+        if path.extension().is_none() {
+            path.set_extension(ending);
+            // Nobody was asked about this one.
+            if path.exists() {
+                return refuse(format!("{} is there already. Choose another name.", file_name(&path)));
+            }
+        }
+        self.publish(Order { to: Some(path), ..order.clone() });
     }
 
     fn export(self: &Rc<Self>, session: &Rc<Session>, order: Order, taken: Taken, to: PathBuf) {
@@ -246,6 +271,8 @@ impl Shell {
         let project = self.folder.get_untracked().unwrap_or_else(|| main.parent().unwrap_or(&main).to_path_buf());
         // Whoever compiles the archive has to know.
         let compiler = taken.compiler.filter(|one| *one != Compiler::default());
+        // What fails has only earlier pages, and may stop before it has read everything.
+        let is_whole = taken.errors.is_empty();
         let (shell, session) = (self.clone(), session.clone());
         let (asked, target) = (order.clone(), to.clone());
         let done = self.scope.create_sender(move |done: io::Result<Exported>| {
@@ -254,11 +281,15 @@ impl Shell {
             let place = target.parent().map(folder_name).unwrap_or_default();
             let name = file_name(&target);
             match done {
-                Ok(Exported::Pages) => session.tell(format!("Exported {name} to {place}.")),
+                Ok(Exported::Pages) => {
+                    let age = if is_whole { "" } else { " It is the earlier version, without your last changes." };
+                    session.tell(format!("Exported {name} to {place}.{age}"));
+                }
                 Ok(Exported::Sources(count)) => {
                     let files = if count == 1 { "1 file".into() } else { format!("{count} files") };
                     let with = compiler.map(|one| format!(" It is typeset with {}.", one.name())).unwrap_or_default();
-                    session.tell(format!("Exported {name} with {files} to {place}.{with}"));
+                    let doubt = if is_whole { "" } else { " It may be incomplete, since the paper does not compile." };
+                    session.tell(format!("Exported {name} with {files} to {place}.{with}{doubt}"));
                 }
                 Ok(Exported::Changed) => session.tell("The paper changed meanwhile. Nothing was exported."),
                 Ok(Exported::Outside(files)) => {
@@ -282,7 +313,7 @@ impl Shell {
                     export::save(&to, &taken.pages.unwrap_or_default())?;
                     return Ok(Exported::Pages);
                 }
-                match export::archive(&project, (&main, taken.main), &taken.inputs)? {
+                match export::archive(&project, (&main, taken.main), &taken.inputs, is_whole)? {
                     None => Ok(Exported::Changed),
                     Some(Archive { outside, .. }) if !outside.is_empty() && !order.without_outside => {
                         Ok(Exported::Outside(outside))
@@ -342,6 +373,10 @@ fn on_paper(act: impl Fn(&Rc<Session>) + 'static) -> impl Fn(&Rc<Shell>) + 'stat
 /// What cannot be found, without the words around it: "Citation `cox' on page 1
 /// undefined" is about the citation cox.
 fn unresolved(message: &str) -> String {
+    // Its name is what counts, and there is little room.
+    if let Some(font) = message.strip_prefix("Unknown font family: ") {
+        return format!("Font {font}");
+    }
     let named = message.split_once(['`', '\'']).and_then(|(kind, rest)| {
         let kind = kind.rsplit(": ").next().unwrap_or(kind);
         Some((kind.trim(), rest.split_once('\'')?.0))
@@ -364,6 +399,7 @@ mod tests {
     fn an_unresolved_reference_is_named() {
         assert_eq!(unresolved("Citation `cox' on page 1 undefined"), "Citation cox");
         assert_eq!(unresolved("Reference `thm:one' on page 1 undefined"), "Reference thm:one");
+        assert_eq!(unresolved("Unknown font family: virgil"), "Font virgil");
         assert_eq!(unresolved("natbib: Citation 'a b' undefined"), "Citation a b");
         assert_eq!(unresolved("Label `x' multiply defined"), "Label `x' multiply defined");
     }

@@ -287,7 +287,8 @@ impl Paper {
             match id.root() {
                 VirtualRoot::Package(package) => {
                     packages.insert(package.to_string());
-                    let path = self.path_of(*id).ok().filter(|_| is_private(*id) && held.hash.is_some());
+                    let is_named = is_private(*id) && held.hash.is_some();
+                    let path = is_named.then(|| self.path_of(*id).ok()).flatten();
                     files.extend(path.map(|path| File {
                         path: path.to_string_lossy().into_owned(),
                         hash: held.hash,
@@ -320,8 +321,8 @@ impl Paper {
 
     // What is wrong
 
-    pub fn problem(&self, said: &SourceDiagnostic) -> Problem {
-        let numbers = self.numbers();
+    /// A problem as the answer has it, with the numbers of its files.
+    pub fn problem(&self, said: &SourceDiagnostic, numbers: &HashMap<FileId, u32>) -> Problem {
         let place = |span: DiagSpan| {
             let id = span.id()?;
             let range = self.range(span)?;
