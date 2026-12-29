@@ -4,6 +4,7 @@
 //! Three threads serve its pipes. Everything is read into what it means there,
 //! since an answer can be megabytes long and the interface should not wait.
 
+use std::borrow::Cow;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -11,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::lean::frames;
@@ -46,6 +47,11 @@ impl<S: Said> Inbox<S> {
         Self { waiting: Arc::default(), wake: Arc::new(Mutex::new(wake)) }
     }
 
+    /// Have someone look, though nothing has arrived.
+    pub fn wake(&self) {
+        hold(&self.wake)();
+    }
+
     pub fn take(&self) -> Vec<S> {
         std::mem::take(&mut *hold(&self.waiting))
     }
@@ -66,9 +72,20 @@ impl<S: Said> Inbox<S> {
 
 /// What tells a request of the server from its other messages.
 #[derive(Deserialize)]
-struct Request {
+struct Request<'a> {
     id: Option<Value>,
-    method: Option<IgnoredAny>,
+    #[serde(borrow)]
+    method: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    params: Option<&'a RawValue>,
+}
+
+impl Request<'_> {
+    /// How many settings it asks for.
+    fn settings(&self) -> usize {
+        let params = self.params.and_then(|params| serde_json::from_str::<Value>(params.get()).ok());
+        params.and_then(|params| Some(params.get("items")?.as_array()?.len())).unwrap_or(0)
+    }
 }
 
 pub struct Server {
@@ -82,10 +99,12 @@ pub struct Server {
 
 impl Server {
     /// Start a server. `read` makes something of each message, or nothing of one
-    /// that matters to nobody. What it cannot read ends the conversation.
+    /// that matters to nobody. What it cannot read ends the conversation. It runs
+    /// on a thread with this much stack.
     pub fn start<S: Said>(
         mut command: Command,
         inbox: Inbox<S>,
+        stack: usize,
         read: impl Fn(&[u8]) -> serde_json::Result<Option<S>> + Send + 'static,
     ) -> io::Result<(Self, mpsc::Sender<Vec<u8>>)> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -122,16 +141,21 @@ impl Server {
         });
         let (gone, ended) = mpsc::channel();
         let answers = to.clone();
-        thread::spawn(move || {
+        let reading = thread::Builder::new().stack_size(stack).spawn(move || {
             let mut output = BufReader::new(output);
             // A message that makes no sense ends the conversation like the end
             // of the process.
             while let Ok(Some(body)) = frames::read(&mut output) {
                 let Ok(request) = serde_json::from_slice::<Request>(&body) else { break };
-                if let (Some(id), Some(_)) = (request.id, request.method) {
+                if let (Some(id), Some(method)) = (&request.id, &request.method) {
                     // The server offers to watch files, wants views redrawn or
                     // the text edited. None of that is its to decide.
-                    let _ = answers.send(frames::encode(&json!({ "jsonrpc": "2.0", "id": id, "result": null })));
+                    let result = match method.as_ref() {
+                        "workspace/applyEdit" => json!({ "applied": false }),
+                        "workspace/configuration" => json!(vec![Value::Null; request.settings()]),
+                        _ => Value::Null,
+                    };
+                    let _ = answers.send(frames::encode(&json!({ "jsonrpc": "2.0", "id": id, "result": result })));
                 }
                 match read(&body) {
                     Ok(Some(said)) => inbox.put(said),
@@ -144,6 +168,7 @@ impl Server {
             let _ = gone.send(());
             inbox.put(S::ended(last_words.join().unwrap_or_default()));
         });
+        reading?;
         Ok((Self { process, to: to.clone(), ended, family }, to))
     }
 

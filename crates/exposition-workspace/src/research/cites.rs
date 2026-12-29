@@ -231,6 +231,35 @@ pub fn has_unknown_book(text: &str) -> bool {
     })
 }
 
+/// Whether a text reads a source by a name that is not followed here, since a macro makes
+/// it.
+pub fn has_unknown_source(text: &str) -> bool {
+    // Behind the braces, and whether all in them can be read.
+    let group = |after: usize| {
+        let inside = braces(text, after, false)?;
+        let is_known = text[inside.clone()].trim().is_empty() || !listed(text, inside.clone()).is_empty();
+        Some((inside.end + 1, is_known))
+    };
+    commands(text).into_iter().any(|(name, range)| match name {
+        "input" | "include" | "subfile" | "subfileinclude" => match group(range.end) {
+            Some((_, is_known)) => !is_known,
+            None => text[gap(text, range.end)..].starts_with('\\') && !is_let(&text[..range.start]),
+        },
+        "import" | "subimport" | "includefrom" | "inputfrom" | "subincludefrom" | "subinputfrom" => {
+            let Some((end, folder)) = group(range.end) else { return false };
+            !folder || group(end).is_some_and(|(_, file)| !file)
+        }
+        _ => false,
+    })
+}
+
+/// Whether a command that comes next only gets another name.
+fn is_let(before: &str) -> bool {
+    let before = before.trim_end().trim_end_matches('=').trim_end();
+    let name = before.rfind('\\').map(|at| before[..at].trim_end());
+    before.ends_with("\\let") || name.is_some_and(|before| before.ends_with("\\let"))
+}
+
 /// Behind the command that loads a package, if a text has one.
 pub fn loads(text: &str, package: &str) -> Option<usize> {
     let mut loading = commands(text).into_iter().filter(|(name, _)| matches!(*name, "usepackage" | "RequirePackage"));

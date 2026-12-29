@@ -216,6 +216,14 @@ pub struct Desk {
     pub known: Known,
 }
 
+/// What a paper is written in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources {
+    pub files: Vec<(PathBuf, Option<String>)>,
+    /// One of them reads another by a name that only TeX can make out.
+    pub has_unknown: bool,
+}
+
 /// How a DOI is compared: without the address before it.
 fn doi(text: &str) -> String {
     let text = text.trim();
@@ -425,6 +433,40 @@ impl Desk {
         shelf
     }
 
+    /// The sources of the paper in the order they are read, as they are on the screen or
+    /// on disk. One that is named and cannot be read has no text.
+    pub fn sources(&self) -> Sources {
+        let mut sources = Sources::default();
+        if let Some(main) = &self.main {
+            self.follow(main, &mut sources);
+        }
+        sources
+    }
+
+    fn follow(&self, path: &Path, sources: &mut Sources) {
+        if sources.files.len() >= FILES || sources.files.iter().any(|(known, _)| same_path(known, path)) {
+            return;
+        }
+        let text = self.text(path);
+        sources.files.push((path.to_path_buf(), text.clone()));
+        let Some(text) = text else { return };
+        if Kind::of(path) == Kind::Typst {
+            let parsed = Parsed::of(&text);
+            sources.has_unknown |= parsed.has_unknown_source();
+            let links = parsed.links().into_iter().map(|link| resolve(&self.root, path, &link.path));
+            return links.filter(|file| Kind::of(file) == Kind::Typst).for_each(|file| self.follow(&file, sources));
+        }
+        sources.has_unknown |= cites::has_unknown_source(&text);
+        for read in cites::reads(&text) {
+            let name = match read {
+                Read::Source(name) => name,
+                Read::From(folder, name) => format!("{}/{name}", folder.trim_end_matches('/')),
+                Read::Bibliography(_) => continue,
+            };
+            self.follow(&self.named(path, &name, "tex"), sources);
+        }
+    }
+
     fn take(&self, path: PathBuf, shelf: &mut Shelf) {
         let is_known =
             shelf.books.iter().map(|book| &book.path).chain(&shelf.missing).any(|known| same_path(known, &path));
@@ -522,6 +564,62 @@ mod tests {
         assert_eq!(found("nothing"), Vec::<String>::new());
         assert_eq!(shelf.free_key("Nash1950"), "Nash1950a");
         assert_eq!(shelf.free_key("nash1951"), "nash1951");
+    }
+
+    #[test]
+    fn the_sources_of_a_paper_are_found_as_they_are_on_the_screen() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("main.tex", "\\input{four} % \\input{old}\n\\include{gone}\n\\input{four}");
+        write("four.tex", "saved");
+        write("draft.tex", "not read by the paper");
+        let desk = |main: &str, open: &[(&str, &str)]| Desk {
+            root: root.clone(),
+            main: Some(root.join(main)),
+            open: Arc::new(open.iter().map(|(name, text)| (root.join(name), (*text).to_owned())).collect()),
+            known: Known::default(),
+        };
+        let sources = |desk: Desk| {
+            let Sources { files, has_unknown } = desk.sources();
+            let name = |path: PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+            (files.into_iter().map(|(path, text)| (name(path), text)).collect::<Vec<_>>(), has_unknown)
+        };
+        let (files, has_unknown) = sources(desk("main.tex", &[("four.tex", "typed")]));
+        assert_eq!(files[1..], [("four.tex".into(), Some("typed".into())), ("gone.tex".into(), None)]);
+        assert!(!has_unknown);
+        // A chapter that was just made, and one whose name TeX puts together.
+        let main = [("main.tex", "\\input{new}\n\\input{\\jobname-more}"), ("new.tex", "x")];
+        let (files, has_unknown) = sources(desk("main.tex", &main));
+        assert_eq!((files.len(), files[1].1.as_deref(), has_unknown), (2, Some("x"), true));
+        write("main.typ", "#include \"four.typ\"\n// #include \"old.typ\"");
+        write("four.typ", "= Four");
+        let (files, has_unknown) = sources(desk("main.typ", &[]));
+        assert_eq!(files[1..], [("four.typ".into(), Some("= Four".into()))]);
+        assert!(!has_unknown);
+        let is_unknown = |main: &str, text: &str| sources(desk(main, &[(main, text)])).1;
+        for text in [
+            "\\import{\\chapters}{five}",
+            "\\subimport{parts}{\\five}",
+            "\\subfileinclude{\\five}",
+            "\\input\\five",
+            "\\input \\five",
+        ] {
+            assert!(is_unknown("main.tex", text), "{text}");
+        }
+        for text in
+            ["\\import{parts}{five}", "\\let\\old=\\input\n\\renewcommand{\\x}{}", "\\input five \\par", "\\input{}"]
+        {
+            assert!(!is_unknown("main.tex", text), "{text}");
+        }
+        for text in ["#for one in all { include one + \".typ\" }", "#include name", "#import (\"a\" + \".typ\"): b"] {
+            assert!(is_unknown("main.typ", text), "{text}");
+        }
+        for text in
+            ["#import \"@preview/cetz:0.3.0\"\n#import cetz.draw: *", "#import \"style.typ\": a as b", "#include"]
+        {
+            assert!(!is_unknown("main.typ", text), "{text}");
+        }
     }
 
     #[test]

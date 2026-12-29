@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use typst_syntax::{LinkedNode, Side, Source, SyntaxKind, SyntaxNode, Tag, highlight};
+use typst_syntax::{LinkedNode, Side, Source, SyntaxKind, SyntaxNode, Tag, ast, highlight};
 
 use crate::tex::syntax::{Context, Naming, Token, is_escaped};
 
@@ -173,6 +173,22 @@ impl Parsed {
         self.files(|reader| reader == "bibliography")
     }
 
+    /// Whether a source is included by a name that is worked out, which is not followed
+    /// here. What is imported by the name of a module was read where that got its name.
+    pub fn has_unknown_source(&self) -> bool {
+        let mut found = false;
+        each(&self.root(), &mut |node| {
+            let known: &[SyntaxKind] = match node.kind() {
+                SyntaxKind::ModuleInclude => &[SyntaxKind::Str],
+                SyntaxKind::ModuleImport => &[SyntaxKind::Str, SyntaxKind::Ident, SyntaxKind::FieldAccess],
+                _ => return,
+            };
+            let from = node.children().find(|child| child.is::<ast::Expr>());
+            found |= from.is_some_and(|from| !known.contains(&from.kind()));
+        });
+        found
+    }
+
     /// All files that are read here by their name, figures and data too.
     pub fn reads(&self) -> Vec<Link> {
         self.files(|_| true)
@@ -237,6 +253,36 @@ impl Parsed {
             around = node.parent().cloned();
         }
         Vec::new()
+    }
+
+    /// All of what has the label at `label`, with that and its brackets. A heading has too much to it
+    /// to be one statement, so that is `None`.
+    pub fn stated(&self, label: &Range<usize>) -> Option<Range<usize>> {
+        let part = self.parts().into_iter().find(|part| part.label.as_ref() == Some(label))?;
+        (!matches!(part.sort, Sort::Heading(_))).then(|| part.range.start..label.end + 1)
+    }
+
+    /// The label of the innermost statement that an offset is in or at the edge of,
+    /// from the mark that it begins with to the bracket behind its label.
+    pub fn stated_at(&self, offset: usize) -> Vec<Range<usize>> {
+        let whole = |part: Part| {
+            let label = part.label.filter(|_| !matches!(part.sort, Sort::Heading(_)))?;
+            Some((part.range.start..label.end + 1, label))
+        };
+        let around = self.parts().into_iter().filter_map(whole);
+        let around = around.filter(|(all, _)| all.start <= offset && offset <= all.end);
+        around.min_by_key(|(all, _)| all.len()).map(|(_, label)| label).into_iter().collect()
+    }
+
+    /// The text without comments, with one space for any number of them.
+    pub fn plain(&self) -> String {
+        let mut plain = String::new();
+        each(&self.root(), &mut |node| match node.kind() {
+            SyntaxKind::LineComment | SyntaxKind::BlockComment => plain.push(' '),
+            _ if node.children().next().is_none() => plain.push_str(node.leaf_text()),
+            _ => {}
+        });
+        plain.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// Where the label at `label` of this text is in a newer one of which it is not

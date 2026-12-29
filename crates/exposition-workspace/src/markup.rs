@@ -39,6 +39,15 @@ impl<'a> Labelled<'a> {
             Self::Typst(parsed) => parsed.labels_at(offset),
         }
     }
+
+    /// The labels of the statement that an offset is in or at the edge of. A heading
+    /// is none.
+    pub fn stated_at(&self, offset: usize) -> Vec<Range<usize>> {
+        match self {
+            Self::Tex(statements) => statements.stated_at(offset),
+            Self::Typst(parsed) => parsed.stated_at(offset),
+        }
+    }
 }
 
 /// Where a label of an older text is in a newer one, if that is certain.
@@ -46,6 +55,23 @@ pub fn carry(kind: Kind, old: &str, label: &Range<usize>, new: &str) -> Option<R
     match kind {
         Kind::Typst => Parsed::of(old).carry(label, new),
         _ => statement::carry(old, label, new),
+    }
+}
+
+/// All of what has a label: a theorem, an equation or the item of a list.
+/// `None` for a heading, and for a label that belongs to nothing.
+pub fn stated(kind: Kind, text: &str, label: &Range<usize>) -> Option<Range<usize>> {
+    match kind {
+        Kind::Typst => Parsed::of(text).stated(label),
+        _ => Statements::of(text).stated(label),
+    }
+}
+
+/// A text without what a reader does not see of it: comments, and how it is spaced.
+pub fn plain(kind: Kind, text: &str) -> String {
+    match kind {
+        Kind::Typst => Parsed::of(text).plain(),
+        _ => statement::plain(text),
     }
 }
 

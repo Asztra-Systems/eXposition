@@ -20,6 +20,8 @@
 //! * [`wire`] is the connection between the two.
 //! * [`lean`] talks to Lean's language server for the desktop, and [`language`] to
 //!   those of LaTeX and Typst. [`server`] runs the process of each.
+//! * [`proofs`] keeps which statement of a paper corresponds to which declaration in
+//!   Lean, and says what became of either.
 //! * [`markup`] reads a source in whichever of the two it is written.
 //! * [`research`] reads bibliographies and citations, and keeps what a researcher noted
 //!   in the papers they stand for.
@@ -42,6 +44,7 @@ pub mod markup;
 pub mod os;
 pub mod passage;
 pub mod project;
+pub mod proofs;
 pub mod rehearsal;
 pub mod research;
 pub mod runs;

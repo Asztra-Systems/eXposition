@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::files::{self, ContentHash};
 use crate::history::capture::Save;
 use crate::history::{self, History, HistoryError, Timeline};
+use crate::proofs::Proofs;
 use crate::research::library::{self, Library};
 use crate::tex::Compiler;
 
@@ -66,6 +67,7 @@ pub struct State {
     db: Mutex<Connection>,
     history: Mutex<Option<Arc<History>>>,
     library: Mutex<Option<Arc<Library>>>,
+    proofs: Mutex<Option<Arc<Proofs>>>,
     /// The project whose files this process has open.
     project: Mutex<Option<(PathBuf, Option<Arc<Timeline>>)>>,
     gap: Mutex<Gap>,
@@ -100,6 +102,7 @@ impl State {
             db: Mutex::new(db),
             history: Mutex::default(),
             library: Mutex::default(),
+            proofs: Mutex::default(),
             project: Mutex::default(),
             gap: Mutex::default(),
         }))
@@ -133,6 +136,17 @@ impl State {
         }
         let opened = Library::open(&self.folder)?;
         *library = Some(opened.clone());
+        Ok(opened)
+    }
+
+    /// Which proofs the statements of papers are linked to. This is tried again, too.
+    pub fn proofs(&self) -> library::Result<Arc<Proofs>> {
+        let mut proofs = held(&self.proofs);
+        if let Some(proofs) = &*proofs {
+            return Ok(proofs.clone());
+        }
+        let opened = Proofs::open(&self.folder)?;
+        *proofs = Some(opened.clone());
         Ok(opened)
     }
 

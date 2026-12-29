@@ -1,10 +1,10 @@
 //! A theorem found by its name, and the step of its proof to look at.
 //!
-//! This reads the text as it is now. It knows enough of Lean's surface to skip
-//! comments and strings and to see where a declaration ends; what the proof
-//! means is for Lean to say.
+//! This reads the text as it is now. What the proof means is for Lean to say.
 
 use std::ops::Range;
+
+use super::code::{self, Masked};
 
 /// A named declaration with a tactic proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,81 +27,16 @@ pub enum Found {
 
 /// Find the declaration called `name`, which may leave out the namespaces.
 pub fn find(text: &str, name: &str) -> Found {
-    let code = code_only(text);
-    let mut namespaces: Vec<&str> = Vec::new();
-    let mut found: Vec<Range<usize>> = Vec::new();
-    let mut current: Option<usize> = None;
-    let mut at = 0;
-    for line in code.split_inclusive('\n') {
-        let (start, words) = (at, Words(line));
-        at += line.len();
-        if !begins_command(line) {
-            continue;
-        }
-        // Something new begins, so the declaration before it is over.
-        if let Some(from) = current.take() {
-            found.push(from..start);
-        }
-        let mut words = words.skip_while(|word| word.starts_with('@') || MODIFIERS.contains(word));
-        match words.next() {
-            Some("namespace") => namespaces.extend(words.next()),
-            // It closes a section as well, which is on the list with no name.
-            Some("section") => namespaces.push(""),
-            Some("end") => drop(namespaces.pop()),
-            Some(word) if DECLARATIONS.contains(&word) => {
-                let Some(own) = words.next() else { continue };
-                let around = namespaces.iter().filter(|name| !name.is_empty());
-                let full = around.copied().chain([own]).collect::<Vec<_>>().join(".");
-                if !name.is_empty() && (full == name || full.strip_suffix(name).is_some_and(|rest| rest.ends_with('.')))
-                {
-                    current = Some(start);
-                }
-            }
-            _ => {}
-        }
-    }
-    found.extend(current.map(|from| from..code.len()));
+    let code = Masked::of(text);
+    let is_meant = |full: &str| {
+        full == name || full.strip_suffix(name).is_some_and(|rest| rest.ends_with('.') && !name.is_empty())
+    };
+    let found: Vec<_> = code::declarations(&code).into_iter().filter(|found| is_meant(&found.name)).collect();
     match &found[..] {
         [] => Found::Nothing,
-        [range] => closing(&code, range).map_or(Found::NoTactic, |closing| {
-            Found::One(Declaration { range: range.start..range.start + code[range.clone()].trim_end().len(), closing })
-        }),
+        [only] => closing(&code.text, &only.range)
+            .map_or(Found::NoTactic, |closing| Found::One(Declaration { range: only.range.clone(), closing })),
         several => Found::Several(several.len()),
-    }
-}
-
-const DECLARATIONS: &[&str] =
-    &["theorem", "lemma", "def", "abbrev", "instance", "opaque", "axiom", "structure", "inductive"];
-const MODIFIERS: &[&str] =
-    &["private", "protected", "public", "noncomputable", "partial", "unsafe", "nonrec", "scoped", "local", "meta"];
-
-/// Whether a line begins a command. What belongs to the one before is indented,
-/// or is one of these.
-fn begins_command(line: &str) -> bool {
-    let word = Words(line).next().unwrap_or_default();
-    line.starts_with(|c: char| c.is_alphabetic() || c == '@' || c == '#')
-        && !matches!(word, "where" | "by" | "with" | "termination_by" | "decreasing_by")
-}
-
-/// The names, keywords and attributes of a line.
-struct Words<'a>(&'a str);
-
-impl<'a> Iterator for Words<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        let rest = self.0.trim_start();
-        let end = if rest.starts_with("@[") {
-            rest.find(']').map_or(rest.len(), |at| at + 1)
-        } else {
-            let part = |c: char| c.is_alphanumeric() || "_'.!?«»".contains(c);
-            let len = rest.find(|c: char| !part(c)).unwrap_or(rest.len());
-            // Anything else counts as a word of one character.
-            len.max(rest.chars().next()?.len_utf8())
-        };
-        let (word, rest) = rest.split_at(end);
-        self.0 = rest;
-        Some(word)
     }
 }
 
@@ -119,64 +54,6 @@ fn closing(code: &str, declaration: &Range<usize>) -> Option<Range<usize>> {
     let line = text[..end].rfind('\n').map_or(0, |at| at + 1).max(by + 2);
     let tactic = text[line..end].trim_start_matches([' ', '\t', '·']);
     (!tactic.is_empty()).then(|| declaration.start + end - tactic.len()..declaration.start + end)
-}
-
-/// The text with spaces in the place of comments and of what is in strings, so
-/// that every offset stays what it was.
-fn code_only(text: &str) -> String {
-    let mut code = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let len = if rest.starts_with("--") {
-            rest.find(['\r', '\n']).unwrap_or(rest.len())
-        } else if rest.starts_with("/-") {
-            comment(rest)
-        } else if c == '"' {
-            string(rest)
-        } else {
-            // A quotation mark as a character is not the start of a string.
-            let len = if rest.starts_with("'\"'") { 3 } else { c.len_utf8() };
-            code.push_str(&rest[..len]);
-            rest = &rest[len..];
-            continue;
-        };
-        let (hidden, after) = rest.split_at(len);
-        hidden.chars().for_each(|c| match c {
-            '\r' | '\n' => code.push(c),
-            c => code.extend(std::iter::repeat_n(' ', c.len_utf8())),
-        });
-        rest = after;
-    }
-    code
-}
-
-/// The length of a block comment, with those inside it.
-fn comment(text: &str) -> usize {
-    let mut depth = 0;
-    let mut at = 0;
-    while at < text.len() {
-        if text[at..].starts_with("/-") {
-            (depth, at) = (depth + 1, at + 2);
-        } else if text[at..].starts_with("-/") {
-            (depth, at) = (depth - 1, at + 2);
-            if depth == 0 {
-                return at;
-            }
-        } else {
-            at += text[at..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    text.len()
-}
-
-fn string(text: &str) -> usize {
-    let mut escaped = false;
-    let end = text.char_indices().skip(1).find(|(_, c)| {
-        let ends = *c == '"' && !escaped;
-        escaped = *c == '\\' && !escaped;
-        ends
-    });
-    end.map_or(text.len(), |(at, _)| at + 1)
 }
 
 #[cfg(test)]

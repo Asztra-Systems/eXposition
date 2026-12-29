@@ -328,6 +328,30 @@ Checked with Lean 4.35.0 and a Mathlib of the same version, in a small project w
 | Refuse a Lean file that is open in another window at once, and open it when it is free | Driven |
 | Missing Lean version, packages missing or not at a readable revision, or no project: say so, start and fetch nothing | Test, driven |
 | End Lean with the window and with **Quit eXposition**, and leave another Lean alone | Driven |
+| Look into any part of a goal by pointer or by keyboard, a part of a part, and back | Test, server test, driven |
+| Pin a goal: it follows edits, and goes when its place is deleted | Test, driven |
+| Drop a card, a pin's answer or a press that belongs to an older text, a closed file or an ended server | Test |
+| Hand back to Lean everything it holds for a goal, also when an answer comes after it was given up | Test, driven by the record of what is held |
+| Take a suggestion of Lean as one edit and one undo; refuse one for another text, another file or several files | Test, server test, driven |
+| Leave the keyboard where it is when a suggestion comes late | Driven |
+| List what is unfinished in a file of 1,300 lines while Lean checks, after an edit near its end, without words in comments | Test, driven |
+| Outline, declarations of the project and its packages, uses by file, and the way back | Test, server test, driven |
+| Lean 4.27.0, which writes its references in the older way: suggestions, goals and what is unfinished | Driven in one small file |
+| Ask Lemma for a goal while a goal is pinned and a card is open: none of the three moves another | Driven |
+
+**From a statement to its proof.** Checked with the same small paper in LaTeX and in Typst, two chapters, and a Lean file with two theorems named `pair`. "Ordinary" is the plain build, with keys and clicks sent to it by a script.
+
+| Capability | Checked by |
+|---|---|
+| Link a labelled statement from the page or the source, with a choice between declarations of the same short name | Test, ordinary |
+| Go to the proof and back, also after following a definition into another file | Ordinary |
+| Move the theorem to the next chapter, where 4.7 becomes 5.2: the link goes along, and the new 4.7 has none | Test, ordinary |
+| Ask, and lead nowhere, when the label is given twice, or stands at another statement | Test, ordinary |
+| Ask when the declaration says something else, is renamed, missing or there twice; tell a changed proof from a changed statement | Test |
+| Follow an edit that is not saved, its undo, and a version brought back from the history | Test, driven |
+| Keep links after a restart, and when a paper, a Lean file or the project is renamed or moved | Test; restart ordinary |
+| Keep the links of two projects apart, also with the same labels | Test |
+| Read a paper with links without starting Lean | Ordinary, by the list of programs |
 
 ### The conversation
 
@@ -525,6 +549,17 @@ Memory of Lean in the same project, whose files import parts of Mathlib:
 
 The window held about 0.4 GB.
 
+Looking into goals, on 28 and 29 December with the same project and Lean 4.35.0. "Before" is the version without it, on the same day and machine. Mathlib had been read since the computer started.
+
+| | Before | Now |
+|---|---|---|
+| First goals after opening the first file, five starts each | 7.1 to 8.2 s | 7.1 to 7.3 s |
+| Lean's answer after moving the caret, 73 places | 2 ms, 95% within 3 ms | 2 to 3 ms, 95% within 4 ms |
+| Lean's answer about a part of a goal, 70 parts | | 3 ms, 95% within 5 ms |
+| The window with one file | 367 to 369 MB | 373 to 381 MB |
+
+These are the times until Lean's answer is in the window, not until it is drawn. After 60 cards the window held 12 MB more, after pinning 40 times 5 MB. The first goals took 45 to 51 s when Mathlib had to be read from the disk again. A search through Mathlib's names takes under a second. A file that imports all of Mathlib took three minutes to its first goal on this machine, measured with the version before.
+
 - These papers are generated and use few packages. No real long paper has been measured.
 - The first build after opening takes longer: 0.69 s for the 90 pages.
 - LaTeX runs up to four times when references change, and each run adds its full time. With a bibliography, latexmk decides how often.
@@ -559,9 +594,20 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 **Lean**
 - Nothing is installed, fetched or built. A file that imports another file of the project sees that one as it was last built with `lake build`, not as it is in the editor.
 - About 460 abbreviations are known, fewer than the extension for VS Code has.
-- InfoView shows text. Interactive widgets, clickable types and pinned goals are not there.
-- No renaming, no search for uses, no code actions, no outline and no formatting.
-- Lean's own colouring of names is not used. Keywords, numbers, comments and strings are coloured by their form.
+- Widgets, which are small programs that a package shows in its goals, are not run. What they stand for is shown as text.
+- One goal can be pinned. Two states are not compared.
+- No renaming, no folding and no formatting. A suggestion that would change another file is refused.
+- Looking for uses and in packages sees files as they were last built. In files that were never built it finds nothing.
+- Lean's own colouring is used for keywords only.
+- A long suggestion that Lean writes over several lines is put in as Lean wrote it. Inside of brackets on one line it can be wrong, which Lean then says. Undo takes it back.
+- What is unfinished is found by its words, `sorry` and `admit`. That a proof leans on another one that is unfinished, or on an axiom, is not listed. `#print axioms` tells.
+
+**Links to Lean**
+- That two statements correspond is what you said. Nothing checks it, and Lean does not know of the paper.
+- Only what has a label can be linked, to one declaration. The declaration has to be written in a file of the project, not made by a macro or in a package.
+- What a declaration says is compared by its words, with the variables and open namespaces before it. A definition it uses can change without the link noticing. In a `def` or a `structure` every change counts. Where the proof begins cannot always be told, and then every change asks.
+- If a chapter is read by a name that a macro or a loop makes, no link of that paper is certain, and none can be made.
+- Links are kept on this computer and do not travel with the project.
 - Without a paper there is no Lemma, although looking up a goal does not need one: requests, their record and the conversation all belong to a paper.
 - The memory of Lean is not limited, and every file open in a tab adds to it.
 
@@ -690,7 +736,9 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Highlights and notes in published papers other than one, such as those of journals in two columns. The other papers here were made for the purpose with LaTeX. So was the page without text.
 - Looking up papers behind a proxy, and what the registers do when they are really busy. Both were only imitated.
 - In one of many automated runs of fast typing, a single `\` did not arrive in the text. The cause was not found. It did not happen again in several thousand more keys.
-- Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
+- Long work in Lean files that take long to check, and Lean versions other than 4.35.0 beyond a few minutes. 4.27.0 was tried in the window, 4.36.0 with a script. 4.37.1 was not installed.
+- Links between a real thesis and a real development in Lean.
+- A project in Lean by several people, with thousands of declarations of its own.
 - More than two Lean projects at once, and long work in two.
 - Long papers by real authors. Those here were generated.
 - Manuscripts of many chapters by real authors. The long one here was generated, in English, and uses few packages. Projects on a slow disk.

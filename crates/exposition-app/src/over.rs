@@ -18,7 +18,7 @@ use crate::restoring::{self, NameForm, RecoverForm, Restoring};
 use crate::shell::Shell;
 use crate::start::{self, NewPaper};
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, is_meant_for};
+use crate::widgets::{Emphasis, button, is_meant_for, quiet_scroll};
 
 #[derive(Clone)]
 pub enum Over {
@@ -44,13 +44,21 @@ pub struct Choice {
 pub struct Question {
     pub title: String,
     pub text: String,
+    /// What it is about, word for word: what that is, and the text.
+    pub quotes: Vec<(String, String)>,
     pub choices: Vec<Choice>,
 }
 
 impl Question {
     pub fn new(title: impl Into<String>, text: impl Into<String>, safe: &str) -> Self {
         let safe = Choice { label: safe.into(), emphasis: Emphasis::Plain, action: Rc::new(|_| {}) };
-        Self { title: title.into(), text: text.into(), choices: vec![safe] }
+        Self { title: title.into(), text: text.into(), quotes: Vec::new(), choices: vec![safe] }
+    }
+
+    /// Show a text as it is written.
+    pub fn quoting(mut self, name: impl Into<String>, text: impl Into<String>) -> Self {
+        self.quotes.push((name.into(), text.into()));
+        self
     }
 
     pub fn or(mut self, label: &str, action: impl Fn(&Rc<Shell>) + 'static) -> Self {
@@ -242,12 +250,38 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
     let title = Label::new(asked.title.clone()).style(|s| s.semibold().font_size(15.0).line_height(1.35).text_wrap());
     let text = Label::new(asked.text.clone())
         .style(|s| s.color(theme::muted()).font_size(13.0).line_height(1.5).text_wrap().max_width_full());
-    let width = if buttons.len() > 2 { 540.0 } else { 440.0 };
+    let width = match (asked.quotes.is_empty(), buttons.len()) {
+        (false, _) => 640.0,
+        (true, 3..) => 540.0,
+        _ => 440.0,
+    };
+    let mut parts = vec![title.into_any(), text.into_any()];
+    parts.extend(asked.quotes.iter().map(|(name, text)| quote(name, text).into_any()));
     let row = Stack::horizontal().children(buttons).style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
-    sheet(vec![title.into_any(), text.into_any(), row.into_any()], width)
+    parts.push(row.into_any());
+    sheet(parts, width)
         .accessible_role(floem::accesskit::Role::AlertDialog)
         .accessible_label(asked.title.clone())
         .style(|s| s.padding(20.0).gap(8.0))
+}
+
+/// A text as it is written, below its name.
+fn quote(name: &str, text: &str) -> impl IntoView + use<> {
+    let name = Label::new(name.to_owned()).style(|s| s.font_size(12.0).medium().color(theme::muted()));
+    let text = Label::new(text.to_owned()).style(|s| {
+        s.width_full()
+            .text_wrap()
+            .selectable(true)
+            .font_family(theme::MONO.to_owned())
+            .font_size(12.0)
+            .line_height(1.5)
+            .padding_horiz(10.0)
+            .padding_vert(7.0)
+    });
+    let text = quiet_scroll(Scroll::new(text)).style(|s| {
+        s.width_full().max_height(104.0).border_radius(6.0).background(theme::sunken()).ring(theme::border_subtle())
+    });
+    Stack::vertical().children((name, text)).style(|s| s.width_full().gap(4.0).padding_top(4.0))
 }
 
 /// A button with the view that gets the keyboard.

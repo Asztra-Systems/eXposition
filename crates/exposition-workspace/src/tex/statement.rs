@@ -71,6 +71,32 @@ impl<'a> Statements<'a> {
         self.heading_at(offset).into_iter().collect()
     }
 
+    /// All of what has the label at `label`. A heading has too much to it to be
+    /// one statement, so that is `None`.
+    pub fn stated(&self, label: &Range<usize>) -> Option<Range<usize>> {
+        let (_, right_in) = self.labels.iter().find(|(own, _)| own == label)?;
+        let index = (*right_in)?;
+        let is_layout = LAYOUT.contains(&self.environments[index].name.as_str());
+        let has_heading =
+            self.headings.iter().any(|heading| innermost(&self.environments, heading.start) == Some(index));
+        (!is_layout && !has_heading).then(|| self.part(index, label.start))
+    }
+
+    /// The labels of the statement that an offset is in, or right behind the end of.
+    pub fn stated_at(&self, offset: usize) -> Vec<Range<usize>> {
+        let at = |place: usize| {
+            let is_in =
+                |label: &Range<usize>| self.stated(label).is_some_and(|all| all.start <= offset && offset <= all.end);
+            self.labels_at(place).into_iter().filter(is_in).collect::<Vec<_>>()
+        };
+        let here = at(offset);
+        let before = self.text[..offset].chars().next_back().filter(|letter| *letter != '\n');
+        match before {
+            Some(letter) if here.is_empty() => at(offset - letter.len_utf8()),
+            _ => here,
+        }
+    }
+
     /// What of an environment an offset is in: the item of a list or the row of
     /// a display, where each can have a label, or else all of it.
     fn part(&self, index: usize, offset: usize) -> Range<usize> {
@@ -157,6 +183,21 @@ fn closing_brace(text: &str, from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// A text without comments, with one space for any number of them.
+pub fn plain(text: &str) -> String {
+    let seen = without_printed(text);
+    let mut plain = String::with_capacity(text.len());
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let mut marks = seen[at..at + line.len()].match_indices('%').map(|(mark, _)| mark);
+        let end = marks.find(|mark| !syntax::is_escaped(&seen, at + mark)).unwrap_or(line.len());
+        plain.push_str(&line[..end]);
+        plain.push(' ');
+        at += line.len();
+    }
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Where the label at `label` of an older text is in a newer one of which it is

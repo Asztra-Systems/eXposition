@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn suggestions_that_start_with_what_was_typed_come_first() {
-        let item = |label: &str| Completion { label: label.into(), kind: 23, deprecated: false };
+        let item = |label: &str| Completion { label: label.into(), kind: 23, deprecated: false, item: "{}".into() };
         let old = Completion { deprecated: true, ..item("sq_nonneg_old") };
         let found = vec![
             item("Std.Rio.is_requested_nonneg"),
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn typing_on_leaves_the_names_that_still_fit() {
-        let item = |label: &str| Completion { label: label.into(), kind: 23, deprecated: false };
+        let item = |label: &str| Completion { label: label.into(), kind: 23, deprecated: false, item: "{}".into() };
         let found = [item("sub_nonneg"), item("Nat.sub_one"), item("sum_comm")];
         let left = |typed: &str| narrow(&found, typed).into_iter().map(|item| item.label).collect::<Vec<_>>();
         assert_eq!(left("sub_n"), ["sub_nonneg", "Nat.sub_one"]);

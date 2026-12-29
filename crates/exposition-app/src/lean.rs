@@ -15,10 +15,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use exposition_workspace::files;
+use exposition_workspace::lean::edits::{Change, Refused};
 use exposition_workspace::lean::inspection::{self, Inspection, Step};
 use exposition_workspace::lean::positions::Lines;
 use exposition_workspace::lean::project;
+use exposition_workspace::lean::rpc::Handle;
 use exposition_workspace::lean::session::{Asked, Asker, Message, News, Place, Query, Reply, Session, Severity};
+use exposition_workspace::lean::tokens::{self, Token, Unfinished};
 use exposition_workspace::rehearsal::{Hold, trace};
 use exposition_workspace::runs;
 use exposition_workspace::state::State;
@@ -28,6 +31,7 @@ use floem::reactive::ChannelSignal;
 
 use crate::file::{OpenError, OpenFile};
 use crate::infoview::{self, InfoView};
+use crate::inspect::Inspector;
 use crate::lean_editor::LeanView;
 use crate::session::Panes;
 
@@ -37,6 +41,12 @@ const LAST_GOODBYE: Duration = Duration::from_millis(250);
 /// How long the file that Lemma asked about last stays with the server, for a
 /// further question, and the server of a project whose last tab was closed.
 const VISIT: Duration = Duration::from_secs(60);
+/// Lean forgets what it holds for us after half a minute without a word.
+const KEEPING: Duration = Duration::from_secs(10);
+/// Lean says more than once in a moment that it knows more words.
+const WORDS: Duration = Duration::from_millis(250);
+/// The words of a text are looked through once typing rests.
+const READING: Duration = Duration::from_millis(160);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -61,15 +71,49 @@ pub struct Workspace {
     listening: Cell<Option<Scope>>,
     /// Files that are with the server for Lemma alone, and since when.
     visits: RefCell<HashMap<PathBuf, Instant>>,
+    /// This server gives its goals as text only.
+    is_plain: Cell<bool>,
+    /// Whether something is being kept alive at the server.
+    is_keeping: Cell<bool>,
+    /// What the window asked, with what is to be done with the answer.
+    waiting: RefCell<HashMap<i64, Then>>,
 }
 
+/// Gets nothing when the text has changed since, or Lean is gone.
+type Then = Box<dyn FnOnce(&Rc<Lean>, Option<Reply>)>;
+
 impl Workspace {
-    fn session<T>(&self, act: impl FnOnce(&mut Session) -> T) -> Option<T> {
+    pub fn session<T>(&self, act: impl FnOnce(&mut Session) -> T) -> Option<T> {
         self.session.borrow_mut().as_mut().map(act)
     }
 
     pub fn ask(&self, query: Query, by: Asker, file: &Path, offset: usize) -> Option<i64> {
         self.session(|session| session.ask(query, by, file, offset)).flatten()
+    }
+
+    /// Whether the parts of its goals can be looked into.
+    pub fn has_parts(&self) -> bool {
+        !self.is_plain.get() && self.session(|session| session.capabilities().rpc.is_some()).unwrap_or(false)
+    }
+
+    pub fn give_up_parts(&self) {
+        self.is_plain.set(true);
+    }
+
+    /// Whether a part is one of the text as it is.
+    pub fn is_current(&self, handle: &Handle, file: &Path) -> bool {
+        self.session(|session| session.is_current(handle, file)).unwrap_or(false)
+    }
+
+    /// The edits of something that Lean offers, if they may be made to the text as it is.
+    pub fn may_change(&self, change: &Change, file: &Path) -> Result<Vec<(std::ops::Range<usize>, String)>, Refused> {
+        self.session(|session| session.may_change(change, file)).unwrap_or(Err(Refused::Stale))
+    }
+
+    /// Nothing that was asked is answered any more.
+    fn give_up_waiting(&self, lean: &Rc<Lean>) {
+        let waiting = self.waiting.take();
+        waiting.into_values().for_each(|then| then(lean, None));
     }
 
     pub fn forget(&self, by: &Asker) {
@@ -92,6 +136,13 @@ pub struct LeanFile {
     pub checking: RwSignal<Vec<std::ops::Range<u32>>>,
     /// Whether Lean may have more to say about the text as it is.
     pub is_checking: RwSignal<bool>,
+    /// Where it is not finished, as far as that is known.
+    pub unfinished: RwSignal<Rc<Vec<Unfinished>>>,
+    /// Lean's words, with the revision that they are of.
+    words: RefCell<Option<(u64, Vec<Token>)>>,
+    /// Tell timers whether they are the last.
+    reading: Cell<u64>,
+    asking: Cell<u64>,
     pub view: Rc<LeanView>,
 }
 
@@ -102,7 +153,7 @@ impl LeanFile {
     }
 
     /// Take over what the session knows about this file.
-    fn refresh(&self) {
+    fn refresh(self: &Rc<Self>) {
         let known = self.workspace.session(|session| {
             let file = session.file(&self.file.path())?;
             Some((file.messages.clone(), file.checking.clone(), file.is_checking()))
@@ -117,8 +168,63 @@ impl LeanFile {
             }
             if self.is_checking.get_untracked() != is_checking {
                 self.is_checking.set(is_checking);
+                if !is_checking {
+                    self.ask_for_words();
+                }
             }
         });
+        self.read_soon();
+    }
+
+    /// Look through the text for what is not finished, once typing rests.
+    fn read_soon(self: &Rc<Self>) {
+        let turn = self.reading.get() + 1;
+        self.reading.set(turn);
+        let file = Rc::downgrade(self);
+        Timer::after(READING, move || {
+            if let Some(file) = file.upgrade().filter(|file| file.reading.get() == turn) {
+                file.read();
+            }
+        });
+    }
+
+    fn read(&self) {
+        // It is there to be read, not to be finished.
+        if self.is_foreign() || self.unfinished.try_get_untracked().is_none() {
+            return;
+        }
+        let revision = self.file.log().revision();
+        let words = self.words.borrow();
+        let words = words.as_ref().filter(|(of, _)| *of == revision).map(|(_, words)| words.as_slice());
+        let found = self.messages.with_untracked(|messages| tokens::unfinished(&self.file.text(), words, messages));
+        if self.unfinished.with_untracked(|shown| **shown != found) {
+            self.unfinished.set(Rc::new(found));
+        }
+    }
+
+    /// Ask Lean for its words, once for all that it says in a moment.
+    fn ask_for_words(self: &Rc<Self>) {
+        let turn = self.asking.get() + 1;
+        self.asking.set(turn);
+        let file = Rc::downgrade(self);
+        Timer::after(WORDS, move || {
+            let Some(file) = file.upgrade().filter(|file| file.asking.get() == turn && !file.is_foreign()) else {
+                return;
+            };
+            let has_words = file.workspace.session(|session| session.capabilities().legend.is_some());
+            if has_words == Some(true) {
+                file.workspace.ask(Query::Tokens, Asker::Words, &file.file.path(), 0);
+            }
+        });
+    }
+
+    fn heard_words(self: &Rc<Self>, reply: Option<Reply>) {
+        let Some(Reply::Tokens(answer)) = reply else { return };
+        // What makes no sense says nothing. That is not the same as no words.
+        let Some(words) = self.workspace.session(|session| session.tokens(&answer)).flatten() else { return };
+        self.view.colour(tokens::keywords(&self.file.text(), &words));
+        self.words.replace(Some((self.file.log().revision(), words)));
+        self.read();
     }
 
     pub fn count(&self, severity: Severity) -> usize {
@@ -152,10 +258,14 @@ pub struct Lean {
     panes: Panes,
     workspaces: RefCell<Vec<Rc<Workspace>>>,
     pub info: InfoView,
+    /// What is said about a part of a goal.
+    pub card: Rc<Inspector>,
     /// Where definitions were followed from, the last on top.
     pub trail: RwSignal<Vec<Spot>>,
     lookups: RefCell<Vec<Lookup>>,
     pub trouble: RwSignal<Option<String>>,
+    /// Counts what was asked for and what was done since, in all of the window.
+    pub asking: Rc<Cell<u64>>,
     /// The size of the window, which popups stay inside of.
     pub window: RwSignal<Size>,
 }
@@ -170,9 +280,11 @@ impl Lean {
             panes,
             workspaces: RefCell::default(),
             info: InfoView::new(scope, panes.layout),
+            card: Rc::new(Inspector::new(scope)),
             trail: scope.create_rw_signal(Vec::new()),
             lookups: RefCell::default(),
             trouble,
+            asking: Rc::default(),
             window: scope.create_rw_signal(Size::new(1440.0, 900.0)),
         });
         infoview::follow(&lean, scope);
@@ -226,6 +338,10 @@ impl Lean {
             messages: scope.create_rw_signal(Rc::default()),
             checking: scope.create_rw_signal(Vec::new()),
             is_checking: scope.create_rw_signal(false),
+            unfinished: scope.create_rw_signal(Rc::default()),
+            words: RefCell::default(),
+            reading: Cell::default(),
+            asking: Cell::default(),
             view: LeanView::new(scope, this.clone(), Rc::downgrade(self)),
             file,
         });
@@ -276,6 +392,7 @@ impl Lean {
             files.get(at + 1).or_else(|| files.get(at.checked_sub(1)?)).map(|file| file.file.path())
         });
         lean.workspace.session(|session| session.close(path));
+        self.info.closed(lean);
         let_go(lean);
         if self.front.get_untracked().as_deref() == Some(path) {
             self.front.set(next);
@@ -288,6 +405,7 @@ impl Lean {
     /// Close every tab, whatever is not saved.
     pub fn close_all(self: &Rc<Self>) {
         self.trail.update(Vec::clear);
+        self.info.unpin();
         for lean in self.files.try_update(std::mem::take).unwrap_or_default() {
             lean.workspace.session(|session| session.close(&lean.file.path()));
             let_go(&lean);
@@ -301,11 +419,33 @@ impl Lean {
     /// Go to a place that Lean named, and remember this one.
     pub fn go(self: &Rc<Self>, place: &Place) {
         let Some(from) = Effect::untrack(|| self.front_file()) else { return };
-        let here =
-            Spot { path: from.file.path(), workspace: from.workspace.clone(), offset: from.view.caret.get_untracked() };
+        let here = self.spot(&from);
         if let Some(file) = self.show(&place.file, &from.workspace) {
             self.trail.update(|trail| trail.push(here));
             let offset = Lines::of(&file.file.text()).offset(place.position);
+            file.view.reveal(offset);
+        }
+    }
+
+    /// Where the caret of a file is, to come back to.
+    pub fn spot(&self, file: &LeanFile) -> Spot {
+        let offset = file.view.caret.get_untracked();
+        Spot { path: file.file.path(), workspace: file.workspace.clone(), offset }
+    }
+
+    /// Open a file that was found from a project. If it is not one of its own, it is
+    /// shown as one of its packages and gets no server.
+    pub fn open_in(self: &Rc<Self>, path: &Path, from: &Rc<Workspace>) -> Option<Rc<LeanFile>> {
+        self.show(path, from)
+    }
+
+    /// Go to a place in a file that is open, and remember this one.
+    pub fn go_to(self: &Rc<Self>, file: &Rc<LeanFile>, offset: usize) {
+        if let Some(from) = Effect::untrack(|| self.front_file()) {
+            let here = self.spot(&from);
+            self.trail.update(|trail| trail.push(here));
+        }
+        if let Some(file) = self.show(&file.file.path(), &file.workspace) {
             file.view.reveal(offset);
         }
     }
@@ -316,6 +456,73 @@ impl Lean {
         if let Some(file) = self.show(&spot.path, &spot.workspace) {
             file.view.reveal(spot.offset);
         }
+    }
+
+    // Questions
+
+    /// Ask about a place, and keep alive what Lean holds for the answer.
+    pub fn ask(
+        self: &Rc<Self>,
+        workspace: &Rc<Workspace>,
+        query: Query,
+        by: Asker,
+        path: &Path,
+        offset: usize,
+    ) -> Option<i64> {
+        let id = workspace.ask(query, by, path, offset)?;
+        if !workspace.is_keeping.replace(true) {
+            self.keep_later(workspace);
+        }
+        Some(id)
+    }
+
+    /// Nothing runs any more once nothing is held.
+    fn keep_later(self: &Rc<Self>, workspace: &Rc<Workspace>) {
+        let (lean, workspace) = (Rc::downgrade(self), workspace.clone());
+        Timer::after(KEEPING, move || {
+            let is_held = workspace.session(Session::keep_alive).unwrap_or(false);
+            match lean.upgrade().filter(|_| is_held) {
+                Some(lean) => lean.keep_later(&workspace),
+                None => workspace.is_keeping.set(false),
+            }
+        });
+    }
+
+    /// Ask for something that the window shows. It asks for one thing of a kind at a
+    /// time. Without a server there is no answer, which `then` is told at once.
+    pub fn ask_then(
+        self: &Rc<Self>,
+        file: &Rc<LeanFile>,
+        query: Query,
+        offset: usize,
+        then: impl FnOnce(&Rc<Self>, Option<Reply>) + 'static,
+    ) {
+        let id = file.workspace.ask(query, Asker::Window, &file.file.path(), offset);
+        self.wait_for(&file.workspace, id, then);
+    }
+
+    /// Look for a declaration in all that Lean knows of a project.
+    pub fn find(
+        self: &Rc<Self>,
+        workspace: &Rc<Workspace>,
+        text: &str,
+        then: impl FnOnce(&Rc<Self>, Option<Reply>) + 'static,
+    ) {
+        let id = workspace.session(|session| session.is_ready().then(|| session.find(text, Asker::Window))).flatten();
+        self.wait_for(workspace, id, then);
+    }
+
+    fn wait_for(
+        self: &Rc<Self>,
+        workspace: &Rc<Workspace>,
+        id: Option<i64>,
+        then: impl FnOnce(&Rc<Self>, Option<Reply>) + 'static,
+    ) {
+        let Some(id) = id else { return then(self, None) };
+        // What was asked before of the same kind gets no answer any more.
+        let is_open = |id: &i64| workspace.session(|session| session.is_asked(*id)).unwrap_or(false);
+        workspace.waiting.borrow_mut().retain(|id, _| is_open(id));
+        workspace.waiting.borrow_mut().insert(id, Box::new(then));
     }
 
     // Servers
@@ -344,6 +551,9 @@ impl Lean {
             number: Cell::new(0),
             listening: Cell::new(None),
             visits: RefCell::default(),
+            is_plain: Cell::default(),
+            is_keeping: Cell::default(),
+            waiting: RefCell::default(),
         });
         workspaces.push(workspace.clone());
         workspace
@@ -352,6 +562,7 @@ impl Lean {
     fn start(self: &Rc<Self>, workspace: &Rc<Workspace>) {
         let number = workspace.number.get() + 1;
         workspace.number.set(number);
+        workspace.is_plain.set(false);
         workspace.status.set(Status::Starting);
         let scope = self.scope.create_child();
         if let Some(before) = workspace.listening.replace(Some(scope)) {
@@ -396,7 +607,7 @@ impl Lean {
         workspace.version.set(version.to_owned());
         workspace.session.replace(Some(session));
         self.files.with_untracked(|files| {
-            files.iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)).for_each(|file| hand_over(file));
+            files.iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)).for_each(hand_over);
         });
         let waiting: Vec<_> = self.runs_of(workspace);
         waiting.iter().for_each(|run| self.look_up(run));
@@ -412,6 +623,7 @@ impl Lean {
         for file in self.files.get_untracked().iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)) {
             file.refresh();
         }
+        workspace.give_up_waiting(self);
         for run in self.runs_of(workspace) {
             self.deliver(&run, Err(format!("Lean is not available: {reason}")));
         }
@@ -427,6 +639,7 @@ impl Lean {
             self.deliver(&run, Err("Lean was restarted before it could answer. Ask again.".into()));
         }
         end(workspace.session.take());
+        workspace.give_up_waiting(self);
         for file in self.files.get_untracked().iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)) {
             file.refresh();
         }
@@ -486,6 +699,10 @@ impl Lean {
                         file.refresh();
                     }
                 }
+                News::Refresh => self.files.with_untracked(|files| {
+                    let own = files.iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace));
+                    own.for_each(LeanFile::ask_for_words);
+                }),
                 News::Answer(asked, reply) => self.answered(workspace, asked, Some(reply)),
                 News::Outdated(asked) => self.answered(workspace, asked, None),
                 News::Ended(said) => {
@@ -500,7 +717,19 @@ impl Lean {
     /// changed since, and it can ask again.
     fn answered(self: &Rc<Self>, workspace: &Rc<Workspace>, asked: Asked, reply: Option<Reply>) {
         match &asked.by {
-            Asker::InfoView => infoview::answered(self, &asked, reply),
+            Asker::InfoView | Asker::Pin => infoview::answered(self, &asked, reply),
+            Asker::Card => self.card.answered(self, &asked, reply),
+            Asker::Window => {
+                let then = workspace.waiting.borrow_mut().remove(&asked.id);
+                if let Some(then) = then {
+                    then(self, reply);
+                }
+            }
+            Asker::Words => {
+                if let Some(file) = self.tab(&asked.file) {
+                    file.heard_words(reply);
+                }
+            }
             Asker::Editor => {
                 if let (Some(file), Some(reply)) = (self.tab(&asked.file), reply) {
                     file.view.answered(&asked, reply);
@@ -680,7 +909,7 @@ fn let_go(lean: &LeanFile) {
 }
 
 /// See to it that the server has the text of a tab, as it is now.
-fn hand_over(lean: &LeanFile) {
+fn hand_over(lean: &Rc<LeanFile>) {
     if lean.is_foreign() {
         return;
     }

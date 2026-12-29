@@ -354,7 +354,7 @@ impl Place {
 
     /// Lines get another height or other places to wrap. The first one in view
     /// stays the first.
-    fn hold(self: &Rc<Self>, editor: &Editor, change: impl FnOnce()) {
+    pub fn hold(self: &Rc<Self>, editor: &Editor, change: impl FnOnce()) {
         self.returning.set(true);
         change();
         self.go_back(editor, 8);

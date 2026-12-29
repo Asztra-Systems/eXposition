@@ -122,6 +122,9 @@ struct File {
     text: String,
 }
 
+/// What a thread has by itself. Nothing here is read by going deep.
+const STACK: usize = 2 << 20;
+
 /// What was asked, about which file at which version. A file that is not open
 /// has none.
 struct Asked {
@@ -160,7 +163,8 @@ impl Session {
         let expected: Arc<Mutex<HashMap<i64, Query>>> = Arc::default();
         let inbox = Inbox::new(wake);
         let asked = expected.clone();
-        let (server, to) = Server::start(program.command(path, root), inbox.clone(), move |body| decode(body, &asked))?;
+        let (server, to) =
+            Server::start(program.command(path, root), inbox.clone(), STACK, move |body| decode(body, &asked))?;
         let mut session = Self::over(program, root, to, expected, inbox);
         session.server = Some(server);
         Ok(session)

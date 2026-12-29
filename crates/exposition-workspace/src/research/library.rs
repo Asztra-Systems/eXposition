@@ -257,13 +257,13 @@ impl Scope {
         Self(Some(root.to_path_buf()))
     }
 
-    fn folder(&self) -> String {
+    pub(crate) fn folder(&self) -> String {
         self.0.as_deref().map(key_of).unwrap_or_default()
     }
 
     /// How a file is written down, for comparing and for reading. In a project it is
     /// from its folder, so that this may be moved.
-    fn name(&self, path: &Path) -> (String, String) {
+    pub(crate) fn name(&self, path: &Path) -> (String, String) {
         if let Some(root) = &self.0 {
             let (root, path) = (real(root), real(path));
             let (folded, inside) = (fold(&root.to_string_lossy()), path.to_string_lossy().replace('\\', "/"));
@@ -278,7 +278,7 @@ impl Scope {
         (key_of(path), shown.to_string_lossy().into_owned())
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         match &self.0 {
             // An absolute one stays what it is.
             Some(root) => name.split('/').fold(root.clone(), |path, part| path.join(part)),

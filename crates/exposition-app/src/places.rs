@@ -7,9 +7,10 @@
 //! moves nothing: the pages stay where they are until a place is gone to.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -50,6 +51,9 @@ const LOW: f64 = 700.0;
 const AROUND: f64 = 58.0 + 43.0 + 14.0;
 const SORTS: f64 = 35.0;
 const FOOT: f64 = 38.0;
+/// The most that is taken by a statement below or above the list.
+const ALL_OF_IT: f64 = 120.0;
+const ABOUT: f64 = 116.0;
 const STATUS: f64 = 30.0;
 /// How much of a long line is read, and how much of that before the name.
 const EXCERPT: usize = 180;
@@ -88,7 +92,7 @@ pub struct Hit {
     /// It is where a name is defined, not where it is used.
     is_definition: bool,
     /// What it and those below it have in common.
-    pub group: Option<&'static str>,
+    pub group: Option<Arc<str>>,
     pub place: Place,
     /// What is there, to be sure of it when it is gone to.
     found: String,
@@ -99,6 +103,8 @@ pub struct Hit {
     pub note: String,
     /// How far in it stands, in an outline.
     depth: usize,
+    /// All of it, shown while it is chosen.
+    pub whole: String,
 }
 
 impl Places {
@@ -127,7 +133,8 @@ impl Hit {
 
     fn plain(place: Place, found: String, excerpt: String, file: String, note: String) -> Self {
         let (id, depth, sort) = (0, 0, Sort::Other);
-        Self { id, sort, label: None, is_definition: false, group: None, place, found, excerpt, file, note, depth }
+        let (label, group, whole) = (None, None, String::new());
+        Self { id, sort, label, is_definition: false, group, place, found, excerpt, file, note, depth, whole }
     }
 
     /// Say this instead of the line it is in.
@@ -137,6 +144,12 @@ impl Hit {
 
     pub fn defining(self, is_definition: bool) -> Self {
         Self { is_definition, ..self }
+    }
+
+    /// Something that has a name, with what is to be read below it.
+    pub fn named(place: Place, found: String, name: String, file: &str, note: String, whole: String) -> Self {
+        let file = format!("{file}:{}", place.span.start.line + 1);
+        Self { whole, ..Self::plain(place, found, name, file, note) }
     }
 
     /// A heading or a named result, with the key of its label.
@@ -212,6 +225,10 @@ pub struct Places {
     room: RwSignal<Size>,
     /// What choosing does, unless it goes to the place.
     choose: Option<Choose>,
+    /// They are in Lean, so nothing of them is on the pages.
+    is_lean: bool,
+    /// What one of them is chosen for: what that is, and what it says.
+    about: Option<(String, String)>,
     scope: Scope,
 }
 
@@ -287,13 +304,15 @@ impl Places {
             prefers_page,
             room: scope.create_rw_signal(Size::new(WIDE - 2.0, LOOK)),
             choose: None,
+            is_lean: false,
+            about: None,
             scope,
         }
     }
 
     /// Whether its places are looked at on the pages.
     fn has_look(&self) -> bool {
-        matches!(self.purpose, Purpose::Lines | Purpose::Outline | Purpose::Formula)
+        !self.is_lean && matches!(self.purpose, Purpose::Lines | Purpose::Outline | Purpose::Formula)
     }
 
     fn chosen_hit(&self) -> Option<Hit> {
@@ -412,6 +431,30 @@ impl Shell {
         self.show_list(list);
     }
 
+    /// Show what a Lean file consists of, with the place of the caret chosen.
+    pub fn show_lean_outline(self: &Rc<Self>, title: String, hits: Vec<Hit>, at: usize, said: &str) {
+        let list = Places { is_lean: true, ..self.new_list(Purpose::Outline, title, Rc::new(hits)) };
+        list.chosen.set(at);
+        self.show_list(list).said.set(said.to_owned());
+    }
+
+    /// Show places in Lean files. `more` hears what is typed, and what it finds comes
+    /// below what is there. `about` is what one of them is chosen for by `choose`.
+    pub fn show_in_lean(
+        self: &Rc<Self>,
+        title: String,
+        hits: Vec<Hit>,
+        said: String,
+        about: Option<(String, String)>,
+        choose: Option<Choose>,
+    ) -> LeanList {
+        let numbered = hits.into_iter().enumerate().map(|(id, hit)| Hit { id, ..hit });
+        let list = self.new_list(Purpose::Lines, title, Rc::new(numbered.collect()));
+        let places = self.show_list(Places { is_lean: true, about, choose, ..list });
+        places.said.set(said);
+        LeanList { places: Rc::downgrade(&places), scope: places.scope, query: places.query }
+    }
+
     /// Ask for a line of the source in front.
     pub fn ask_for_line(self: &Rc<Self>, source: &Rc<SourceView>) {
         let count = source.file.text().matches('\n').count() + 1;
@@ -515,10 +558,40 @@ impl Shell {
     }
 
     /// Every open file as it is on the screen.
-    fn open_texts(&self) -> Vec<(PathBuf, String)> {
+    pub fn open_texts(&self) -> Vec<(PathBuf, String)> {
         let sources = self.sources.list.with(|all| all.iter().map(|one| one.file.clone()).collect::<Vec<_>>());
         let lean = self.lean.files.with(|all| all.iter().map(|one| one.file.clone()).collect::<Vec<_>>());
         sources.into_iter().chain(lean).map(|file| (file.path(), file.text())).collect()
+    }
+}
+
+/// A list of places in Lean, for whoever adds to it.
+#[derive(Clone)]
+pub struct LeanList {
+    places: Weak<Places>,
+    pub scope: Scope,
+    pub query: RwSignal<String>,
+}
+
+impl LeanList {
+    /// Whether it is still there.
+    pub fn is_open(&self) -> bool {
+        self.places.upgrade().is_some_and(|places| places.all.try_get_untracked().is_some())
+    }
+
+    /// Add places below those that are there, without the ones that are there already.
+    pub fn add(&self, found: Vec<Hit>, said: String) {
+        let Some(places) = self.places.upgrade().filter(|_| self.is_open()) else { return };
+        places.said.set(said);
+        places.all.update(|all| {
+            let known: HashSet<Place> = all.iter().map(|hit| hit.place.clone()).collect();
+            let first = all.len();
+            let new = found.into_iter().filter(|hit| !known.contains(&hit.place)).enumerate();
+            let new: Vec<Hit> = new.map(|(at, hit)| Hit { id: first + at, ..hit }).collect();
+            if !new.is_empty() {
+                *all = Rc::new(all.iter().cloned().chain(new).collect());
+            }
+        });
     }
 }
 
@@ -596,7 +669,7 @@ fn search_in(
             WHOLE
         };
         let is_first = is_formula && std::mem::replace(&mut last, name) != name;
-        Hit { id, group: is_first.then_some(name), ..hit }
+        Hit { id, group: is_first.then(|| name.into()), ..hit }
     });
     let hits: Vec<Hit> = numbered.collect();
     let mut status = match (hits.len(), files) {
@@ -742,17 +815,20 @@ pub fn view(shell: &Rc<Shell>, places: &Rc<Places>) -> impl IntoView + use<> {
             session.as_ref().is_some_and(|session| session.viewer.reader.shown.with_untracked(Option::is_some))
         });
     let has_foot = places.has_look() && places.choose.is_none();
-    let has_sorts = purpose == Purpose::Outline;
+    let has_sorts = purpose == Purpose::Outline && !places.is_lean;
     let window = shell.lean.window;
     let look = move || if window.get().height < LOW { LOW_LOOK } else { LOOK };
+    let (is_lean, has_about) = (places.is_lean && purpose == Purpose::Lines, places.about.is_some());
     // The list gives way to what is shown of the pages, down to a few rows.
     let most = move || {
         let whole = if purpose == Purpose::Outline { (SHOWN * ROW / HEADING).floor() * HEADING } else { SHOWN * ROW };
-        if !has_foot && !has_pages {
+        if !has_foot && !has_pages && !is_lean {
             return whole;
         }
         let taken = AROUND
-            + FOOT
+            + if has_foot { FOOT } else { 0.0 }
+            + if is_lean { ALL_OF_IT } else { 0.0 }
+            + if has_about { ABOUT } else { 0.0 }
             + if has_pages { look() } else { 0.0 }
             + if has_sorts { SORTS } else { 0.0 }
             + if said.with(String::is_empty) { 0.0 } else { STATUS };
@@ -839,11 +915,45 @@ pub fn view(shell: &Rc<Shell>, places: &Rc<Places>) -> impl IntoView + use<> {
     shell.stops_over.replace(stops);
     let mut parts = vec![field.into_any()];
     parts.extend(maybe(sorts));
+    parts.extend(places.about.as_ref().map(|(name, text)| about(name, text).into_any()));
     parts.push(rule.style(move |s| s.apply_if(hides(), |s| s.hide())).into_any());
     parts.push(body.into_any());
+    parts.extend(is_lean.then(|| whole(places).into_any()));
     parts.extend(maybe(pages));
     parts.extend(maybe(foot));
     sheet(parts, width)
+}
+
+/// What one of the places is chosen for.
+fn about(name: &str, said: &str) -> impl IntoView + use<> {
+    let name = Label::new(name.to_owned()).style(|s| s.width_full().text_ellipsis().semibold().font_size(12.5));
+    let said = Label::new(said.to_owned())
+        .style(|s| s.width_full().text_wrap().font_family(theme::MONO.to_owned()).font_size(12.0).line_height(1.5));
+    let said = quiet_scroll(Scroll::new(said)).style(|s| s.width_full().max_height(ABOUT - 40.0));
+    Stack::vertical().children((name, said)).style(|s| {
+        s.width_full()
+            .gap(4.0)
+            .padding_horiz(14.0)
+            .padding_vert(8.0)
+            .border_top(1.0)
+            .border_color(theme::border_subtle())
+            .background(theme::sunken())
+    })
+}
+
+/// All of what is chosen, which a row has no room for.
+fn whole(places: &Rc<Places>) -> impl IntoView + use<> {
+    let places = places.clone();
+    let shown = Memo::new(move |_| places.chosen_hit().map(|hit| hit.whole).unwrap_or_default());
+    let label = text(move || shown.get())
+        .style(|s| s.width_full().text_wrap().font_family(theme::MONO.to_owned()).font_size(12.5).line_height(1.5));
+    quiet_scroll(Scroll::new(label.style(|s| s.padding_horiz(14.0).padding_vert(9.0)))).style(move |s| {
+        s.width_full()
+            .max_height(ALL_OF_IT)
+            .border_top(1.0)
+            .border_color(theme::border_subtle())
+            .apply_if(shown.with(String::is_empty), |s| s.hide())
+    })
 }
 
 /// What an outline can be narrowed to. In Typst nothing tells a proof from the rest.
@@ -985,8 +1095,8 @@ fn page_of(places: &Rc<Places>, hit: &Hit) -> impl IntoView + use<> {
 }
 
 /// A row with the name of its group above it.
-fn grouped(name: &'static str, row: AnyView) -> AnyView {
-    let name = Label::new(name).style(|s| {
+fn grouped(name: &str, row: AnyView) -> AnyView {
+    let name = Label::new(name.to_owned()).style(|s| {
         s.height(GROUP)
             .items_center()
             .padding_horiz(9.0)
@@ -1030,7 +1140,7 @@ fn row(shell: &Rc<Shell>, places: &Rc<Places>, index: usize, hit: &Hit) -> AnyVi
                 .hover(|s| s.background(theme::hover()))
         })
         .into_any();
-    match hit.group {
+    match &hit.group {
         Some(name) => grouped(name, row),
         None => row,
     }
@@ -1140,9 +1250,12 @@ mod tests {
         let find = |paper: &[&str]| {
             let paper: Vec<PathBuf> = paper.iter().map(|name| folder.path().join(name)).collect();
             let (hits, _) = search_in(folder.path(), &sought, &[], &paper, || false);
-            hits.into_iter().map(|hit| (hit.group.unwrap_or_default(), hit.file)).collect::<Vec<_>>()
+            hits.into_iter()
+                .map(|hit| (hit.group.as_deref().unwrap_or_default().to_owned(), hit.file))
+                .collect::<Vec<_>>()
         };
-        let of = |all: &[(&'static str, &str)]| all.iter().map(|(a, b)| (*a, format!("{b}.tex:1"))).collect::<Vec<_>>();
+        let of =
+            |all: &[(&str, &str)]| all.iter().map(|(a, b)| ((*a).to_owned(), format!("{b}.tex:1"))).collect::<Vec<_>>();
         assert_eq!(find(&["b.tex", "a.tex"]), of(&[(WHOLE, "b"), ("", "b"), ("", "a"), (INSIDE, "a"), (OUTSIDE, "c")]));
         assert_eq!(find(&[]), of(&[(WHOLE, "a"), ("", "b"), ("", "b"), ("", "c"), (INSIDE, "a")]));
     }

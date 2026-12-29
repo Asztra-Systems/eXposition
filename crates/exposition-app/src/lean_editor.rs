@@ -6,8 +6,10 @@
 //! that changes the text is an ordinary edit, which can be undone.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use exposition_workspace::changes::Splice;
@@ -17,6 +19,8 @@ use exposition_workspace::lean::session::{Asked, Asker, Completion, Message, Que
 use floem::context::PaintCx;
 use floem::kurbo::{Point, Rect, Size, Stroke};
 use floem::prelude::*;
+use floem::ui_events::keyboard::Modifiers;
+use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::Editor;
 use floem::views::editor::command::{Command, CommandExecuted};
 use floem::views::editor::core::command::EditCommand;
@@ -30,7 +34,8 @@ use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 use crate::glow::Glow;
 use crate::hover;
 use crate::lean::{Lean, LeanFile};
-use crate::lean_style::LeanStyle;
+use crate::lean_fixes::{self, Fixes};
+use crate::lean_style::{LeanStyle, Words};
 use crate::popup::{self, wave};
 use crate::source::{self, Place, bring_into_view, is_there};
 use crate::theme::{self, StyleExt};
@@ -47,6 +52,8 @@ const TYPING: Duration = Duration::from_millis(70);
 const ENOUGH: usize = 3;
 const ROWS: usize = 9;
 const MENU_ROW: f64 = 24.0;
+/// How long a name of the list is chosen before Lean is asked about it.
+const RESTING: Duration = Duration::from_millis(120);
 
 /// Names that fit what is typed.
 #[derive(Clone, PartialEq)]
@@ -59,6 +66,18 @@ struct Menu {
     items: Vec<Completion>,
     selected: usize,
 }
+
+/// What Lean says of the name that is chosen in the list.
+#[derive(Clone, PartialEq)]
+struct Described {
+    item: Arc<str>,
+    kind: Option<String>,
+    /// Markdown.
+    words: Option<String>,
+}
+
+/// Opens a menu for a file, at a place of the window.
+pub type OpenMenu = Rc<dyn Fn(&Rc<LeanFile>, Point)>;
 
 /// What is said about a part of the text.
 #[derive(Clone, PartialEq)]
@@ -91,7 +110,11 @@ pub struct LeanView {
     /// An abbreviation that is being typed, from its backslash on.
     abbreviation: RwSignal<Option<Range<usize>>>,
     menu: RwSignal<Option<Menu>>,
+    described: RwSignal<Option<Described>>,
     card: RwSignal<Option<Card>>,
+    pub fixes: Fixes,
+    /// The keywords that Lean knows of.
+    words: Words,
     /// The word under the pointer.
     over: RefCell<Option<Range<usize>>>,
     on_card: Cell<bool>,
@@ -119,6 +142,9 @@ impl LeanView {
             seen: Cell::new(0),
             abbreviation: scope.create_rw_signal(None),
             menu: scope.create_rw_signal(None),
+            described: scope.create_rw_signal(None),
+            fixes: Fixes::new(scope),
+            words: Words::default(),
             card: scope.create_rw_signal(None),
             over: RefCell::default(),
             on_card: Cell::new(false),
@@ -132,6 +158,57 @@ impl LeanView {
 
     fn editor(&self) -> Option<Editor> {
         self.editor.borrow().clone().filter(is_there)
+    }
+
+    pub fn file(&self) -> Option<Rc<LeanFile>> {
+        self.file.upgrade()
+    }
+
+    pub fn lean(&self) -> Option<Rc<Lean>> {
+        self.lean.upgrade()
+    }
+
+    /// Say something at the caret.
+    pub fn say(&self, text: &str) {
+        let caret = self.caret.get_untracked();
+        self.card.set(Some(Card { about: caret..caret, messages: Vec::new(), text: text.to_owned() }));
+    }
+
+    /// Close whatever lies over the text.
+    pub fn dismiss(&self) {
+        self.dismiss_card();
+        self.close_menu();
+        self.fixes.close();
+    }
+
+    pub fn put_caret(&self, offset: usize) {
+        if let Some(editor) = self.editor() {
+            editor.cursor.set(insert(offset));
+        }
+    }
+
+    pub fn take_keyboard(&self) {
+        if let Some(id) = self.editor().and_then(|editor| editor.editor_view_id.get_untracked()) {
+            id.request_focus();
+        }
+    }
+
+    pub fn run(&self, command: EditCommand) {
+        if let Some(editor) = self.editor() {
+            editor.doc().run_command(&editor, &Command::Edit(command), None, Modifiers::empty());
+            self.take_keyboard();
+        }
+    }
+
+    /// Show the words that Lean knows as keywords.
+    pub fn colour(&self, keywords: HashMap<String, Vec<Range<usize>>>) {
+        if *self.words.borrow() == keywords {
+            return;
+        }
+        self.words.replace(keywords);
+        let (Some(editor), Some(file)) = (self.editor(), self.file()) else { return };
+        let style = LeanStyle::new(file.file.document(), self.words.clone());
+        self.place.hold(&editor, || editor.update_styling(Rc::new(style)));
     }
 
     fn ask(&self, query: Query, offset: usize) -> Option<i64> {
@@ -200,6 +277,7 @@ impl LeanView {
     fn moved(self: &Rc<Self>, text: &str, caret: usize) {
         // Names still on their way are for the place left as well.
         self.close_menu();
+        self.fixes.close();
         let left = self.abbreviation.get_untracked().filter(|typed| !(typed.start < caret && caret <= typed.end));
         if let Some(typed) = left {
             self.finish_abbreviation(text, typed, caret);
@@ -208,6 +286,7 @@ impl LeanView {
 
     fn edited(self: &Rc<Self>, text: &str, splices: &[Splice], caret: usize) {
         self.dismiss_card();
+        self.fixes.close();
         let single = if let [splice] = splices { Some(splice) } else { None };
         let inserted = single
             .filter(|splice| splice.range.is_empty())
@@ -335,6 +414,34 @@ impl LeanView {
         }
     }
 
+    /// Ask about the name that is chosen, once it is for a moment.
+    fn describe_soon(self: &Rc<Self>, item: Arc<str>) {
+        let view = Rc::downgrade(self);
+        Timer::after(RESTING, move || {
+            let Some(view) = view.upgrade().filter(|view| view.chosen().as_ref() == Some(&item)) else { return };
+            let (Some(file), Some(lean)) = (view.file(), view.lean()) else { return };
+            let can = file.workspace.session(|session| session.capabilities().describes_completions);
+            if can != Some(true) {
+                return;
+            }
+            let (asked, caret) = (Rc::downgrade(&view), view.caret.get_untracked());
+            lean.ask_then(&file, Query::Describe { item: item.clone() }, caret, move |_, reply| {
+                if let (Some(view), Some(Reply::Described { kind, words })) = (asked.upgrade(), reply)
+                    && view.chosen().as_ref() == Some(&item)
+                {
+                    view.described.set(Some(Described { item, kind, words }));
+                }
+            });
+        });
+    }
+
+    fn chosen(&self) -> Option<Arc<str>> {
+        self.menu.with_untracked(|menu| {
+            let menu = menu.as_ref()?;
+            Some(menu.items.get(menu.selected)?.item.clone())
+        })
+    }
+
     /// Use a key for the open list.
     fn menu_key(&self, key: &Key) -> bool {
         let Some((selected, count)) =
@@ -425,6 +532,10 @@ impl LeanView {
         self.waiting.borrow_mut().hover = id.map(|id| (id, word));
     }
 
+    pub fn follow_caret(&self) {
+        self.follow(self.caret.get_untracked());
+    }
+
     /// Follow the name at an offset to where it is defined.
     fn follow(&self, offset: usize) {
         self.waiting.borrow_mut().definition = self.ask(Query::Definition, offset);
@@ -468,7 +579,7 @@ impl LeanView {
 
     fn key(self: &Rc<Self>, pressed: &KeypressKey) -> bool {
         let (control, alt) = (pressed.modifiers.ctrl(), pressed.modifiers.alt());
-        if !control && !alt && self.menu_key(&pressed.key) {
+        if !control && !alt && (self.fixes_key(&pressed.key) || self.menu_key(&pressed.key)) {
             return true;
         }
         match &pressed.key {
@@ -483,12 +594,13 @@ impl LeanView {
                     self.abbreviation.set(None);
                 }
             }
-            Key::Named(NamedKey::F12) => self.follow(self.caret.get_untracked()),
+            Key::Named(NamedKey::F12) if pressed.modifiers.is_empty() => self.follow(self.caret.get_untracked()),
             Key::Named(NamedKey::ArrowLeft) if alt && !control => {
                 if let Some(lean) = self.lean.upgrade() {
                     lean.go_back();
                 }
             }
+            Key::Character(c) if pressed.modifiers == Modifiers::CONTROL && c == "." => self.ask_for_fixes(None),
             Key::Character(c) if control && c == " " => {
                 if let Some(file) = self.file.upgrade() {
                     self.suggest(&file.file.text(), self.caret.get_untracked(), true);
@@ -511,7 +623,11 @@ impl LeanView {
         let checking = file.checking.get();
         let messages = file.messages.get();
         let abbreviation = self.abbreviation.get();
+        let replaced = self.fixes.marks();
         popup::each_row(&editor, self.origin.get(), |row| {
+            for (from, to) in replaced.iter().filter_map(|range| row.span(range)) {
+                cx.fill(&row.rect(from - 1.0, to + 1.0).to_rounded_rect(3.0), theme::accent_subtle(), 0.0);
+            }
             if marked.contains(&row.line) {
                 cx.fill(&row.rect(0.0, size.width), theme::accent_strong().with_alpha(strength), 0.0);
             }
@@ -543,14 +659,14 @@ impl LeanView {
         });
     }
 
-    fn beside(&self, about: usize, width: f64, height: f64) -> Point {
+    pub fn beside(&self, about: usize, width: f64, height: f64) -> Point {
         let (Some(editor), Some(lean)) = (self.editor(), self.lean.upgrade()) else { return Point::ZERO };
         popup::beside(&editor, about, self.origin.get(), lean.window.get(), Size::new(width, height))
     }
 }
 
 /// `shown` tells whether the file is in sight.
-pub fn view(file: Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView {
+pub fn view(file: Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl IntoView {
     let view = file.view.clone();
     let painted = view.clone();
     let origin = view.origin;
@@ -560,8 +676,9 @@ pub fn view(file: Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView {
             Stack::new()
                 .children((
                     Canvas::new(move |cx, size| painted.paint(cx, size)).style(|s| s.absolute().size_full()),
-                    editor(&file, shown),
+                    editor(&file, shown, open_menu),
                     menu(&view),
+                    lean_fixes::view(&view),
                     card(&view),
                 ))
                 .on_event_cont(listener::VisualChanged, move |_, change| origin.set(change.visual_window_origin()))
@@ -570,7 +687,7 @@ pub fn view(file: Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView {
         .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
+fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl IntoView + use<> {
     let view = file.view.clone();
     let keys = KeypressMap::default();
     let pressed = view.clone();
@@ -588,7 +705,7 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
         }
     })
     .use_doc(file.file.document())
-    .styling(LeanStyle::new(file.file.document()))
+    .styling(LeanStyle::new(file.file.document(), view.words.clone()))
     .editor_style(|s| {
         s.gutter_dim_color(theme::subtle())
             .gutter_accent_color(theme::text())
@@ -606,9 +723,9 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
     let editor = if file.is_foreign() { editor.read_only() } else { editor };
     let text = editor.editor().clone();
     view.editor.replace(Some(text.clone()));
-    let document = file.file.document();
+    let (document, words) = (file.file.document(), view.words.clone());
     view.place.keep(text.clone(), &document, shown);
-    source::follow_settings(&text, &view.place, move || Rc::new(LeanStyle::new(document.clone())));
+    source::follow_settings(&text, &view.place, move || Rc::new(LeanStyle::new(document.clone(), words.clone())));
     undo::by_place(&text, &file.file.document());
     let (revision, settled, scrolled) = (file.file.revision, view.clone(), view.clone());
     Effect::new(move |_| {
@@ -620,10 +737,7 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
     Effect::new(move |before: Option<Point>| {
         let top = viewport.get().origin();
         if before.is_some_and(|before| before != top) {
-            Effect::untrack(|| {
-                scrolled.dismiss_card();
-                scrolled.close_menu();
-            });
+            Effect::untrack(|| scrolled.dismiss());
         }
         top
     });
@@ -636,7 +750,14 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>) -> impl IntoView + use<> {
         .on_event_cont(listener::PointerLeave, move |_, _| left.pointer_moved(Point::new(-1.0, -1.0), false))
         .on_event_cont(listener::PointerDown, move |_, e| {
             clicked.dismiss_card();
-            if e.state.modifiers.ctrl()
+            if e.button == Some(PointerButton::Secondary) {
+                if let Some(file) = clicked.file() {
+                    let at = clicked.origin.get_untracked() + e.state.logical_point().to_vec2();
+                    let open_menu = open_menu.clone();
+                    // The caret goes there first.
+                    Timer::next_frame(move || open_menu(&file, at));
+                }
+            } else if e.state.modifiers.ctrl()
                 && let Some(offset) = clicked.offset_at(e.state.logical_point())
             {
                 clicked.follow(offset);
@@ -721,6 +842,46 @@ fn menu(view: &Rc<LeanView>) -> impl IntoView + use<> {
             shown.get().into_iter().map(row).collect::<Vec<_>>()
         })
         .style(|s| s.width_full());
+    let (asking, described) = (view.clone(), view.described);
+    let item = Memo::new(move |_| {
+        menu.with(|menu| menu.as_ref().and_then(|menu| Some(menu.items.get(menu.selected)?.item.clone())))
+    });
+    Effect::new(move |_| {
+        if let Some(item) = item.get() {
+            Effect::untrack(|| asking.describe_soon(item));
+        }
+    });
+    // Below the list, so that its rows stay where they are.
+    let about = Memo::new(move |_| described.get().filter(|described| Some(&described.item) == item.get().as_ref()));
+    let has_about =
+        move || about.with(|about| about.as_ref().is_some_and(|it| it.kind.is_some() || it.words.is_some()));
+    let about = Stack::vertical()
+        .children(move || {
+            let Some(described) = about.get() else { return Vec::new() };
+            let kind = described.kind.map(|kind| {
+                Label::new(kind)
+                    .style(|s| {
+                        s.width_full()
+                            .text_wrap()
+                            .font_family(theme::MONO.to_owned())
+                            .font_size(12.5)
+                            .line_height(1.5)
+                            .color(theme::text())
+                    })
+                    .into_any()
+            });
+            kind.into_iter().chain(described.words.as_deref().map(hover::view).unwrap_or_default()).collect::<Vec<_>>()
+        })
+        .style(|s| s.width_full().gap(6.0).padding_horiz(8.0).padding_vert(7.0));
+    let about = crate::widgets::quiet_scroll(Scroll::new(about)).style(move |s| {
+        s.width_full()
+            .max_height(168.0)
+            .margin_top(4.0)
+            .border_top(1.0)
+            .border_color(theme::border_subtle())
+            .apply_if(!has_about(), |s| s.hide())
+    });
+    let rows = Stack::vertical().children((rows, about)).on_event_stop(listener::PointerDown, |_, _| {});
     let place = view.clone();
     Overlay::new().children(rows.style(move |s| {
         let s = s.absolute().width(WIDTH).padding(4.0).border_radius(9.0).background(theme::raised());

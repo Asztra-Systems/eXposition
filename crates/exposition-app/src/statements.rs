@@ -90,7 +90,7 @@ pub fn sources_of(document: &Document, build: &Build, pointed: &Pointed) -> Vec<
 }
 
 /// The labels of what is pointed at, in the texts that the pages were made of.
-fn labels_of(build: &Build, found: &[SourceSpan]) -> Vec<SourceSpan> {
+pub fn labels_of(build: &Build, found: &[SourceSpan]) -> Vec<SourceSpan> {
     let mut labels: Vec<SourceSpan> = Vec::new();
     let mut files: Vec<usize> = found.iter().map(|one| one.file).collect();
     files.sort_unstable();
@@ -274,6 +274,7 @@ impl Shell {
             menu = menu.row("Find references", "Shift+F12", move |shell| {
                 shell.find_references_from(&asked, &document, &pointed);
             });
+            menu = self.proof_rows_on_page(menu, session, &shown.document, pointed);
             if let Pointed::Text { page, x, y } = pointed {
                 let revealed = session.clone();
                 menu = menu.row("Show source", "", move |_| {

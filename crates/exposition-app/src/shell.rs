@@ -43,7 +43,7 @@ use crate::source::SourceView;
 use crate::sources::Sources;
 use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
-use crate::wayfinding::{Trail, Ways};
+use crate::wayfinding::{BeforeProof, Trail, Ways};
 use crate::widgets::{
     Axis, file_icon, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, maybe, notice,
     pointer_went_down, press_button, spacer, splitter, text, with_live_tip,
@@ -92,6 +92,8 @@ pub struct Shell {
     pub texlab: Rc<Names>,
     pub tinymist: Rc<Names>,
     pub trail: RefCell<Trail>,
+    /// The statement whose proof was looked at last, and how it was left.
+    pub followed: RefCell<Option<(String, BeforeProof)>>,
     pub ways: RwSignal<Ways>,
     /// The bibliographies that were read.
     pub works: shelf::Known,
@@ -100,7 +102,7 @@ pub struct Shell {
     pub lookups: RwSignal<bool>,
     pub finder: Rc<Finder>,
     /// Counts what was asked about names, so that a late answer is known.
-    pub asking: Cell<u64>,
+    pub asking: Rc<Cell<u64>>,
     /// Counts the PDFs that were chosen for an entry. The last one counts.
     pub choosing: Cell<u64>,
     /// The PDFs that are open for reading.
@@ -167,18 +169,20 @@ impl Shell {
         let sources = Sources::new(state.clone(), scope);
         let folder = sources.folder;
         let session = scope.create_rw_signal(None);
+        let lean = Lean::new(state.clone(), scope, panes, trouble);
         let shell = Rc::new(Self {
             texlab: Names::new(Program::TexLab, state.clone(), scope, sources.clone(), session),
             tinymist: Names::new(Program::Tinymist, state.clone(), scope, sources.clone(), session),
             trail: RefCell::default(),
+            followed: RefCell::default(),
             ways: scope.create_rw_signal(Ways::default()),
             works: shelf::Known::default(),
             registers: std::cell::OnceCell::new(),
             lookups,
             finder: Finder::new(scope),
-            asking: Cell::default(),
+            asking: lean.asking.clone(),
             choosing: Cell::default(),
-            lean: Lean::new(state.clone(), scope, panes, trouble),
+            lean,
             references: scope.create_rw_signal(Vec::new()),
             frame: Frame::new(scope, preferences.clone(), desk.stage),
             desk,
@@ -505,6 +509,8 @@ impl Shell {
                     session.viewer.reader.focus();
                 }
             }
+            // The goals can be read and looked into with the keys.
+            Region::InfoView if !self.lean.info.caret.sheet.is_empty() => self.lean.info.caret.sheet.focus(),
             Region::Files | Region::InfoView => stop(self.stops.borrow().get(&region).copied()),
         }
     }
@@ -1186,6 +1192,14 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
         })
         .style(move |s| s.size_full().apply_if(!is_source.get(), |s| s.hide()));
     let files = shell.lean.files;
+    let open_menu: lean_editor::OpenMenu = {
+        let shell = Rc::downgrade(shell);
+        Rc::new(move |file, at| {
+            if let Some(shell) = shell.upgrade() {
+                shell.lean_menu(file, at);
+            }
+        })
+    };
     let files = Stack::new()
         .keyed_children(
             move || files.get(),
@@ -1194,7 +1208,7 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 let path = lean.file.path();
                 let shown = Memo::new(move |_| open.get() && front.with(|front| front.as_ref() == Some(&path)));
                 Stack::new()
-                    .children(lean_editor::view(lean, shown))
+                    .children(lean_editor::view(lean, shown, open_menu.clone()))
                     .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
             },
         )
@@ -1267,7 +1281,18 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let (shell, placed, roomy, hidden) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
         let placement = Memo::new(move |_| placed.placement());
         let has_choice = Memo::new(move |_| roomy.has_room_beside());
-        let info = infoview::view(shell.lean.clone(), placement, has_choice, move || hidden.toggle_info());
+        let menus = Rc::downgrade(&shell);
+        let open_menu: infoview::OpenMenu = Rc::new(move |menu, at| {
+            // The press that opened it would close it again.
+            let menus = menus.clone();
+            Timer::next_frame(move || {
+                if let Some(shell) = menus.upgrade() {
+                    shell.show_menu(menu, at);
+                }
+            });
+        });
+        let hide = move || hidden.toggle_info();
+        let info = infoview::view(shell.lean.clone(), placement, has_choice, open_menu, hide);
         let edge = shell.edge(Region::InfoView);
         shell.region(Region::InfoView, info).style(move |s| {
             let s = s.sheet(theme::plane()).border_color(edge()).flex_shrink(0.0);

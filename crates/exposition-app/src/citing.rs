@@ -440,6 +440,7 @@ impl Shell {
     /// The folder of a project is another one now, and its notes go along.
     pub fn notes_move_with_project(&self, from: &Path, to: &Path) -> Result<(), String> {
         let moved = self.state.library().and_then(|library| library.project_moved(from, to));
+        let moved = moved.and(self.state.proofs().and_then(|proofs| proofs.project_moved(from, to)));
         moved.map_err(|error| format!("The notes from {} did not come along: {error}", name_of(from)))
     }
 
@@ -449,6 +450,7 @@ impl Shell {
         if let Err(error) = moved {
             self.trouble.set(Some(format!("Notes on what was moved could not follow it: {error}")));
         }
+        self.links_follow(from, to);
     }
 
     /// The papers that are open show what is kept about them now.
@@ -511,6 +513,7 @@ impl Shell {
             })
             .or("Bring the notes along", move |shell| {
                 let moved = shell.state.library().and_then(|library| library.project_moved(&before, &now));
+                let moved = moved.and(shell.state.proofs().and_then(|proofs| proofs.project_moved(&before, &now)));
                 match moved {
                     Ok(()) => shell.reread_notes(),
                     Err(error) => shell.trouble.set(Some(error.to_string())),

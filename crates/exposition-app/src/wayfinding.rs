@@ -75,6 +75,15 @@ struct Spot {
     is_revealed: bool,
 }
 
+/// Where a statement was left for its proof, and how the window was then.
+#[derive(Clone)]
+pub struct BeforeProof {
+    spot: Option<Spot>,
+    region: Option<Region>,
+    front: Option<PathBuf>,
+    is_revealed: bool,
+}
+
 /// Where one was before each jump, and before each step back.
 #[derive(Default)]
 pub struct Trail {
@@ -216,6 +225,9 @@ impl Shell {
                 _ => {}
             }
         }
+        if self.lean_key(pressed) {
+            return true;
+        }
         let Some(source) = self.source_with_keyboard() else {
             // A hit in Lean was gone to from a source.
             let is_back = pressed.key == Key::Named(NamedKey::ArrowLeft) && modifiers == Modifiers::ALT;
@@ -233,6 +245,9 @@ impl Shell {
             ("f", _) if modifiers == Modifiers::CONTROL => self.open_finder(&source, false),
             ("h", _) if modifiers == Modifiers::CONTROL => self.open_finder(&source, true),
             ("g", _) if modifiers == Modifiers::CONTROL => self.ask_for_line(&source),
+            ("l", _) if modifiers == BOTH && source.kind.get_untracked().is_manuscript() => {
+                self.proof_at_caret(&source)
+            }
             ("o", _) if modifiers == BOTH && source.kind.get_untracked().is_manuscript() => self.outline(&source),
             (_, Key::Named(NamedKey::F3)) if modifiers.is_empty() => self.find_next(&source, true),
             (_, Key::Named(NamedKey::F3)) if modifiers == Modifiers::SHIFT => self.find_next(&source, false),
@@ -297,6 +312,7 @@ impl Shell {
             if kind == Kind::Tex && formula::around(&source.file.text(), &source.selected()).is_some() {
                 menu = menu.row("Find this formula", "Ctrl+Shift+M", Self::find_formula);
             }
+            menu = self.proof_rows(menu, source);
             menu = menu.row("Show in manuscript", "Ctrl+Enter", on(Self::show_in_manuscript));
             menu = menu.row("Outline", "Ctrl+Shift+O", on(Self::outline));
         }
@@ -342,6 +358,7 @@ impl Shell {
     /// Nothing leads to another project.
     pub fn forget_trail(&self) {
         self.trail.take();
+        self.followed.take();
         self.ways.set(Ways::default());
     }
 
@@ -455,11 +472,7 @@ impl Shell {
     /// Go to a place in a file, and point it out.
     pub fn go_to(self: &Rc<Self>, place: &Place) {
         if Kind::of(&place.file) == Kind::Lean {
-            self.leave_spot();
-            if let Some(file) = self.lean.open(&place.file) {
-                file.view.reveal(Lines::of(&file.file.text()).offset(place.span.start));
-            }
-            return;
+            return self.go_to_lean(&place.file, |text| Lines::of(text).offset(place.span.start));
         }
         let source = match self.source_at(&place.file) {
             Ok(source) => source,
@@ -476,6 +489,68 @@ impl Shell {
                 arriving.reveal_name(range);
             }
         });
+    }
+
+    /// Go to a place in a Lean file, given its text. Lean has a way back of its own,
+    /// which begins anew when one comes from elsewhere.
+    pub fn go_to_lean(self: &Rc<Self>, path: &Path, place: impl Fn(&str) -> usize) {
+        let from = Effect::untrack(|| self.lean.front_file().filter(|_| self.is_lean()));
+        let here = from.as_ref().map(|file| self.lean.spot(file));
+        if here.is_none() {
+            self.leave_spot();
+        }
+        // What is outside of the folder that is open belongs to where one comes from.
+        let is_ours =
+            self.folder.with_untracked(|folder| folder.as_ref().is_none_or(|folder| path.starts_with(folder)))
+                && !path.iter().any(|part| part == ".lake");
+        let opened = match &from {
+            Some(from) if !is_ours => self.lean.open_in(path, &from.workspace),
+            _ => self.lean.open(path),
+        };
+        if let Some(file) = opened {
+            self.lean.trail.update(|trail| match here {
+                Some(here) => trail.push(here),
+                None => trail.clear(),
+            });
+            file.view.reveal(place(&file.file.text()));
+        }
+    }
+
+    /// Where one is now, to come back to once a proof was looked at.
+    pub fn before_proof(&self) -> BeforeProof {
+        BeforeProof {
+            spot: self.spot(),
+            region: self.region.get_untracked(),
+            front: self.panes.front.get_untracked(),
+            is_revealed: self.panes.revealed.get_untracked(),
+        }
+    }
+
+    /// Come back to a statement as it was left, if one was at it. `range` is where it is
+    /// now. Returns whether that was so.
+    pub fn back_from_proof(self: &Rc<Self>, left: &BeforeProof, file: &Path, range: &Range<usize>) -> bool {
+        let written = left.spot.as_ref().and_then(|spot| match &spot.place {
+            Whereabouts::Written(written) => Some(written),
+            Whereabouts::Read(_) => None,
+        });
+        if left.region == Some(Region::Pages) {
+            // The pages stay where they are while a proof is read.
+            self.panes.show(left.front.clone());
+            self.panes.revealed.set(left.is_revealed);
+            self.focus(Region::Pages);
+            return true;
+        }
+        let Some(written) = written.filter(|written| is_same(&written.path, file)) else { return false };
+        let Some(source) = self.sources.find(file).filter(|one| one.file.document_id == written.document) else {
+            return false;
+        };
+        let log = source.file.log();
+        let now = log.translate_offset(written.selected.start, written.revision, log.revision());
+        if !(range.start..=range.end).contains(&now) {
+            return false;
+        }
+        self.return_to(&source, written.clone(), Some((left.region, left.is_revealed)));
+        true
     }
 
     // Definitions and uses

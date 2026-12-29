@@ -53,6 +53,7 @@ icons! {
     PANEL_RIGHT = "panel-right",
     PAUSE = "pause",
     PENCIL = "pencil",
+    PIN = "pin",
     PLAY = "play",
     PLUS = "plus",
     REFRESH = "refresh-cw",

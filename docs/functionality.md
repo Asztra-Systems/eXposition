@@ -63,7 +63,8 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Enter, Tab, Escape | Take the suggestion, or close the list |
 | F12, Ctrl+click | Go to the definition |
 | Alt+Left | Go back to where you came from |
-| Ctrl+T | Find a statement of the paper by number, title or label |
+| Ctrl+T | Find a statement of the paper by number, title or label. In a Lean file, find a declaration |
+| Ctrl+Shift+L | Go from a statement to its proof in Lean, and back. While reading a PDF, look at the link before |
 | Ctrl+Shift+F | Find text in the whole project |
 | Ctrl+Shift+M | Find a formula in the whole project |
 | Ctrl+Shift+H | Open or close the version history |
@@ -513,12 +514,58 @@ Before it starts, the project is checked: the Lean version it names is installed
 - Its text can be selected and copied, and the button at the top copies the goals.
 - It can be closed, or moved beside the source. It stays that way until you change it or close the window.
 
+### Look into a goal
+
+Every part of a goal can be asked about: a name, a number, an operation or everything in a bracket. Resting the pointer on a part or clicking it shows its type and its documentation. What the card shows can be clicked in turn, and **Back** or Escape goes one step back. **Definition** opens where it is defined, **Copy** takes the text. Resting never moves the caret or the keyboard, and dragging selects text as before.
+
+With the keyboard: F6 goes to InfoView, the arrow keys move through the text, and Enter shows the part at the caret. Up and Down in the card take more or less of the expression, F12 goes to the definition, and Escape goes back to the goal and then to the source.
+
+**Ctrl+Shift+P pins the place of the caret.** Its goal stays above the one at the caret and is asked for again after every edit. The same key unpins it, or pins another place. There is one pin. It goes when what it stands at is deleted or its file is closed.
+
+If the Lean of a project does not offer this, the goals are shown as text, and InfoView says so.
+
+### Suggestions and what is not finished
+
+- **Ctrl+.** lists what Lean offers for the line of the caret, such as the result of `simp?` or `exact?`, with the text each one replaces. **Use…** beside a message does the same for that message. Enter takes one, Escape closes the list. It is one edit and one undo, and Lean checks the file again. An offer made for an older text, for another file or for more than one file is refused.
+- **Unfinished**, below the goals, lists every `sorry` and `admit`, and where `#exit` or `stop` ends the checking. F8 goes to the next, Shift+F8 to the one before. Words in comments and strings are not counted. While Lean still checks, the list says **so far**. An empty list says only that nothing in this file is marked, not that anything is proved.
+
+### Find the way in Lean
+
+- **Ctrl+T** finds a declaration of the project. From three letters on it looks through the packages, too.
+- **Ctrl+Shift+O** shows the outline of the file.
+- **Shift+F12** lists where a name is used, file by file.
+- Alt+Left goes back from all of them.
+
+These see other files as they were last built, and say so.
+
 **In the text**, errors, warnings and notes are underlined, and a bar beside the lines shows what is still being checked. A proof that uses `sorry` keeps its warning. Nothing in the window calls a file verified.
 
-- **Suggestions** come from Lean after three letters, or at once with Ctrl+Space.
+- **Names** are suggested after three letters, or at once with Ctrl+Space. The one that is chosen shows its type and documentation.
 - **Symbols:** `\alpha` becomes α, `\le` ≤, `\and` ∧ and `\R` ℝ when a space or another character follows. About 460 abbreviations are known. One undo brings back what you typed. This happens in Lean files only.
 - **Pointer:** resting on a name shows its type and documentation.
 - **Definitions** in your project open as files you can edit. Those in Mathlib and other packages open for reading only.
+
+### Link a theorem to its proof
+
+A labelled statement of the paper, in LaTeX or in Typst, can be linked to a declaration in Lean.
+
+1. Right-click the statement in the source or on the page, or put the caret into it and press Ctrl+Shift+L. Choose **Link Lean proof…**.
+2. Choose the declaration. The list shows its full name, its file, and what it says beside what the paper says.
+3. From then on, **View Lean proof** or Ctrl+Shift+L goes there. The same key goes back to the statement, also after you have followed definitions into other files.
+
+**You say that the two correspond.** eXposition does not check that, and calls nothing verified. It remembers what both said on that day.
+
+The link belongs to the label, not to the number. When Theorem 4.7 moves to another chapter and becomes 5.2, the link goes along, and the theorem that is 4.7 now has none. Before it leads anywhere, both sides are read as they are on the screen. If something is not as it was, you see what was said then and what is said now, and decide: they still correspond, link another, unlink, or leave it. That is the case when
+
+- the label has another statement now, is given more than once, or is gone,
+- the declaration says something else, was renamed, or is there more than once,
+- a source cannot be read, or some chapter is read by a name that only a macro or a program can make out.
+
+If only the proof was changed, the link leads there and says so. **All Lean links…** lists every linked statement of the paper and how it stands.
+
+Links are kept on this computer beside your notes, for each project and paper. Nothing of them is written into the source, the PDF or an export. Looking at them starts no Lean.
+
+### When Lean stops
 
 If Lean gives up one file, as after a crash, the file says so, and the next edit starts it again. If the server ends, InfoView offers to restart it, and so does the arrow in its header at any time.
 

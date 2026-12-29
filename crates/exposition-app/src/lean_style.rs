@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,18 +16,22 @@ use floem::views::editor::text::{Document, Styling};
 
 use crate::theme;
 
-const ROW: f32 = 20.0;
+pub const ROW: f32 = 20.0;
+
+/// The keywords of each line that Lean told of, by what the line says.
+pub type Words = Rc<RefCell<HashMap<String, Vec<Range<usize>>>>>;
 
 pub struct LeanStyle {
     document: Rc<dyn Document>,
+    words: Words,
     family: Vec<FamilyOwned>,
     /// How many block comments deep each line begins, for one state of the text.
     comments: RefCell<(u64, Vec<u32>)>,
 }
 
 impl LeanStyle {
-    pub fn new(document: Rc<dyn Document>) -> Self {
-        Self { document, family: theme::families(theme::MONO), comments: RefCell::new((u64::MAX, Vec::new())) }
+    pub fn new(document: Rc<dyn Document>, words: Words) -> Self {
+        Self { document, words, family: theme::families(theme::MONO), comments: RefCell::new((u64::MAX, Vec::new())) }
     }
 
     fn depth(&self, line: usize) -> u32 {
@@ -70,7 +75,16 @@ impl Styling for LeanStyle {
         attrs.clear_spans();
         let text = self.document.rope_text();
         if line <= text.last_line() {
-            paint(&tokens(&text.line_content(line), self.depth(line)).0, &default, attrs);
+            let content = text.line_content(line);
+            let mut found = tokens(&content, self.depth(line)).0;
+            if let Some(words) = self.words.borrow().get(content.trim_end_matches(['\r', '\n'])) {
+                let is_new = |word: &&Range<usize>| {
+                    found.iter().all(|(known, _)| known.end <= word.start || word.end <= known.start)
+                };
+                let new: Vec<_> = words.iter().filter(is_new).map(|word| (word.clone(), Token::Keyword)).collect();
+                found.extend(new);
+            }
+            paint(&found, &default, attrs);
         }
     }
 }
