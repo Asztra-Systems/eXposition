@@ -21,6 +21,8 @@
 //! * [`lean`] talks to Lean's language server for the desktop, and [`language`] to
 //!   those of LaTeX and Typst. [`server`] runs the process of each.
 //! * [`markup`] reads a source in whichever of the two it is written.
+//! * [`research`] reads bibliographies and citations, and keeps what a researcher noted
+//!   in the papers they stand for.
 //! * [`typst`] typesets papers in Typst, in a program of its own.
 //! * [`rehearsal`] holds and traces steps in development builds.
 //!
@@ -41,6 +43,7 @@ pub mod os;
 pub mod passage;
 pub mod project;
 pub mod rehearsal;
+pub mod research;
 pub mod runs;
 pub mod search;
 pub mod server;

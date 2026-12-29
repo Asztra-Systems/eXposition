@@ -12,6 +12,8 @@ use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIde
 use hayro::hayro_syntax::page::{Page, Rotation};
 use hayro::kurbo::Point;
 
+use super::Pointed;
+
 /// A place that the document names, in page points. A coordinate that it leaves
 /// open stays as it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +28,14 @@ pub struct Link {
     /// What can be clicked: one part for each line it covers.
     pub areas: Vec<PageRect>,
     pub target: Target,
+}
+
+impl Link {
+    /// The link as something that is pointed at, in the middle of its first line.
+    pub fn pointed(&self, page: usize) -> Option<Pointed> {
+        let (x, y) = self.areas.first()?.center();
+        Some(Pointed::Link { target: self.target, page, x, y })
+    }
 }
 
 /// A bookmark.

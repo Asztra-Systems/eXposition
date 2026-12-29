@@ -31,7 +31,7 @@ fn without_reports(mut test: Test) -> Test {
 }
 
 /// As another program does it, which waits while the typesetter has the file.
-fn patiently(act: impl Fn() -> std::io::Result<()>) {
+pub fn patiently(act: impl Fn() -> std::io::Result<()>) {
     let done = (0..100).any(|_| {
         let done = act().is_ok();
         std::thread::sleep(Duration::from_millis(if done { 0 } else { 10 }));
@@ -101,7 +101,7 @@ impl Desk {
             std::thread::sleep(Duration::from_millis(10));
             self.test.settle();
         }
-        panic!("it never came to this: {what}");
+        panic!("it never came to this: {what}; {}", self.trouble());
     }
 
     /// Another window with the same state, as after coming back.

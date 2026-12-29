@@ -133,7 +133,7 @@ impl PageText {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Gap {
+pub enum Gap {
     None,
     Word,
     Line,
@@ -141,7 +141,7 @@ enum Gap {
 }
 
 /// What lies between two glyphs that are drawn one after the other.
-fn gap(a: &PageGlyph, b: &PageGlyph) -> Gap {
+pub fn gap(a: &PageGlyph, b: &PageGlyph) -> Gap {
     let size = a.size.max(b.size);
     let down = b.origin_y - a.origin_y;
     // Scripts and fractions leave the baseline but overlap the line.
@@ -152,7 +152,7 @@ fn gap(a: &PageGlyph, b: &PageGlyph) -> Gap {
     if b.origin_x - (a.origin_x + a.advance) > 0.16 * a.size.min(b.size) { Gap::Word } else { Gap::None }
 }
 
-fn is_hyphen(glyph: &PageGlyph) -> bool {
+pub fn is_hyphen(glyph: &PageGlyph) -> bool {
     matches!(glyph.text.as_deref(), Some("-" | "\u{2010}"))
 }
 

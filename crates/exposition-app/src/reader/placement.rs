@@ -248,6 +248,30 @@ impl Placement {
     }
 }
 
+/// The same area in pieces that do not lie on each other, so that a colour one can see
+/// through is nowhere put on twice. Formulas make the lines of a paper reach into each
+/// other. The pieces meet on pixels of the screen, so that no line is seen between them.
+pub fn apart(rects: impl IntoIterator<Item = Rect>, device: f64) -> Vec<Rect> {
+    let snap = |y: f64| (y * device).round() / device;
+    let rects: Vec<_> = rects.into_iter().map(|r| Rect::new(r.x0, snap(r.y0), r.x1, snap(r.y1))).collect();
+    let mut edges: Vec<_> = rects.iter().flat_map(|rect| [rect.y0, rect.y1]).collect();
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    let mut pieces: Vec<Rect> = Vec::new();
+    for (top, bottom) in edges.iter().copied().zip(edges.iter().copied().skip(1)) {
+        let mut parts: Vec<_> = rects.iter().filter(|rect| rect.y0 <= top && rect.y1 >= bottom).collect();
+        parts.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let begun = pieces.len();
+        for part in parts {
+            match pieces[begun..].last_mut() {
+                Some(piece) if part.x0 <= piece.x1 => piece.x1 = piece.x1.max(part.x1),
+                _ => pieces.push(Rect::new(part.x0, top, part.x1, bottom)),
+            }
+        }
+    }
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +378,33 @@ mod tests {
         assert_eq!(placed(1, Fit::Zoom(5.0), Layout::Continuous).next_zoom(true), 5.0);
         let poster = Placement::of(&[(2384.0, 3370.0)], Fit::Page, Layout::Single, Size::new(600.0, 500.0), 1.0);
         assert!(poster.zoom() < LEAST_ZOOM && poster.next_zoom(false) == poster.zoom());
+    }
+
+    #[test]
+    fn lines_that_reach_into_each_other_are_covered_once() {
+        let lines = [
+            Rect::new(10.0, 0.2, 90.0, 12.4),
+            Rect::new(10.0, 10.1, 50.0, 22.0),
+            Rect::new(50.0, 9.0, 90.0, 21.0),
+            Rect::new(10.0, 40.0, 30.0, 50.0),
+            Rect::new(60.0, 40.0, 90.0, 50.0),
+        ];
+        for device in [1.0, 1.25, 1.5] {
+            let pieces = apart(lines, device);
+            for (index, piece) in pieces.iter().enumerate() {
+                assert!(piece.width() > 0.0 && piece.height() > 0.0);
+                let others = pieces[index + 1..].iter();
+                assert_eq!(others.map(|other| piece.intersect(*other).area()).sum::<f64>(), 0.0, "at {device}");
+            }
+            // Every place well inside a line is in a piece, and none between the last two.
+            for line in lines {
+                for at in [(0.02, 0.1), (0.5, 0.5), (0.98, 0.9)] {
+                    let at = Point::new(line.x0 + at.0 * line.width(), line.y0 + at.1 * line.height());
+                    assert!(pieces.iter().any(|piece| piece.contains(at)), "{at:?} at {device}");
+                }
+            }
+            assert!(!pieces.iter().any(|piece| piece.contains(Point::new(45.0, 45.0))));
+        }
+        assert!(apart([], 1.0).is_empty());
     }
 }

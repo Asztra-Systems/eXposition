@@ -151,7 +151,17 @@ impl Document {
         self.view(page).map_or(&[], |view| view.glyphs())
     }
 
-    fn slots(&self, span: &PageSpan, page: usize) -> Range<usize> {
+    /// Do something with the text of a page without keeping it. To look through all of a
+    /// long paper once is no reason to hold all of it.
+    pub fn passing<T>(&self, page: usize, then: impl FnOnce(&[PageGlyph]) -> T) -> T {
+        if let Some(view) = self.view(page) {
+            return then(view.glyphs());
+        }
+        let read = || self.pdf().extract_glyphs(page).unwrap_or_default();
+        then(&catch_unwind(AssertUnwindSafe(read)).unwrap_or_default())
+    }
+
+    pub fn slots(&self, span: &PageSpan, page: usize) -> Range<usize> {
         let end = self.glyphs(page).len();
         if !(span.start.page..=span.end.page).contains(&page) {
             return 0..0;

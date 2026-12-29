@@ -78,7 +78,11 @@ impl Shell {
         let before = folder.to_path_buf();
         choose(dialog, self, move |shell, path| {
             shell.projects.moved(&before, path);
+            let moved = shell.notes_move_with_project(&before, path);
             shell.enter(path, Wanted::default());
+            if let Err(reason) = moved {
+                shell.trouble.set(Some(reason));
+            }
         });
     }
 

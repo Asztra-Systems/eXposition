@@ -25,7 +25,7 @@ const FEW: usize = 60;
 
 /// Do something to the pages, and give them the keyboard unless a text that is
 /// being written has it.
-fn on_pages(reader: &Rc<Reader>, action: impl Fn(&Rc<Reader>) + 'static) -> impl Fn() + 'static {
+pub fn on_pages(reader: &Rc<Reader>, action: impl Fn(&Rc<Reader>) + 'static) -> impl Fn() + 'static {
     let reader = reader.clone();
     move || {
         action(&reader);
@@ -118,7 +118,8 @@ fn with_keys(reader: &Rc<Reader>, input: impl IntoView + 'static, escape: impl F
 
 /// The controls in the header. `width` is what the whole header has.
 pub fn controls<W: Fn() -> f64 + Copy + 'static>(reader: &Rc<Reader>, width: W) -> impl IntoView + use<W> {
-    let (history, shown) = (reader.history, reader.shown);
+    let shown = reader.shown;
+    let (backward, onward) = (reader.clone(), reader.clone());
     let wide = move |least: f64| width() >= least;
     let has_headings = move || shown.with(|shown| shown.as_ref().is_some_and(|s| !s.document.headings.is_empty()));
     let contents = icon_button(
@@ -132,6 +133,9 @@ pub fn controls<W: Fn() -> f64 + Copy + 'static>(reader: &Rc<Reader>, width: W) 
         let reader = reader.clone();
         icon_button(icon::SEARCH, "Find (Ctrl+F)", move || reader.open_find())
     };
+    let has_marks = reader.marks().is_some();
+    let marks = icon_button(icon::HIGHLIGHTER, "Marks (Ctrl+Shift+B)", on_pages(reader, |reader| reader.open_marks()));
+    let marks = Stack::new().children(marks).style(move |s| s.apply_if(!has_marks || !wide(400.0), |s| s.hide()));
     let full = {
         let (reader, now) = (reader.clone(), reader.desk.stage);
         icon_button_of(
@@ -145,17 +149,17 @@ pub fn controls<W: Fn() -> f64 + Copy + 'static>(reader: &Rc<Reader>, width: W) 
     let back = step_button(
         icon::ARROW_LEFT,
         "Back (Alt+Left)",
-        move || history.with(|history| history.can_go_back()),
+        move || backward.can_go(false),
         on_pages(reader, |reader| reader.go_back()),
     );
     let forward = step_button(
         icon::ARROW_RIGHT,
         "Forward (Alt+Right)",
-        move || history.with(|history| history.can_go_forward()),
+        move || onward.can_go(true),
         on_pages(reader, |reader| reader.go_forward()),
     );
     Stack::horizontal()
-        .children((back, forward, page_box(reader), zoom_button(reader), find, contents, full))
+        .children((back, forward, page_box(reader), zoom_button(reader), find, contents, marks, full))
         .style(move |s| s.gap(2.0).items_center().flex_shrink(0.0).apply_if(shown.with(Option::is_none), |s| s.hide()))
 }
 
@@ -239,7 +243,7 @@ fn zoom_button(reader: &Rc<Reader>) -> impl IntoView + use<> {
 }
 
 /// A plane over the pages, at one of the upper corners.
-fn floating(
+pub fn floating(
     reader: &Rc<Reader>,
     view: impl IntoView + 'static,
     is_full: bool,
@@ -353,6 +357,10 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             menu_row("Contents", "Ctrl+Shift+O", Some(|| false), contents),
             menu_row("Look through links", "Ctrl+L", Some(|| false), links),
         ))
+        .children(maybe(reader.marks().is_some().then(|| {
+            let marks = on_pages(reader, |reader| reader.panel.set(Some(Panel::Marks)));
+            menu_row("Marks", "Ctrl+Shift+B", Some(|| false), marks)
+        })))
         .children(maybe(reader.can_be_full().then(|| menu_row("Full screen", "F11", Some(|| false), full))))
         .style(|s| s.width(236.0).padding(6.0).gap(1.0));
     floating(reader, rows, is_full, move || panel.get() == Some(Panel::Menu)).style(|s| s.inset_right(12.0))

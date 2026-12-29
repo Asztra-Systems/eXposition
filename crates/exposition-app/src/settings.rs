@@ -1,4 +1,4 @@
-//! Settings: how the window looks. They lie over the tabs, so that what is
+//! Settings: how the window looks, and whether papers may be looked up. They lie over the tabs, so that what is
 //! being read stays beside them.
 
 use std::rc::Rc;
@@ -6,6 +6,7 @@ use std::rc::Rc;
 use floem::ViewId;
 use floem::prelude::*;
 
+use crate::restoring::checkbox;
 use crate::shell::Shell;
 use crate::theme::{self, Appearance, CODE_SIZE, CODE_SIZES, StyleExt};
 use crate::widgets::{Emphasis, button, icon, icon_button, maybe, press_button, quiet_scroll, spacer, text};
@@ -52,6 +53,11 @@ pub fn view(shell: &Rc<Shell>) -> (impl IntoView + use<>, ViewId) {
             theme::set_code_size(CODE_SIZE);
         },
     );
+    let (lookups, _) = checkbox(
+        shell.lookups,
+        "Look up papers by DOI or arXiv number",
+        "Only when you ask for one. The number goes to Crossref, DataCite or arXiv, and nothing else does.",
+    );
     let content = Stack::vertical()
         .children((
             Label::new("Appearance").style(|s| s.semibold().font_size(17.0)),
@@ -75,6 +81,8 @@ pub fn view(shell: &Rc<Shell>) -> (impl IntoView + use<>, ViewId) {
                 ))
                 .style(|s| s.width_full().gap(12.0)),
             Stack::horizontal().children((restore, spacer())).style(|s| s.width_full()),
+            Label::new("Research").style(|s| s.semibold().font_size(17.0).padding_top(6.0)),
+            lookups,
         ))
         .style(|s| s.width_full().max_width(COLUMN).gap(26.0).padding_horiz(24.0).padding_vert(22.0));
     let view = quiet_scroll(Scroll::new(content))

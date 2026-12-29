@@ -26,6 +26,8 @@ hayro = "0.9"
 interprocess = "2.4"
 png = "0.18"
 regex = "1"
+# Reads the answers of arXiv. It was in the tree already.
+roxmltree = "0.21"
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -41,6 +43,8 @@ typst-layout = "=0.15.1"
 typst-pdf = "=0.15.1"
 typst-syntax = "=0.15.1"
 unicode-normalization = "0.1"
+# Asks the public registers, over the connection and the certificates of Windows.
+ureq = { version = "3.3", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
 uuid = { version = "1", features = ["v4"] }
 widestring = "1"
 windows = "0.62"

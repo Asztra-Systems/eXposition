@@ -13,6 +13,13 @@ use crate::tex::syntax::{Context, Naming, Token, is_escaped};
 /// A text with its structure.
 pub struct Parsed(Source);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Markup,
+    Math,
+    Code,
+}
+
 /// Something that a paper consists of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
@@ -63,6 +70,17 @@ pub enum Thing {
     File,
     /// A function, a variable or a symbol.
     Name,
+}
+
+/// A call of `cite`.
+pub struct CitingCall {
+    pub range: Range<usize>,
+    /// What is between its parentheses.
+    pub inside: Range<usize>,
+    /// It has no closing one yet.
+    pub is_open: bool,
+    /// It is in text or in a formula, with a `#` before it.
+    pub is_embedded: bool,
 }
 
 impl Parsed {
@@ -120,6 +138,27 @@ impl Parsed {
             _ => {}
         });
         found
+    }
+
+    /// The call of `cite` that an offset is in the arguments of.
+    pub fn citing_call_at(&self, offset: usize) -> Option<CitingCall> {
+        let mut around = self.leaf(offset, Side::Before);
+        while let Some(node) = around {
+            let name = node.children().next().filter(|name| name.kind() == SyntaxKind::Ident);
+            let is_it =
+                node.kind() == SyntaxKind::FuncCall && name.is_some_and(|name| self.text()[name.range()] == *"cite");
+            let args = node.children().find(|child| child.kind() == SyntaxKind::Args).filter(|_| is_it);
+            if let Some(args) = args {
+                let is_open = !self.text()[args.range()].ends_with(')');
+                let inside = args.offset() + 1..args.range().end - usize::from(!is_open);
+                if inside.start <= offset && offset <= inside.end {
+                    let is_embedded = self.text()[..node.offset()].ends_with('#');
+                    return Some(CitingCall { range: node.range(), inside, is_open, is_embedded });
+                }
+            }
+            around = node.parent().cloned();
+        }
+        None
     }
 
     /// Everything that is worth listing, in order.
@@ -332,6 +371,33 @@ impl Parsed {
         })
     }
 
+    /// What is written at an offset: text, a formula or code.
+    pub fn mode_at(&self, offset: usize) -> Mode {
+        use SyntaxKind::*;
+        // A definition whose value is still missing ends before the blank.
+        let solid = self.text()[..offset].trim_end_matches([' ', '\t']).len();
+        let last = self.leaf(solid, Side::Before);
+        let is_open = |kind| matches!(kind, Some(LetBinding | SetRule | ShowRule | DestructAssignment));
+        if last.is_some_and(|leaf| matches!(leaf.kind(), Eq | Colon) && is_open(leaf.parent_kind())) {
+            return Mode::Code;
+        }
+        let mut around = self.leaf(offset, Side::Before);
+        while let Some(node) = around {
+            match node.kind() {
+                Markup => return Mode::Markup,
+                // At its end one is behind it.
+                Math | Equation if offset < node.range().end => return Mode::Math,
+                Code | CodeBlock | Args | Array | Dict | Params | Parenthesized | LetBinding | SetRule | ShowRule
+                    if offset < node.range().end =>
+                {
+                    return Mode::Code;
+                }
+                _ => around = node.parent().cloned(),
+            }
+        }
+        Mode::Markup
+    }
+
     /// The equation around an offset, with its delimiters.
     pub fn equation_at(&self, offset: usize) -> Option<Range<usize>> {
         let mut around = self.leaf(offset, Side::After);
@@ -414,11 +480,16 @@ fn files_of(node: &LinkedNode) -> Option<&'static [&'static str]> {
 
 /// The function that a string is the first argument of, if that reads a file.
 fn reader(node: &LinkedNode) -> Option<(&'static str, &'static [&'static str])> {
-    let args = node.parent().filter(|args| args.kind() == SyntaxKind::Args)?;
+    // Several bibliographies are given in brackets.
+    let array = node.parent().filter(|array| array.kind() == SyntaxKind::Array);
+    let given = array.unwrap_or(node);
+    let args = given.parent().filter(|args| args.kind() == SyntaxKind::Args)?;
     let call = args.parent().filter(|call| call.kind() == SyntaxKind::FuncCall)?;
-    let is_first = args.children().find(is_string)?.offset() == node.offset();
+    let is_file = |given: &LinkedNode| is_string(given) || given.kind() == SyntaxKind::Array;
+    let is_first = args.children().find(is_file)?.offset() == given.offset();
     let name = call.children().next().filter(|name| name.kind() == SyntaxKind::Ident)?;
-    READERS.into_iter().find(|(reader, _)| is_first && name.leaf_text() == reader)
+    let is_it = |reader: &str| name.leaf_text() == reader && (array.is_none() || reader == "bibliography");
+    READERS.into_iter().find(|(reader, _)| is_first && is_it(reader))
 }
 
 fn is_new_name(leaf: &LinkedNode) -> bool {

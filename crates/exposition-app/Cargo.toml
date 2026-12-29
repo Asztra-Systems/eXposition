@@ -30,6 +30,7 @@ unicode-normalization.workspace = true
 floem_mcp = { workspace = true, optional = true }
 
 [dev-dependencies]
+rusqlite.workspace = true
 exposition-workspace = { workspace = true, features = ["disposable"] }
 # The packer of Floem's renderer, to test that page tiles always fit it.
 rect_packer = "0.2.1"

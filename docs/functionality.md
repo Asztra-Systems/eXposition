@@ -355,7 +355,7 @@ LaTeX is looked for on `PATH` and in the usual places of TeX Live, MiKTeX and Ti
 
 The typeset paper and every other PDF are read in the same way. Each has its own place, zoom, layout, search and way back, and none of them moves another.
 
-A PDF that is not your paper is only read. Nothing is written to it or beside it. It opens in a tab next to the source, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
+A PDF that is not your paper is only read. Nothing is written to it or beside it, also when you [mark something in it](#papers-you-refer-to). It opens in a tab next to the source, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
 
 | Key | Action |
 |---|---|
@@ -380,9 +380,9 @@ These keys belong to the pages that were clicked last. After a click elsewhere, 
 - **Rest the pointer on a link** to see where it leads: the theorem, the equation or the entry of the bibliography, drawn from the page itself, with the number of that page. You stay where you are. The pointer can go into the preview, and **Go there** follows the link, as a click on it does. A link that names only a page shows the whole page.
 - **Without the mouse**, Ctrl+L shows this for the first link in view. Ctrl+L again, Tab or the arrow keys go to the next, Shift+Tab to the one before, Enter follows the link and Escape puts the preview away.
 - **Links** inside the document are followed with a click, also on either page of a spread. The line they lead to lights up briefly. Dragging across a link selects its text. Links that lead out of the document, to websites, files or programs, do nothing.
-- **Back** returns to the exact place, zoom and layout from which you left. Links, bookmarks, page numbers, searches and long ways with Home and End can be taken back. Scrolling and zooming are not steps of their own. All matches of one search count as one step.
+- **Back** returns to the exact place, zoom and layout from which you left. Links, headings from the contents, page numbers, searches and long ways with Home and End can be taken back. Scrolling and zooming are not steps of their own. All matches of one search count as one step.
 - **Find** ignores capitals and accents, and finds words divided at the end of a line, ligatures, and formulas whatever their spacing. It starts from the page you are reading and goes round at the end. Pages without text are counted, and a scanned paper says that there is no text to search.
-- **Contents** shows the bookmarks of the document, with the one you are at marked. A document without bookmarks has no such button.
+- **Contents** shows the headings that the document brings along, with the one you are at marked. A document without them has no such button.
 - **Layouts:** continuous, single page, two pages, and two pages with the first one alone, as in a book. Zoom goes from 25% to 500%.
 - **Full screen** shows one paper on the whole monitor. Its controls appear at the top when the pointer goes there. Leaving it brings the panes back as they were, on the page you reached.
 - **Dragging** the margin or with the middle button moves the page. In a narrow pane, the buttons for contents and full screen go into the menu under the percentage.
@@ -390,6 +390,70 @@ These keys belong to the pages that were clicked last. After a click elsewhere, 
 - A file that is damaged or protected by a password says so and can be tried again.
 
 In your own paper, a right-click offers [more](#finding-mathematics-in-a-paper), and the way back survives a rebuild: each place is carried to the new pages, and one whose text is gone is left out.
+
+## Papers you refer to
+
+A paper that your bibliography names can be linked to its PDF. From then on, a citation leads to it, and what you mark in it is kept for this project.
+
+| Key | Action |
+|---|---|
+| Ctrl+F12, on a citation in the source or on the pages | Open the paper |
+| Ctrl+F12, in that paper | Return to where you were writing |
+| Ctrl+H | Highlight the selected text |
+| Ctrl+Shift+N | Highlight it and write a note, or write a note on the page if nothing is selected |
+| Ctrl+D | Bookmark the page, or take its bookmark away |
+| Ctrl+Shift+B | List the marks |
+| Ctrl+Z | Take back the last mark, or bring back the one that was removed |
+| Ctrl+Shift+C, in the source | Find a paper to cite, or add one |
+
+All of them are in the menu of a right-click too.
+
+### From a citation to the paper and back
+
+- **The first time**, you choose the PDF. The file stays where it is and is not changed. Nothing is guessed from a printed number such as [7], and nothing is looked for on your disk.
+- If a citation names several works, you are asked which one. If a key is in no bibliography of the paper, or is there twice, the window says so.
+- **Return to writing**, the bent arrow beside the paper, brings back the file, the caret, the selection and the place of the text in the window in one step, however far you read. Alt+Right goes to the paper again, and Alt+Left goes one step at a time.
+- If the entry stands for another work than when it was linked, you are asked whether the PDF is still the right one.
+- If the PDF is gone, you are asked where it is now. A file with other contents is only taken if you say that it is another version.
+
+### Marks and notes
+
+- **A highlight** covers the lines of a selection, in one column or over several pages. A click on it opens its note. **A bookmark** is for a page, and is apart from the contents that the author of the PDF made. A page without text, such as a scanned one, can have bookmarks and notes.
+- A note is saved while you type. If it cannot be saved, it says so and why, and keeps your text. If another window changed the same note, it says so too, and nothing is overwritten: **Keep both** puts the two texts together. A note on a page that is left empty goes away again.
+- **The PDF is never written to**, and nothing is put beside it. Marks are in your own data folder, in `references.db`. Each project has its own, and so has a PDF that is read without a project.
+- They are for papers by others. The typeset pages of your own paper have none, since they are made anew with each change.
+- A paper that you rename or move within eXposition keeps its marks. If the folder of a project was renamed or moved elsewhere, it is recognised by the PDFs in it and by what it cites, and you are asked whether its notes come along. Until you answer, the question comes back each time you open the project. Notes that the project has already are kept beside them.
+
+### When the PDF has changed
+
+Marks belong to the contents of a file, not to its name. If the file was replaced by another version, none of them is drawn on the new pages by itself. The window says how many there are, and **Review** lists each with its old text and note:
+
+- It looks for the same words, and shows on which page they are and whether the text around them is the same. If there are several places, the most alike come first.
+- A passage in which something changed, such as a number or a letter in a formula, is said to be changed. Small and capital letters count.
+- **Show** goes there. **Attach here** puts the mark there, and only then. **Attach to selection** takes what you selected yourself: select the passage, then open **Review** again. From then on the mark is known by these words, and they are the ones to look for in a later version.
+- If the words are gone, the mark stays in the list with its text and its note until you remove it.
+
+A copy with the same contents is recognised, and you are asked before the marks are used for it.
+
+### Cite a paper
+
+Ctrl+Shift+C lists the bibliographies of the paper. Type parts of the author, the title, the year or the key, in any order. Each row shows the key and the file it is in. Text that is not saved counts, and so do chapters that are not open. This needs neither TexLab nor Tinymist.
+
+- **Enter** cites the paper at the caret, with the command that this source uses most, or with `@key` in Typst. If the caret is in a citation already, only the key is added, or put in place of one that does not exist. If a bibliography of the paper could not be found or read, a key is only replaced if it is the beginning of the new one, since it may be there. Notes such as `[Thm.~2]` and all other keys stay as they are.
+- In Typst, a key that is also the label of something in the paper is cited with `#cite(<key>)`, so that it cannot be mistaken.
+- A key that is there twice, one that differs from another only in capitals, and an entry that is not finished are marked. So is a bibliography that the paper names and that is not there. What you had begun to type in a citation is in the field when the list opens.
+- **Ctrl+Enter** opens the PDF of the chosen paper.
+
+### Add a paper to the bibliography
+
+Enter a DOI or an arXiv number in the same field, also as a web address, and choose **Look up**. Without a number, **Write an entry…** begins with an empty one.
+
+- **Only the number is sent**, and only then: to Crossref, and to DataCite if Crossref does not know it, or to arXiv. Your text, your notes, the names of your files and your address are not. There is one request at a time to arXiv, with three seconds between two. **Settings**, **Research** switches all of it off.
+- The answer has to be about the number that was asked for. With `1706.03762v1` the entry is for the first version alone. Without `v1` it is for the preprint in all its versions, and the newest is named.
+- You see the entry in BibTeX, the file it goes to, and anything that is in the bibliography already: the same paper, another version of it, or one of the same title. Everything can be changed before it is added. What came from outside is written as plain text: a backslash in a title is printed and does nothing.
+- **Add to bibliography** and **Add and cite** put the entry at the end of the file. Everything that was there stays as it is, to the byte. The entry and the citation are undone one after the other, each in its own file.
+- If the paper has no bibliography yet, you see the lines that are written for it, and the name of the new file, before anything is made.
+- If the number is unknown, the register is busy or there is no network, the window says which, and nothing is changed. The same goes for closing the window or opening another project meanwhile. If the name of the bibliography comes from a macro, or if it is on the internet, the window says that it cannot be followed and writes nothing.
 
 ## Between the page and the source
 

@@ -954,7 +954,7 @@ pub fn name_view(shell: &Rc<Shell>, form: &Rc<NameForm>) -> impl IntoView + use<
 }
 
 /// Something that can be wanted as well, with what it means below it.
-fn checkbox(is_on: RwSignal<bool>, label: &'static str, about: &'static str) -> (AnyView, floem::ViewId) {
+pub fn checkbox(is_on: RwSignal<bool>, label: &'static str, about: &'static str) -> (AnyView, floem::ViewId) {
     let mark =
         Stack::new()
             .children(icon(crate::widgets::icon::CHECK, 13.0, move || {

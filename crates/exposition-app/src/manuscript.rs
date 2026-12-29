@@ -110,6 +110,16 @@ impl Host for Manuscript {
         }
     }
 
+    fn is_citation(&self, document: &Document, pointed: &Pointed) -> bool {
+        self.1.upgrade().is_some_and(|shell| shell.cites_at(document, pointed).is_some())
+    }
+
+    fn open_cited(&self, document: &Document, pointed: &Pointed) {
+        if let Some(shell) = self.1.upgrade() {
+            shell.open_cited_on_page(&self.0, document, pointed);
+        }
+    }
+
     fn open_menu(&self, pointed: Option<Pointed>, at: Point) {
         if let Some(shell) = self.1.upgrade() {
             shell.page_menu(&self.0, pointed, at);

@@ -9,6 +9,8 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod bibliography;
+mod citing;
 mod pace;
 mod past;
 mod projects;

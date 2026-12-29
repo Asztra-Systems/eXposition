@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::files::{self, ContentHash};
 use crate::history::capture::Save;
 use crate::history::{self, History, HistoryError, Timeline};
+use crate::research::library::{self, Library};
 use crate::tex::Compiler;
 
 /// Names the folder of the shared state. The desktop passes it on to Lemma.
@@ -64,6 +65,7 @@ pub struct State {
     folder: PathBuf,
     db: Mutex<Connection>,
     history: Mutex<Option<Arc<History>>>,
+    library: Mutex<Option<Arc<Library>>>,
     /// The project whose files this process has open.
     project: Mutex<Option<(PathBuf, Option<Arc<Timeline>>)>>,
     gap: Mutex<Gap>,
@@ -97,6 +99,7 @@ impl State {
             folder,
             db: Mutex::new(db),
             history: Mutex::default(),
+            library: Mutex::default(),
             project: Mutex::default(),
             gap: Mutex::default(),
         }))
@@ -120,6 +123,17 @@ impl State {
             *history = Some(History::open(&self.folder)?);
         }
         history.clone().ok_or(HistoryError::NoVersion)
+    }
+
+    /// The notes on papers. As long as they cannot be opened, this is tried again.
+    pub fn library(&self) -> library::Result<Arc<Library>> {
+        let mut library = held(&self.library);
+        if let Some(library) = &*library {
+            return Ok(library.clone());
+        }
+        let opened = Library::open(&self.folder)?;
+        *library = Some(opened.clone());
+        Ok(opened)
     }
 
     pub fn timeline(&self, root: &Path) -> history::Result<Timeline> {

@@ -34,7 +34,7 @@ const PATIENCE: Duration = Duration::from_millis(500);
 const BELOW: usize = 2;
 
 const NO_LABEL: &str = "There is no label here whose references could be listed.";
-const OLDER: &str = "These pages are older than the source. Try again once the paper compiles.";
+pub const OLDER: &str = "These pages are older than the source. Try again once the paper compiles.";
 
 /// A label in a source as it is now.
 #[derive(Clone, Debug)]
@@ -46,7 +46,7 @@ pub struct Label {
 }
 
 impl Label {
-    fn key(&self) -> &str {
+    pub fn key(&self) -> &str {
         self.text[self.range.clone()].trim()
     }
 
@@ -60,7 +60,7 @@ impl Label {
 /// what comes right below that if the line is a number and nothing else.
 pub fn sources_of(document: &Document, build: &Build, pointed: &Pointed) -> Vec<SourceSpan> {
     match pointed {
-        Pointed::Link(target) => {
+        Pointed::Link { target, .. } => {
             let Some(line) = document.line_at(target) else { return Vec::new() };
             let found = build.sources_of(&line);
             if !found.is_empty() {
@@ -84,6 +84,8 @@ pub fn sources_of(document: &Document, build: &Build, pointed: &Pointed) -> Vec<
             build.pages.get(*page).and_then(|view| view.source_at(*x, *y)).into_iter().collect()
         }
         Pointed::Passage(span) => build.sources_of(span),
+        // Only papers by others are marked.
+        Pointed::Mark(_) => Vec::new(),
     }
 }
 
@@ -122,7 +124,7 @@ impl Shell {
         if build.detached {
             return session.tell(OLDER);
         }
-        if matches!(pointed, Pointed::Link(target) if target.y.is_none()) {
+        if matches!(pointed, Pointed::Link { target, .. } if target.y.is_none()) {
             return session.tell("This link leads to a page and names no place on it.");
         }
         let found = sources_of(document, build, pointed);
@@ -146,7 +148,7 @@ impl Shell {
     /// The label at a place of a typeset text as it is now, open or not. The
     /// place is followed through the edits. In a file that something else wrote,
     /// all of what has the label has to be there as it was.
-    fn label_now(&self, typeset: &Source, range: Range<usize>) -> Result<Label, String> {
+    pub fn label_now(&self, typeset: &Source, range: Range<usize>) -> Result<Label, String> {
         let kind = Kind::of(&typeset.path);
         let again = |text: &str| markup::carry(kind, &typeset.text, &range, text);
         let (file, text, now) = match self.sources.find(&typeset.path) {
@@ -258,9 +260,15 @@ impl Shell {
         // New pages may come while the menu is open. What is chosen is about these.
         let shown = reader.shown.get_untracked();
         if let Some((pointed, shown)) = pointed.zip(shown) {
-            if let Pointed::Link(target) = pointed {
+            if let Pointed::Link { target, .. } = pointed {
                 let followed = reader.clone();
                 menu = menu.row(format!("Go to page {}", target.page + 1), "", move |_| _ = followed.follow(target));
+            }
+            if self.cites_at(&shown.document, &pointed).is_some() {
+                let (asked, document) = (session.clone(), shown.document.clone());
+                menu = menu.row("Open the paper", "Ctrl+F12", move |shell| {
+                    shell.open_cited_on_page(&asked, &document, &pointed);
+                });
             }
             let (asked, document) = (session.clone(), shown.document.clone());
             menu = menu.row("Find references", "Shift+F12", move |shell| {

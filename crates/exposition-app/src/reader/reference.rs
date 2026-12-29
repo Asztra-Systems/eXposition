@@ -8,9 +8,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use exposition_workspace::files::ContentHash;
 use floem::prelude::*;
 
-use super::{Desk, Document, Reader, view};
+use super::{Desk, Document, Keep, Reader, view};
 use crate::theme;
 use crate::widgets::{Emphasis, button, icon, text};
 
@@ -35,7 +36,7 @@ pub struct Reference {
 }
 
 impl Reference {
-    pub fn open(scope: Scope, desk: Desk, path: &Path) -> Rc<Self> {
+    pub fn open(scope: Scope, desk: Desk, path: &Path, keep: Keep) -> Rc<Self> {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let reference = Rc::new(Self {
             path: path.to_path_buf(),
@@ -45,6 +46,7 @@ impl Reference {
             stamp: Cell::new(None),
             loads: Cell::new(0),
         });
+        reference.reader.keep_marks(keep);
         reference.load();
         reference
     }
@@ -55,33 +57,44 @@ impl Reference {
         self.reader.close();
     }
 
-    /// Read the file, unless it is still what is shown. A version that cannot be
-    /// read, perhaps because it is just being written, changes nothing.
+    /// Look whether the file seems to be another one than was read, and read it then.
+    pub fn look(self: &Rc<Self>) {
+        if self.stamp.get() != stamp(&self.path) && self.path.is_file() {
+            self.load();
+        }
+    }
+
+    /// Read the file. All of it is read each time: a file can be replaced by one of the
+    /// same size and time, and marks belong to its bytes. If these are still what is
+    /// shown, or cannot be read because they are just being written, nothing changes.
     pub fn load(self: &Rc<Self>) {
         self.trouble.set(None);
         let (this, path) = (self.clone(), self.path.clone());
         let load = self.loads.get() + 1;
         self.loads.set(load);
-        let known = self.stamp.get();
-        let read = self.reader.scope.create_sender(move |(now, result): (_, Result<Arc<Document>, String>)| {
+        let known = self.reader.shown.with_untracked(|shown| Some(shown.as_ref()?.document.fingerprint.clone()));
+        let read = self.reader.scope.create_sender(move |(now, result): (_, Result<Option<Arc<Document>>, String>)| {
             if this.loads.get() != load {
                 return;
             }
             match result {
                 Ok(document) => {
                     this.stamp.set(now);
-                    this.reader.bring(document);
+                    if let Some(document) = document {
+                        this.reader.bring(document);
+                    }
                 }
                 Err(reason) => this.trouble.set(Some(reason)),
             }
         });
         std::thread::spawn(move || {
             let now = stamp(&path);
-            if now.is_some() && now == known {
-                return;
-            }
             let bytes = std::fs::read(path).map_err(|error| format!("{error}."));
-            read((now, bytes.and_then(Document::open).map(Arc::new)));
+            let opened = bytes.and_then(|bytes| {
+                let is_same = known.is_some_and(|known| known == ContentHash::of(&bytes).to_string());
+                if is_same { Ok(None) } else { Document::open(bytes).map(|document| Some(Arc::new(document))) }
+            });
+            read((now, opened));
         });
     }
 }

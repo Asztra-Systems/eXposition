@@ -19,9 +19,10 @@ use floem::ui_events::pointer::PointerButton;
 use super::bar;
 use super::drawing::{Scene, reserve_image_space};
 use super::links::{Link, Target};
+use super::margin;
 use super::peek;
-use super::placement::{Fit, Placement};
-use super::{Followed, Panel, Pointed, Pressed, Reader};
+use super::placement::{Fit, Placement, apart};
+use super::{Followed, Marks, Panel, Pointed, Pressed, Reader};
 use crate::theme;
 
 const SELECTION: Color = Color::from_rgba8(0x4d, 0x82, 0xd6, 84);
@@ -45,9 +46,21 @@ enum Side {
 
 #[derive(Clone)]
 enum Press {
-    Text { from: Option<PagePoint>, start: Point, at: Point, link: Option<(Target, usize, Point)>, moved: bool },
-    Pan { last: Point },
-    Bar { side: Side, grip: f64 },
+    /// `from` is where on a page it began. The text there may be read later.
+    Text {
+        from: Option<(usize, f64, f64)>,
+        start: Point,
+        at: Point,
+        link: Option<(Target, usize, Point)>,
+        moved: bool,
+    },
+    Pan {
+        last: Point,
+    },
+    Bar {
+        side: Side,
+        grip: f64,
+    },
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -56,6 +69,8 @@ enum Under {
     Nothing,
     Text,
     Link(usize, Link),
+    /// The sign of a mark.
+    Sign,
     Bar(Side),
     Margin,
 }
@@ -121,6 +136,7 @@ impl Surface {
             cx.fill(&page, Color::WHITE, 0.0);
             shown.pictures.paint(cx, &scene, index, offset, &mut painted);
             let place = |r: &PageRect| placement.rect_on_sheet(index, r.x0, r.y0, r.x1, r.y1) - offset.to_vec2();
+            margin::paint(cx, reader, index, page, placement.scale, &place);
             let lines = |span: &PageSpan| shown.document.span_rects(span, index).iter().map(place).collect::<Vec<_>>();
             if let Under::Link(on, link) = &under
                 && *on == index
@@ -148,8 +164,9 @@ impl Surface {
                     cx.fill(&rect.inflate(1.0, 1.0).to_rounded_rect(2.0), color, 0.0);
                 }
             }
-            for rect in selection.iter().flat_map(lines) {
-                cx.fill(&rect.inflate(1.0, 1.0), SELECTION, 0.0);
+            let chosen = selection.iter().flat_map(lines).map(|rect| rect.inflate(1.0, 1.0));
+            for rect in apart(chosen, pixels_per_unit()) {
+                cx.fill(&rect, SELECTION, 0.0);
             }
         }
         self.paint_bars(cx, &placement, offset, &under);
@@ -203,6 +220,9 @@ impl Surface {
             return Under::Bar(Side::Bottom);
         }
         let Some((page, x, y)) = placement.to_page(at + offset.to_vec2()) else { return Under::Nothing };
+        if reader.is_on_sign(at) {
+            return Under::Sign;
+        }
         if let Some(link) = shown.document.link_at(page, x, y) {
             return Under::Link(page, link.clone());
         }
@@ -229,6 +249,8 @@ impl Surface {
         reader.touch();
         reader.panel.set(None);
         reader.close_peek();
+        // One that cannot be saved stays, and says so.
+        let _ = reader.marks().map(|marks| marks.close_card());
         match button {
             Some(PointerButton::X1) => {
                 reader.go_back();
@@ -267,11 +289,11 @@ impl Surface {
         reader.clear_selection();
         let shown = reader.shown.get_untracked();
         self.remember_press(at);
-        let link = self.on_page(at).zip(shown).and_then(|((page, x, y), shown)| {
+        let link = self.on_page(at).zip(shown).filter(|_| under != Under::Sign).and_then(|((page, x, y), shown)| {
             let link = shown.document.link_at(page, x, y)?;
             Some((link.target, page, Point::new(x, y)))
         });
-        self.press.replace(Some(Press::Text { from: self.text_point(at), start: at, at, link, moved: false }));
+        self.press.replace(Some(Press::Text { from: self.on_page(at), start: at, at, link, moved: false }));
         true
     }
 
@@ -280,7 +302,8 @@ impl Surface {
         let reader = &self.reader;
         let under = self.look(at);
         let pointed = match (&under, self.on_page(at)) {
-            (Under::Link(_, link), _) => Some(Pointed::Link(link.target)),
+            (Under::Link(_, link), Some((page, x, y))) => Some(Pointed::Link { target: link.target, page, x, y }),
+            (_, Some(_)) if let Some(mark) = reader.mark_at(at) => Some(Pointed::Mark(mark)),
             (Under::Text, Some((page, x, y))) => Some(Pointed::Text { page, x, y }),
             (Under::Bar(_), _) => return,
             _ => None,
@@ -384,7 +407,9 @@ impl Surface {
         }
     }
 
-    fn select_to(&self, from: Option<PagePoint>, at: Point) {
+    fn select_to(&self, from: Option<(usize, f64, f64)>, at: Point) {
+        let from = from.zip(self.reader.shown.get_untracked());
+        let from = from.and_then(|((page, x, y), shown)| shown.document.point_at(page, x, y));
         let (Some(from), Some(to)) = (from, self.text_point(at)) else { return };
         let span = Some(PageSpan::between(from, to)).filter(|span| !span.is_empty());
         if span != self.reader.selection.get_untracked() {
@@ -424,6 +449,8 @@ impl Surface {
             let has_left = reader.follow(target);
             let document = document.unwrap_or_default();
             reader.followed.replace(Some(Followed { when: Instant::now(), document, page, at, has_left }));
+        } else if let Some(mark) = reader.mark_at(at) {
+            reader.open_note(mark, true);
         }
         self.hover(at);
     }
@@ -452,7 +479,7 @@ impl Surface {
         }
         match self.under.get() {
             Under::Text => CursorStyle::Text,
-            Under::Link(..) => CursorStyle::Pointer,
+            Under::Link(..) | Under::Sign => CursorStyle::Pointer,
             _ => CursorStyle::Default,
         }
     }
@@ -478,6 +505,8 @@ impl Reader {
             self.focus();
         } else if self.close_peek() {
             // The pages have the keyboard already, or a text that is being written.
+        } else if self.marks().is_some_and(|marks| marks.card.with_untracked(Option::is_some)) {
+            self.close_note();
         } else if self.find.is_open.get_untracked() {
             self.close_find();
         } else if self.is_full() {
@@ -543,11 +572,17 @@ impl Reader {
             Key::Named(NamedKey::F3) => self.find_next(!shift),
             Key::Named(NamedKey::F11) => self.toggle_full(),
             Key::Named(NamedKey::F12) if shift && !typing && self.host().reveals() => self.ask_for_references(),
+            Key::Named(NamedKey::F12) if ctrl && self.host().reveals() => self.open_cited(),
             Key::Character(c) if ctrl && !alt => match c.to_lowercase().as_str() {
                 "f" => self.open_find(),
                 "g" => self.page_asked.set(true),
                 "l" if !typing => self.choose_link(!shift),
                 "o" if shift => self.toggle_panel(Panel::Contents),
+                "b" if shift && self.marks().is_some() => self.open_marks(),
+                "n" if shift && !typing && self.marks().is_some() => self.write_note(),
+                "h" if !shift && !typing && self.marks().is_some() => self.highlight(false),
+                "d" if !shift && !typing && self.marks().is_some() => self.bookmark(),
+                "z" if !shift && !typing => return self.marks().is_some_and(Marks::undo),
                 "+" | "=" => self.zoom_step(true),
                 "-" | "_" => self.zoom_step(false),
                 "0" => self.set_fit(Fit::Page),
@@ -623,7 +658,7 @@ pub fn full_view(reader: &Rc<Reader>) -> impl IntoView + use<> {
 }
 
 /// How many pixels of the screen one unit of the layout has.
-fn pixels_per_unit() -> f64 {
+pub fn pixels_per_unit() -> f64 {
     let window = Window::current();
     window.scale_factor() * window.scale()
 }
@@ -736,8 +771,9 @@ fn surface(reader: &Rc<Reader>, is_full: bool) -> (impl IntoView + use<>, RwSign
     });
     let keys = reader.clone();
     let view = Stack::new()
-        .children((canvas, bar::find_bar(reader, is_full), peek::view(reader, is_full), peek::message(reader)))
-        .children((bar::menu(reader, is_full), bar::contents(reader, is_full)))
+        .children((canvas, bar::find_bar(reader, is_full), margin::notice(reader)))
+        .children((margin::note(reader, is_full), peek::view(reader, is_full), peek::message(reader)))
+        .children((bar::menu(reader, is_full), bar::contents(reader, is_full), margin::list(reader, is_full)))
         .on_event(listener::KeyDown, move |cx, e| keys.on_key(cx, &e.event))
         .style(|s| s.size_full().min_width(0.0).min_height(0.0));
     (view, near_top)

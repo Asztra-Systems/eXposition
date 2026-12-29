@@ -348,6 +348,11 @@ impl Writing {
         self.menu.with_untracked(|menu| menu.as_ref().map(names).unwrap_or_default())
     }
 
+    #[cfg(test)]
+    pub fn told(&self) -> Option<String> {
+        self.card.with_untracked(|card| card.as_ref().map(|card| card.text.clone()))
+    }
+
     /// Whoever has the window answers for the project.
     pub fn work_for(&self, shell: &Rc<Shell>) {
         self.shell.replace(Rc::downgrade(shell));

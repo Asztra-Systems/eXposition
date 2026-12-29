@@ -348,7 +348,7 @@ impl Reader {
         self.look_through(page, link, Some(number));
     }
 
-    fn say(self: &Rc<Self>, text: &'static str) {
+    pub(super) fn say(self: &Rc<Self>, text: &'static str) {
         let said = self.peek.said;
         said.set(Some(text));
         Timer::after(SAYING, move || said.set(None));
@@ -365,13 +365,28 @@ impl Reader {
         }
     }
 
+    /// The link that is looked at, or else the selected text.
+    fn pointed_at(&self) -> Option<Pointed> {
+        let shown = || self.peek.card.with_untracked(|card| card.as_ref().map(|card| (card.page, card.link.clone())));
+        let link = Effect::untrack(|| self.chosen_link()).or_else(shown);
+        let passage = self.selection.get_untracked().filter(|span| !span.is_empty());
+        link.and_then(|(page, link)| link.pointed(page)).or(passage.map(Pointed::Passage))
+    }
+
+    /// Open the paper that is cited by the link that is looked at, or in the selection.
+    pub(super) fn open_cited(self: &Rc<Self>) {
+        let pointed = self.pointed_at();
+        self.close_peek();
+        match pointed.zip(self.shown.get_untracked()) {
+            Some((pointed, shown)) => self.host().open_cited(&shown.document, &pointed),
+            None => self.say("Choose a citation with Ctrl+L, or select it first"),
+        }
+    }
+
     /// Look for what refers to the place of the link that is looked at, or else to
     /// what the selected text is in.
     pub(super) fn ask_for_references(self: &Rc<Self>) {
-        let chosen = Effect::untrack(|| self.chosen_link()).map(|(_, link)| link);
-        let link = chosen.or_else(|| self.peek.card.with_untracked(|card| card.as_ref().map(|card| card.link.clone())));
-        let passage = self.selection.get_untracked().filter(|span| !span.is_empty());
-        let pointed = link.map(|link| Pointed::Link(link.target)).or(passage.map(Pointed::Passage));
+        let pointed = self.pointed_at();
         self.close_peek();
         match pointed {
             Some(pointed) => {
@@ -396,6 +411,7 @@ impl Reader {
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) if !ctrl && !alt => self.choose_link(false),
             Key::Named(NamedKey::Enter) => self.follow_peek(),
             Key::Named(NamedKey::F12) if shift && self.host().reveals() => self.ask_for_references(),
+            Key::Named(NamedKey::F12) if ctrl && self.host().reveals() => self.open_cited(),
             Key::Character(c) if ctrl && !alt && c.eq_ignore_ascii_case("l") => self.choose_link(!shift),
             _ => {
                 // Escape has nothing else to do now.
@@ -513,6 +529,12 @@ fn rows(reader: &Rc<Reader>, card: &Card) -> Vec<AnyView> {
         let asked = reader.clone();
         button(None, || "Find references".into(), Emphasis::Quiet, || true, move || asked.ask_for_references())
     });
+    let cited = card.link.pointed(card.page).zip(reader.shown.get_untracked());
+    let cited = cited.is_some_and(|(pointed, shown)| reader.host().is_citation(&shown.document, &pointed));
+    let open = cited.then(|| {
+        let asked = reader.clone();
+        button(None, || "Open the paper".into(), Emphasis::Quiet, || true, move || asked.open_cited())
+    });
     let foot = Stack::horizontal()
         .children((
             text(move || format!("Page {page}")).style(|s| s.color(theme::text()).font_size(12.0)),
@@ -521,6 +543,7 @@ fn rows(reader: &Rc<Reader>, card: &Card) -> Vec<AnyView> {
             spacer(),
         ))
         .children(maybe(refer))
+        .children(maybe(open))
         .children((go,))
         .style(|s| {
             s.width_full()

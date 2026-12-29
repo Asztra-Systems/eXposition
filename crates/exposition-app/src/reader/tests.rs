@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use exposition_workspace::research::library;
+use exposition_workspace::state::State;
 use floem::headless::HeadlessHarness;
 use floem::ui_events::keyboard::{Code, Modifiers};
 
@@ -692,7 +694,11 @@ fn a_path_is_only_read() {
     let before = fs::read_dir(&test.folder).unwrap().count();
     let desk = test.reader().desk.clone();
     let scope = test.reader().scope;
-    let reference = reference::Reference::open(scope, desk, Path::new(&path));
+    let reference = {
+        let state = State::open(&test.folder.join("state")).unwrap();
+        let keep = Keep { state, scope: library::Scope::default() };
+        reference::Reference::open(scope, desk, Path::new(&path), keep)
+    };
     let mut test = test;
     // It has no view, so nothing is drawn.
     test.wait_until(|| reference.reader.shown.with_untracked(Option::is_some));
@@ -714,9 +720,9 @@ fn a_path_is_only_read() {
     std::thread::sleep(Duration::from_millis(60));
     test.settle();
     assert!(Arc::ptr_eq(&second, &shown()), "what cannot be read changes nothing");
-    let kept =
-        fs::read_dir(&test.folder).unwrap().filter(|entry| entry.as_ref().unwrap().file_name() != "reading.json");
-    assert!(kept.count() <= before);
+    let kept = fs::read_dir(&test.folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let own = ["reading.json", "state"];
+    assert!(kept.filter(|name| !own.contains(&name.as_str())).count() <= before);
 }
 
 #[test]

@@ -143,12 +143,12 @@ pub fn tokens(line: &str, printed: &Range<usize>) -> Vec<(Range<usize>, Token)> 
 }
 
 /// How many letters of a command there are at the start of `rest`.
-fn letters(rest: &str) -> usize {
+pub(crate) fn letters(rest: &str) -> usize {
     rest.bytes().take_while(|b| b.is_ascii_alphabetic() || *b == b'@').count()
 }
 
 /// Where the text printed by `\verb` ends, which starts at `at`.
-fn verb(line: &str, at: usize) -> Option<usize> {
+pub(crate) fn verb(line: &str, at: usize) -> Option<usize> {
     let rest = &line[at..];
     let star = usize::from(rest.starts_with('*'));
     let mark = rest[star..].chars().next().filter(|c| !c.is_alphabetic() && !c.is_whitespace())?;

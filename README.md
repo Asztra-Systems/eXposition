@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So are papers in Typst, whose pages follow every letter. So is help with writing: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. Some of this needs TexLab or Tinymist, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So are papers in Typst, whose pages follow every letter. So is help with writing: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. So are the papers you refer to: a citation leads to its PDF, where you highlight and write notes, and a paper is added to the bibliography by its DOI or arXiv number. Some of this needs TexLab or Tinymist, which you install yourself. So is Lean: goals, messages, completions and definitions come from the language server of your own project. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -52,9 +52,11 @@ It contains the compiler, so this takes some two minutes, and is needed again on
 
 Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
 
-Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the earlier versions of your projects, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder. To remove only the earlier versions, of all projects, quit and delete `history.db` and the files whose names begin with it.
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the earlier versions of your projects, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, your highlights and notes on PDFs with the links from citations to them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder. To remove only the earlier versions, of all projects, quit and delete `history.db` and the files whose names begin with it. To remove only the highlights, notes and links, of all projects, do the same with `references.db`. They are nowhere else, not even in the PDFs.
 
 eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read. Typst runs no programs and reads nothing outside the project except packages and fonts.
+
+eXposition uses the internet for one thing: when you press **Look up** to add a paper, it sends the DOI or arXiv number to Crossref, DataCite or arXiv, and nothing else. This can be switched off in Settings, under **Research**.
 
 ## Write a paper of several files
 
@@ -107,6 +109,18 @@ In a paper with `hyperref` and a few references:
 4. Right-click a formula on the page and choose **Find this formula**. It is found also where it is typed with other spaces or braces.
 
 [What it does](docs/functionality.md#finding-mathematics-in-a-paper) says what counts as the same formula.
+
+## Cite and annotate
+
+In a LaTeX or Typst paper with a bibliography, and the PDF of something it cites:
+
+1. Put the caret into a citation and press Ctrl+F12. The first time, choose the PDF. It opens beside your text, and from now on this citation leads there.
+2. Drag across a proof and press Ctrl+Shift+N. The passage is highlighted, and you can write. Escape closes the note, which is saved.
+3. Click the arrow at the right end of the tabs. You are back where you were writing. Ctrl+F12 opens the paper again at the page you left.
+4. Press Ctrl+Shift+C where you want to cite something else, and type an author, a word of the title or a year. Enter writes the citation.
+5. For a paper that is not in your bibliography, type its DOI or arXiv number there instead, such as `arXiv:math/0211159`. You see the entry and the file it goes into before anything is written. **Add and cite** does both, and Ctrl+Z takes back one at a time.
+
+The PDF stays as it is, to the byte. [What it does](docs/functionality.md#papers-you-refer-to) says what happens when it is replaced by another version.
 
 ## Try the demo
 
@@ -201,7 +215,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 |---|---|
 | `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
-| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
+| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
 | `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 380 crates are not built or linked with them. |
 
 ```

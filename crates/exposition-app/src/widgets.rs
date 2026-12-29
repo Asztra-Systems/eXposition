@@ -3,9 +3,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use floem::event::{EventPropagation, Phase};
+use floem::event::{Event, EventPropagation, Phase, Phases, RouteKind};
 use floem::prelude::*;
 use floem::style::CursorStyle;
+use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
 
 use crate::theme::{self, StyleExt, Tone};
@@ -23,6 +24,7 @@ icons! {
     ARROW_RIGHT = "arrow-right",
     ARROW_UP = "arrow-up",
     BOOK_OPEN = "book-open",
+    BOOKMARK = "bookmark",
     BOT = "bot",
     CHECK = "check",
     CHEVRON_DOWN = "chevron-down",
@@ -37,6 +39,7 @@ icons! {
     FOLDER = "folder",
     FOLDER_OPEN = "folder-open",
     FOLDER_PLUS = "folder-plus",
+    HIGHLIGHTER = "highlighter",
     HISTORY = "history",
     INFO = "info",
     LINK = "link",
@@ -44,6 +47,7 @@ icons! {
     MAXIMIZE = "maximize-2",
     MINIMIZE = "minimize-2",
     MINUS = "minus",
+    NOTE = "note",
     PANEL_BOTTOM = "panel-bottom",
     PANEL_LEFT = "panel-left",
     PANEL_RIGHT = "panel-right",
@@ -56,6 +60,7 @@ icons! {
     SETTINGS = "settings",
     SQUARE = "square",
     TEXT_SELECT = "text-select",
+    TRASH = "trash-2",
     UNDO = "undo-2",
     WARNING = "triangle-alert",
     X = "x",
@@ -131,6 +136,45 @@ pub fn with_live_tip(control: impl IntoView + 'static, tip: impl Fn() -> String 
 thread_local! {
     /// The text that has the caret.
     static CARET: Cell<Option<ViewId>> = const { Cell::new(None) };
+}
+
+thread_local! {
+    /// While Enter or the space bar is held: the view that had the focus when it went down,
+    /// if the key was meant for that view.
+    static HELD: Cell<Option<Option<ViewId>>> = const { Cell::new(None) };
+}
+
+/// Note where a key went down that clicks a button when it comes up. Floem clicks what
+/// has the focus by then, which can be a dialog that the same key has just opened.
+pub fn key_went_down(focused: Option<ViewId>) {
+    HELD.set(Some(focused));
+}
+
+/// The key is up. The click it makes comes right after.
+pub fn key_came_up() {
+    Timer::next_frame(|| HELD.set(None));
+}
+
+/// A click that follows is that of the pointer.
+pub fn pointer_went_down() {
+    HELD.set(None);
+}
+
+/// Give a field the keyboard once it is there, with the caret behind what is in it already.
+/// Floem leaves that before it.
+pub fn begin_behind(field: ViewId) {
+    let pressed = KeyboardEvent { key: Key::Named(NamedKey::End), ..KeyboardEvent::default() };
+    let route = RouteKind::Directed { target: field.element_id(), phases: Phases::TARGET };
+    Timer::next_frame(move || {
+        field.request_focus();
+        // Only a field that has the keyboard takes a key.
+        Timer::next_frame(move || field.route_event(Event::Key(pressed.into()), route));
+    });
+}
+
+/// Whether a click on a button is not that of a key that was pressed elsewhere.
+pub fn is_meant_for(button: ViewId) -> bool {
+    HELD.get().is_none_or(|pressed| pressed == Some(button))
 }
 
 /// Whether a text that is being written has the caret.
@@ -275,15 +319,16 @@ impl<T: Clone + 'static> VirtualVector<T> for Rows<T> {
 
 /// One of a few choices beside each other.
 pub fn segment(
-    label: &'static str,
+    label: impl Into<String>,
     is_chosen: impl Fn() -> bool + Copy + 'static,
     choose: impl Fn() + 'static,
 ) -> impl IntoView {
+    let label = label.into();
     press_button()
-        .children(Label::new(label))
+        .children(Label::new(label.clone()))
         .on_click(move |_| choose())
         .semantics(move |node| {
-            node.set_label(if is_chosen() { format!("{label}, chosen") } else { label.to_owned() });
+            node.set_label(if is_chosen() { format!("{label}, chosen") } else { label.clone() });
         })
         .style(move |s| {
             s.height(24.0)

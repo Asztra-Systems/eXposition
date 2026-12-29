@@ -134,9 +134,53 @@ impl PageView {
         glyphs.min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))).map(|(index, _)| index)
     }
 
+    /// The glyph that a point beside the text means. The end of a proof is often a short
+    /// line, and then the next column is nearer than the last word of its own.
+    fn nearest_in_column(&self, x: f64, y: f64) -> Option<usize> {
+        let size = self.glyphs()[self.nearest(x, y)?].size;
+        // The more lines leave the same space blank, the surer it is one between columns.
+        // Where a heading or a wide formula is near, only the closest lines tell.
+        let reaches = [40.0, 20.0, 10.0, 5.0, 2.0];
+        let (from, to) = reaches.iter().find_map(|lines| self.column_at(x, y, lines * size, 0.8 * size))?;
+        let glyphs = self.glyphs().iter().enumerate();
+        let distance = |glyph: &PageGlyph| {
+            let rect = &glyph.bbox;
+            let dx = (rect.x0 - x).max(x - rect.x1).max(0.0);
+            let dy = (rect.y0 - y).max(y - rect.y1).max(0.0);
+            dx * dx + 2500.0 * dy * dy
+        };
+        glyphs
+            .filter(|(_, glyph)| (from..to).contains(&glyph.bbox.center().0))
+            .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+            .map(|(index, _)| index)
+    }
+
+    /// From where to where the column at a point goes, if the lines within `reach` of it
+    /// leave a space of at least `narrowest` blank from top to bottom.
+    fn column_at(&self, x: f64, y: f64, reach: f64, narrowest: f64) -> Option<(f64, f64)> {
+        let near =
+            self.glyphs().iter().map(|glyph| &glyph.bbox).filter(|rect| rect.y1 > y - reach && rect.y0 < y + reach);
+        let mut taken: Vec<(f64, f64)> = near.map(|rect| (rect.x0, rect.x1)).collect();
+        taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut gaps = Vec::new();
+        let mut end = taken.first()?.1;
+        for (from, to) in taken {
+            if from - end >= narrowest {
+                gaps.push((end + from) / 2.0);
+            }
+            end = end.max(to);
+        }
+        let from = gaps.iter().rfind(|gap| **gap <= x).copied();
+        let to = gaps.iter().find(|gap| **gap > x).copied();
+        (!gaps.is_empty()).then(|| (from.unwrap_or(f64::NEG_INFINITY), to.unwrap_or(f64::INFINITY)))
+    }
+
     /// The slot nearest to a point.
     pub fn slot_at(&self, x: f64, y: f64) -> Option<usize> {
-        let index = self.nearest(x, y)?;
+        let mut index = self.nearest(x, y)?;
+        if self.glyphs()[index].bbox.distance_sq(x, y) > 0.0 {
+            index = self.nearest_in_column(x, y).unwrap_or(index);
+        }
         let glyph = &self.glyphs()[index];
         Some(if x > glyph.origin_x + glyph.advance / 2.0 { index + 1 } else { index })
     }
@@ -199,15 +243,59 @@ impl PageView {
         apart || (b.origin_x < a.origin_x - 2.0 * size && (b.origin_y - a.origin_y).abs() > 0.4 * size)
     }
 
-    /// The rectangles that cover the glyphs in `slots`, one per line.
+    /// Whether what lies between two glyphs of a line is the space between two columns,
+    /// which no line above or below it reaches into. A wide space within a line is not.
+    fn is_gutter(&self, index: usize, next: usize) -> bool {
+        const NARROWEST: f64 = 0.8;
+        let (a, b) = (&self.glyphs()[index], &self.glyphs()[next]);
+        let (from, to, size) = (a.bbox.x1, b.bbox.x0, a.size.max(b.size));
+        if to - from < NARROWEST * size {
+            return false;
+        }
+        let (top, bottom) = (a.bbox.y0.min(b.bbox.y0) - 1.5 * size, a.bbox.y1.max(b.bbox.y1) + 1.5 * size);
+        let is_between = |glyph: &PageGlyph| {
+            let rect = &glyph.bbox;
+            rect.x1 > from + 0.1 && rect.x0 < to - 0.1 && rect.y1 > top && rect.y0 < bottom
+        };
+        !self.glyphs().iter().any(is_between)
+    }
+
+    /// What is to be coloured for a glyph. A large integral, sum or bracket of TeX hangs
+    /// below its origin, so its usual box is above it. Its outline says where it is.
+    /// The second value says whether this is such a glyph.
+    fn body(&self, index: usize) -> (PageRect, bool) {
+        const ROOM: f64 = 0.3;
+        let PageGlyph { bbox, ink, size, .. } = &self.glyphs()[index];
+        match ink {
+            Some(ink) if ink.y0 < bbox.y0 - ROOM * size || ink.y1 > bbox.y1 + ROOM * size => {
+                (PageRect::new(bbox.x0.min(ink.x0), ink.y0, bbox.x1.max(ink.x1), ink.y1), true)
+            }
+            _ => (*bbox, false),
+        }
+    }
+
+    /// Whether glyph `next` is on the line of glyph `index`, for what is coloured.
+    fn goes_on(&self, index: usize, next: usize) -> bool {
+        let (a, b) = (&self.glyphs()[index], &self.glyphs()[next]);
+        let ((one, is_large), (other, is_next_large)) = (self.body(index), self.body(next));
+        if !is_large && !is_next_large {
+            return !self.breaks_line(index, next) && !self.is_gutter(index, next);
+        }
+        let size = a.size.max(b.size);
+        // The line above may reach a little into a large sign.
+        let shared = one.y1.min(other.y1) - one.y0.max(other.y0);
+        shared > 0.3 * size && b.origin_x > a.origin_x - 2.0 * size && !self.is_gutter(index, next)
+    }
+
+    /// The rectangles that cover the glyphs in `slots`, one per line of a column.
     pub fn line_rects(&self, slots: Range<usize>) -> Vec<PageRect> {
         let mut rects: Vec<PageRect> = Vec::new();
         let mut previous: Option<usize> = None;
         for index in slots {
-            let glyph = &self.glyphs()[index];
+            let body = self.body(index).0;
             match (previous, rects.last_mut()) {
-                (Some(p), Some(rect)) if !self.breaks_line(p, index) => *rect = rect.union(&glyph.bbox),
-                _ => rects.push(glyph.bbox),
+                (Some(p), Some(rect)) if self.goes_on(p, index) => *rect = rect.union(&body),
+                _ => rects.push(body),
             }
             previous = Some(index);
         }
@@ -410,5 +498,98 @@ impl Build {
     /// The index of a file among the sources.
     pub fn file_of(&self, path: &Path) -> Option<usize> {
         self.sources.iter().position(|source| source.path == path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page of glyphs of ten points, six wide, set line by line, one column after the
+    /// other. Each column is the lines and where it begins.
+    fn page(columns: &[(f64, &[&str])]) -> PageView {
+        let mut glyphs = Vec::new();
+        for (left, lines) in columns {
+            for (row, line) in lines.iter().enumerate() {
+                for (at, char) in line.chars().enumerate().filter(|(_, char)| *char != ' ') {
+                    let (x, y) = (left + 6.0 * at as f64, 100.0 + 12.0 * row as f64);
+                    glyphs.push(PageGlyph {
+                        index: glyphs.len() as u32,
+                        text: Some(char.to_string()),
+                        char_code: 0,
+                        font: 1,
+                        size: 10.0,
+                        origin_x: x,
+                        origin_y: y,
+                        advance: 6.0,
+                        bbox: PageRect::new(x, y - 7.5, x + 6.0, y + 2.5),
+                        ink: None,
+                    });
+                }
+            }
+        }
+        let targets = glyphs.iter().map(|_| GlyphTarget::Unmapped { reason: UnmappedReason::Generated }).collect();
+        PageView::new((612.0, 792.0), PageMapping { page: 0, glyphs, targets, stats: Default::default() })
+    }
+
+    /// Sixty points wide each, ten apart. The first one ends with a short line.
+    const LEFT: &[&str] = &["The image", "of a set", "that is not", "large. A", "norm."];
+    const RIGHT: &[&str] = &["Under the", "assumption", "there is a", "bound for", "all of it", "and more."];
+
+    fn text(page: &PageView, from: (f64, f64), to: (f64, f64)) -> String {
+        let (from, to) = (page.slot_at(from.0, from.1).unwrap(), page.slot_at(to.0, to.1).unwrap());
+        let mut out = String::new();
+        page.text(from.min(to)..from.max(to), &mut out);
+        out
+    }
+
+    #[test]
+    fn a_point_beside_a_short_line_stays_in_its_column() {
+        let page = page(&[(72.0, LEFT), (148.0, RIGHT)]);
+        // Behind "norm.", much nearer to the other column. Then below it, where the first
+        // column is blank and the other one goes on.
+        for end in [(137.0, 146.0), (137.0, 159.0), (100.0, 240.0)] {
+            assert_eq!(text(&page, (72.0, 124.0), end), "that is not large. A norm.", "{end:?}");
+        }
+        assert_eq!(text(&page, (149.0, 148.0), (300.0, 158.0)), "all of it and more.");
+    }
+
+    #[test]
+    fn a_selection_covers_the_lines_of_its_columns_and_not_what_is_between() {
+        let page = page(&[(72.0, LEFT), (148.0, RIGHT)]);
+        let slots = page.slot_at(72.0, 146.0).unwrap()..page.slot_at(205.0, 98.0).unwrap();
+        let rects = page.line_rects(slots);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        // Also where a line of one column is followed by one of the same height in the other.
+        let level = self::page(&[(72.0, &["that"]), (148.0, &["there"])]);
+        assert_eq!(level.line_rects(0..9).len(), 2);
+    }
+
+    #[test]
+    fn a_wide_space_in_a_line_is_no_gutter() {
+        let page = page(&[(72.0, &["a      b", "between them", "a      b"])]);
+        let line = page.slot_at(72.0, 124.0).unwrap();
+        assert_eq!(page.line_rects(line..line + 2).len(), 1);
+        assert_eq!(page.slot_at(76.0, 124.0), Some(line + 1));
+    }
+
+    /// As in `F = 2 ∫ f dm` with the integral of TeX's font for large signs, whose origin
+    /// is at its top.
+    #[test]
+    fn a_large_sign_is_covered_where_it_is() {
+        let mut page = page(&[(72.0, &["we get", "F=2 S fdm", "and more"])]);
+        let sign = page.glyphs().iter().position(|glyph| glyph.text.as_deref() == Some("S")).unwrap();
+        let Leaves::Read(mapping) = &mut page.glyphs else { panic!("it was just made") };
+        let glyph = &mut mapping.glyphs[sign];
+        glyph.origin_y -= 13.6;
+        (glyph.bbox.y0, glyph.bbox.y1) = (glyph.bbox.y0 - 13.6, glyph.bbox.y1 - 13.6);
+        glyph.ink = Some(PageRect::new(glyph.bbox.x0, 99.5, glyph.bbox.x1 + 4.0, 121.0));
+        let rects = page.line_rects(0..page.glyphs().len());
+        assert_eq!(rects.len(), 3, "{rects:?}");
+        assert_eq!((rects[0].y0, rects[0].y1), (92.5, 102.5));
+        assert_eq!((rects[1].x0, rects[1].y0, rects[1].y1), (72.0, 99.5, 121.0));
+        assert_eq!((rects[2].y0, rects[2].y1), (116.5, 126.5));
+        // Alone it is covered too.
+        assert_eq!(page.line_rects(sign..sign + 1)[0].y1, 121.0);
     }
 }

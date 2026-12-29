@@ -130,6 +130,11 @@ impl Hit {
         Self { id, sort, label: None, is_definition: false, group: None, place, found, excerpt, file, note, depth }
     }
 
+    /// Say this instead of the line it is in.
+    pub fn reading(self, excerpt: String) -> Self {
+        Self { excerpt, ..self }
+    }
+
     pub fn defining(self, is_definition: bool) -> Self {
         Self { is_definition, ..self }
     }

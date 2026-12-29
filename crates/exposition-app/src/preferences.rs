@@ -135,6 +135,15 @@ impl Preferences {
         self.set("look", Look { appearance, code_size });
     }
 
+    /// Whether papers are looked up when the researcher asks for it.
+    pub fn lookups(&self) -> bool {
+        self.part("lookups").unwrap_or(true)
+    }
+
+    pub fn set_lookups(&self, are_allowed: bool) {
+        self.set("lookups", are_allowed);
+    }
+
     pub fn window(&self) -> Option<WindowPlace> {
         let place: WindowPlace = self.part("window")?;
         let (width, height) = (place.width.max(LEAST.0), place.height.max(LEAST.1));

@@ -46,6 +46,12 @@ struct Closed {
     front: Option<PathBuf>,
 }
 
+/// Why a paper with a note that cannot be saved has to stay as it is.
+fn unsaved_note(open: &Open) -> Option<String> {
+    let paper = open.references.iter().find(|one| !one.reader.settle_notes())?;
+    Some(format!("A note on {} could not be saved, so nothing was changed.", paper.name))
+}
+
 impl Shell {
     pub fn new_file(self: &Rc<Self>) {
         let Some(place) = self.tree.place() else { return };
@@ -193,6 +199,9 @@ impl Shell {
         if let Err(reason) = self.settle(kept.iter().map(|one| &one.file).chain(open.files())) {
             return refuse(reason);
         }
+        if let Some(reason) = unsaved_note(&open) {
+            return refuse(reason);
+        }
         // Their new paths, as they will be known once they are there.
         let real = std::fs::canonicalize(folder).map_or_else(|_| to.clone(), |folder| folder.join(name));
         let reserved: Result<Vec<_>, _> =
@@ -223,6 +232,7 @@ impl Shell {
                 return refuse(error.to_string());
             }
         };
+        self.notes_follow(path, &to);
         let is_folder = to.is_dir();
         Effect::batch(|| {
             self.tree.naming.set(None);
@@ -310,7 +320,7 @@ impl Shell {
                 let path = moved_path(path, from, to);
                 match (Kind::of(&path), left) {
                     (Kind::Lean, _) => _ = self.lean.open(&path),
-                    (Kind::Pdf, _) => self.open_reference(&path),
+                    (Kind::Pdf, _) => self.bring_reference(&path),
                     (kind, Some(left)) if kind.is_source() => match self.sources.load(&path, false) {
                         Ok(source) => {
                             source.start_at(*left);
@@ -331,7 +341,7 @@ impl Shell {
         });
     }
 
-    fn is_open(&self, path: &Path) -> bool {
+    pub fn is_open(&self, path: &Path) -> bool {
         self.sources.find(path).is_some()
             || self.lean.files.with_untracked(|all| all.iter().any(|one| one.file.path() == path))
             || self.references.with_untracked(|all| all.iter().any(|one| one.path == path))
@@ -367,7 +377,7 @@ impl Shell {
         }
         // All of it stays open until the file is gone, with its history.
         let open = self.open_below(path);
-        if let Err(reason) = self.settle(open.files()) {
+        if let Some(reason) = self.settle(open.files()).err().or_else(|| unsaved_note(&open)) {
             return self.trouble.set(Some(reason));
         }
         let own: Vec<PathBuf> = open.files().map(|file| file.path()).collect();

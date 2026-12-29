@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use exposition_workspace::language::Program;
 use exposition_workspace::project::{self, Kind};
+use exposition_workspace::research::fetch::Registers;
+use exposition_workspace::research::shelf;
 use exposition_workspace::state::State;
 use exposition_workspace::tex::Effort;
 use floem::context::EventCx;
@@ -41,10 +43,10 @@ use crate::source::SourceView;
 use crate::sources::Sources;
 use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
-use crate::wayfinding::Trail;
+use crate::wayfinding::{Trail, Ways};
 use crate::widgets::{
-    Axis, file_icon, has_caret, icon, icon_button, icon_of, maybe, notice, press_button, spacer, splitter, text,
-    with_live_tip,
+    Axis, file_icon, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, maybe, notice,
+    pointer_went_down, press_button, spacer, splitter, text, with_live_tip,
 };
 use crate::{demo, explorer, infoview, lean_editor, lemma, manuscript, menu, past_view, settings, source, start};
 
@@ -90,9 +92,17 @@ pub struct Shell {
     pub texlab: Rc<Names>,
     pub tinymist: Rc<Names>,
     pub trail: RefCell<Trail>,
+    pub ways: RwSignal<Ways>,
+    /// The bibliographies that were read.
+    pub works: shelf::Known,
+    pub registers: std::cell::OnceCell<Arc<Registers>>,
+    /// Whether a public register may be asked about a paper.
+    pub lookups: RwSignal<bool>,
     pub finder: Rc<Finder>,
     /// Counts what was asked about names, so that a late answer is known.
     pub asking: Cell<u64>,
+    /// Counts the PDFs that were chosen for an entry. The last one counts.
+    pub choosing: Cell<u64>,
     /// The PDFs that are open for reading.
     pub references: RwSignal<Vec<Rc<Reference>>>,
     pub desk: Desk,
@@ -136,7 +146,7 @@ pub struct Shell {
     body: RwSignal<Size>,
 
     /// The region that has the keyboard, or had it last.
-    region: RwSignal<Option<Region>>,
+    pub region: RwSignal<Option<Region>>,
     /// It was reached with a key, so it is marked.
     is_marked: RwSignal<bool>,
     /// What gets the keyboard in a region that has no text of its own.
@@ -152,6 +162,7 @@ impl Shell {
         let trouble = scope.create_rw_signal(None);
         let panes = Panes::new(scope);
         let preferences = Rc::new(preferences);
+        let lookups = scope.create_rw_signal(preferences.lookups());
         let desk = Desk { views: Rc::new(Views::in_folder(state.folder())), stage: scope.create_rw_signal(None) };
         let sources = Sources::new(state.clone(), scope);
         let folder = sources.folder;
@@ -160,8 +171,13 @@ impl Shell {
             texlab: Names::new(Program::TexLab, state.clone(), scope, sources.clone(), session),
             tinymist: Names::new(Program::Tinymist, state.clone(), scope, sources.clone(), session),
             trail: RefCell::default(),
+            ways: scope.create_rw_signal(Ways::default()),
+            works: shelf::Known::default(),
+            registers: std::cell::OnceCell::new(),
+            lookups,
             finder: Finder::new(scope),
             asking: Cell::default(),
+            choosing: Cell::default(),
             lean: Lean::new(state.clone(), scope, panes, trouble),
             references: scope.create_rw_signal(Vec::new()),
             frame: Frame::new(scope, preferences.clone(), desk.stage),
@@ -255,6 +271,14 @@ impl Shell {
             if let Some(shell) = shell.upgrade() {
                 shell.save_soon();
             }
+        });
+        let (preferences, lookups) = (self.preferences.clone(), self.lookups);
+        self.scope.create_effect(move |before: Option<bool>| {
+            let are_allowed = lookups.get();
+            if before.is_some_and(|before| before != are_allowed) {
+                preferences.set_lookups(are_allowed);
+            }
+            are_allowed
         });
         let preferences = self.preferences.clone();
         self.scope.create_effect(move |before| {
@@ -547,6 +571,19 @@ impl Shell {
 
     /// Open a PDF for reading, or bring it to the front.
     pub fn open_reference(self: &Rc<Self>, path: &Path) {
+        self.leave_for(path);
+        self.bring_reference(path);
+    }
+
+    /// Remember where one was before a paper comes to the front.
+    fn leave_for(self: &Rc<Self>, path: &Path) {
+        if !self.panes.front.with_untracked(|front| front.as_deref().is_some_and(|front| is_same(front, path))) {
+            self.leave_spot();
+        }
+    }
+
+    /// Open a PDF or bring its tab to the front.
+    pub fn bring_reference(self: &Rc<Self>, path: &Path) {
         self.trouble.set(None);
         let is_it = |one: &&Rc<Reference>| is_same(&one.path, path);
         let known = self.references.with_untracked(|all| all.iter().find(is_it).cloned());
@@ -555,7 +592,8 @@ impl Shell {
             known.load();
         }
         let reference = known.unwrap_or_else(|| {
-            let reference = Reference::open(self.scope, self.desk.clone(), path);
+            let reference = Reference::open(self.scope, self.desk.clone(), path, self.keep());
+            self.host_reference(&reference);
             self.references.update(|all| all.push(reference.clone()));
             reference
         });
@@ -600,6 +638,10 @@ impl Shell {
     pub fn close_reference(self: &Rc<Self>, path: &Path) {
         let all = self.references.get_untracked();
         let Some(at) = all.iter().position(|one| one.path == path) else { return };
+        if !all[at].reader.settle_notes() {
+            self.panes.show(Some(path.to_path_buf()));
+            return self.trouble.set(Some(format!("A note on {} is not saved, so it stays open.", all[at].name)));
+        }
         all[at].close();
         let next = all.get(at + 1).or_else(|| all.get(at.checked_sub(1)?)).map(|one| one.path.clone());
         Effect::batch(|| {
@@ -722,6 +764,9 @@ impl Shell {
             self.open_history();
             return true;
         }
+        if pressed.key == Key::Named(NamedKey::F12) && pressed.modifiers == Modifiers::CONTROL && self.leave_paper() {
+            return true;
+        }
         if !is_covered && self.source_key(focused, pressed) {
             return true;
         }
@@ -794,6 +839,11 @@ impl Shell {
         self.references.with_untracked(|all| all.iter().for_each(|reference| reference.reader.save_place()));
     }
 
+    /// A paper with a note that cannot be saved.
+    pub fn unsaved_notes(&self) -> Option<Rc<Reference>> {
+        self.references.with_untracked(|all| all.iter().find(|one| !one.reader.settle_notes()).cloned())
+    }
+
     /// Save everything, and return what cannot be saved.
     pub fn unsaved(&self) -> Vec<Rc<OpenFile>> {
         let sources = self.sources.list.get_untracked().into_iter().map(|source| source.file.clone());
@@ -810,8 +860,19 @@ impl Shell {
         self.frame.note();
         self.record();
         let unsaved = self.unsaved();
-        if unsaved.is_empty() || self.warned.replace(true) {
+        let noted = self.unsaved_notes();
+        if unsaved.is_empty() && noted.is_none() || self.warned.replace(true) {
             return true;
+        }
+        let patient = self.clone();
+        Timer::after(PATIENCE, move || patient.warned.set(false));
+        if unsaved.is_empty()
+            && let Some(paper) = noted
+        {
+            self.panes.show(Some(paper.path.clone()));
+            const WARNING: &str = "A note is not saved. Close the window again to discard what you typed.";
+            self.trouble.set(Some(WARNING.into()));
+            return false;
         }
         // Bring up what stands in the way.
         let is_main = Effect::untrack(|| self.is_main(&unsaved[0].path()));
@@ -821,8 +882,6 @@ impl Shell {
             Some(session) => session.tell(WARNING),
             None => self.trouble.set(Some(WARNING.into())),
         }
-        let shell = self.clone();
-        Timer::after(PATIENCE, move || shell.warned.set(false));
         false
     }
 
@@ -984,7 +1043,11 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                 if e.event.key == Key::Named(NamedKey::Tab) {
                     theme::set_by_key(true);
                 }
-                let is_ours = keys.shortcut(cx.window_state.focused_view(), &e.event);
+                let focused = cx.window_state.focused_view();
+                let is_ours = keys.shortcut(focused, &e.event);
+                if matches!(e.event.code, Code::Enter | Code::NumpadEnter | Code::Space) && !e.event.repeat {
+                    key_went_down(focused.filter(|_| !is_ours));
+                }
                 if !is_ours {
                     return EventPropagation::Continue;
                 }
@@ -1002,11 +1065,16 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |_, _| {
                 theme::set_by_key(false);
+                pointer_went_down();
                 pressed.asking.set(pressed.asking.get() + 1);
                 is_marked.set(false);
                 EventPropagation::Continue
             },
         )
+        .on_event_with_config(listener::KeyUp, EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET }, |_, _| {
+            key_came_up();
+            EventPropagation::Continue
+        })
         .on_event(listener::KeyDown, move |cx, e| unclaimed.unclaimed(cx, &e.event))
         .style(|s| {
             s.size_full()
@@ -1362,7 +1430,9 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 let (path, shell) = (reference.path.clone(), closing.clone());
                 let (shown, chosen) = (path.clone(), path.clone());
                 let reader = reference.reader.clone();
+                let turning = shell.clone();
                 let choose = move || {
+                    turning.leave_for(&chosen);
                     panes.show(Some(chosen.clone()));
                     let reader = reader.clone();
                     Timer::next_frame(move || reader.focus());
@@ -1430,6 +1500,16 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 s.border_top(1.0).border_color(theme::border_subtle())
             })
         });
+    let (leaving, reading) = (shell.clone(), shell.clone());
+    let writing = icon_button(icon::UNDO, "Return to writing (Ctrl+F12)", move || {
+        if let Some(paper) = Effect::untrack(|| leaving.reference()) {
+            leaving.return_from(&paper);
+        }
+    });
+    let writing = Stack::new().children(writing).style(move |s| {
+        let is_reading = reading.reference().is_some() && !in_settings.get();
+        s.flex_shrink(0.0).apply_if(!is_reading || !reading.ways.get().writing, |s| s.hide())
+    });
     let back = icon_button(icon::ARROW_LEFT, "Back to where you came from (Alt+Left)", move || lean.go_back());
     let back = Stack::new().children(back).style(move |s| {
         s.apply_if(!with_trail.is_lean() || in_settings.get() || trail.with(Vec::is_empty), |s| s.hide())
@@ -1439,7 +1519,7 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let is_there = layout.with(|layout| layout.info);
         s.apply_if(!with_info.is_lean() || in_settings.get() || is_there, |s| s.hide())
     });
-    let row = Stack::horizontal().children((papers, files, spacer(), back, show_info)).style(move |s| {
+    let row = Stack::horizontal().children((papers, files, spacer(), writing, back, show_info)).style(move |s| {
         let s = s.height(theme::PANE_HEADER - 1.0).min_width(0.0).items_center();
         if is_split.get() { s.width_full() } else { s.flex_grow(1.0).flex_basis(0.0) }
     });

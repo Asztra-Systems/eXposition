@@ -2,13 +2,14 @@
 //! question, the form of a new paper, the list to find a file in, and what the
 //! compiler said.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use floem::prelude::*;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::{AnyView, ViewId};
 
+use crate::bibliography::{self, Adding, Cite};
 use crate::menu::Act;
 use crate::output::{self, Output};
 use crate::palette::{self, Palette};
@@ -17,7 +18,7 @@ use crate::restoring::{self, NameForm, RecoverForm, Restoring};
 use crate::shell::Shell;
 use crate::start::{self, NewPaper};
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button};
+use crate::widgets::{Emphasis, button, is_meant_for};
 
 #[derive(Clone)]
 pub enum Over {
@@ -25,6 +26,8 @@ pub enum Over {
     NewPaper(Rc<NewPaper>),
     Palette(Rc<Palette>),
     Places(Rc<Places>),
+    Cite(Rc<Cite>),
+    Adding(Rc<Adding>),
     Output(Rc<Output>),
     Restore(Rc<Restoring>),
     Name(Rc<NameForm>),
@@ -89,9 +92,20 @@ impl Shell {
         }
     }
 
+    /// Files that are being written are not left alone. That is over in a moment.
+    pub fn close_over_unless_writing(self: &Rc<Self>) {
+        let is_writing = |over: &Option<Over>| matches!(over, Some(Over::Restore(restoring)) if restoring.is_writing());
+        if !self.over.with_untracked(is_writing) {
+            self.close_over();
+        }
+    }
+
     fn end_list(&self) {
-        if let Some(Over::Places(places)) = self.over.get_untracked() {
-            places.end();
+        match self.over.get_untracked() {
+            Some(Over::Places(places)) => places.end(),
+            Some(Over::Cite(list)) => list.end(),
+            Some(Over::Adding(form)) => form.end(),
+            _ => {}
         }
     }
 
@@ -119,6 +133,11 @@ impl Shell {
                         let is_on_button = self.stops_over.borrow().iter().skip(1).any(|stop| Some(*stop) == focused);
                         places.key(self, *key, pressed.modifiers, is_on_button)
                     }
+                    Over::Cite(list) => {
+                        let is_on_button = self.stops_over.borrow().iter().skip(1).any(|stop| Some(*stop) == focused);
+                        list.key(self, *key, pressed.modifiers, is_on_button)
+                    }
+                    Over::Adding(form) => form.key(self, *key, pressed.modifiers),
                     Over::Output(output) => output.key(*key),
                     _ => false,
                 };
@@ -149,7 +168,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let over = shell.over;
     let (made, around) = (shell.clone(), shell.clone());
     let is_light = Memo::new(move |_| {
-        over.with(|over| matches!(over, Some(Over::Palette(_) | Over::Places(_) | Over::Output(_))))
+        over.with(|over| matches!(over, Some(Over::Palette(_) | Over::Places(_) | Over::Cite(_) | Over::Output(_))))
     });
     Stack::new()
         .children(move || {
@@ -160,6 +179,8 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 Over::NewPaper(form) => start::form(&shell, &form).into_any(),
                 Over::Palette(found) => palette::view(&shell, &found).into_any(),
                 Over::Places(found) => places::view(&shell, &found).into_any(),
+                Over::Cite(list) => bibliography::view(&shell, &list).into_any(),
+                Over::Adding(form) => bibliography::adding_view(&shell, &form).into_any(),
                 Over::Output(said) => output::view(&shell, &said).into_any(),
                 Over::Restore(asked) => restoring::restore_view(&shell, &asked).into_any(),
                 Over::Name(form) => restoring::name_view(&shell, &form).into_any(),
@@ -231,7 +252,15 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
 
 /// A button with the view that gets the keyboard.
 pub fn stop_button(label: String, emphasis: Emphasis, action: impl Fn() + 'static) -> (AnyView, ViewId) {
-    let view = button(None, move || label.clone(), emphasis, || true, action).into_view();
+    let own = Rc::new(Cell::new(None));
+    let is_meant = own.clone();
+    let act = move || {
+        if is_meant.get().is_none_or(is_meant_for) {
+            action();
+        }
+    };
+    let view = button(None, move || label.clone(), emphasis, || true, act).into_view();
     let id = view.id();
+    own.set(Some(id));
     (view.into_any(), id)
 }

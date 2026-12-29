@@ -17,6 +17,7 @@ use crate::language::session::{Place, Query, Reply, Suggestion, Symbol};
 use crate::lean::positions::{Lines, Span};
 use crate::lean::uri::same_path;
 use crate::project::{self, Kind};
+use crate::research::shelf::{self, Book};
 use crate::server::hold;
 use crate::tex::syntax::{Context, Naming};
 
@@ -35,7 +36,7 @@ const OTHER: u8 = 19;
 
 /// The texts that were read before, since most of them stay the same.
 #[derive(Clone, Default)]
-pub struct Known(Arc<Mutex<HashMap<PathBuf, Arc<Parsed>>>>);
+pub struct Known(Arc<Mutex<HashMap<PathBuf, Arc<Parsed>>>>, shelf::Known);
 
 impl Known {
     fn parsed(&self, path: &Path, text: &str) -> Arc<Parsed> {
@@ -96,7 +97,7 @@ pub fn read_by(root: &Path, main: &Path) -> Vec<PathBuf> {
 /// The files of a paper in the order they are read.
 struct Paper {
     sources: Vec<(PathBuf, Arc<Parsed>)>,
-    books: Vec<(PathBuf, String)>,
+    books: Vec<Book>,
 }
 
 impl Project {
@@ -116,13 +117,13 @@ impl Project {
     }
 
     fn visit(&self, path: &Path, paper: &mut Paper) {
-        let is_known = paper.sources.iter().map(|(known, _)| known).chain(paper.books.iter().map(|(known, _)| known));
+        let is_known = paper.sources.iter().map(|(known, _)| known).chain(paper.books.iter().map(|book| &book.path));
         if is_known.into_iter().any(|known| known == path) {
             return;
         }
         let Some(text) = self.text(path) else { return };
         if Kind::of(path) != Kind::Typst {
-            return paper.books.push((path.to_path_buf(), text));
+            return paper.books.push(self.known.1.book(path, &text));
         }
         let parsed = self.known.parsed(path, &text);
         paper.sources.push((path.to_path_buf(), parsed.clone()));
@@ -178,10 +179,10 @@ impl Project {
             let named = parsed.labels().into_iter().chain(uses).filter(|range| &text[range.clone()] == key);
             found.extend(named.map(|range| place(file, &lines, range)));
         }
-        for (file, text) in &paper.books {
-            let lines = Lines::of(text);
-            let named = entries(file, text).into_iter().filter(|entry| &text[entry.key.clone()] == key);
-            found.extend(named.map(|entry| place(file, &lines, entry.key)));
+        for book in &paper.books {
+            let lines = Lines::of(&book.text);
+            let named = book.works.iter().filter(|work| work.key == key);
+            found.extend(named.map(|work| place(&book.path, &lines, work.place.clone())));
         }
         found
     }
@@ -200,10 +201,8 @@ impl Project {
                 return Some(format!("{title}\n\n```typ\n{}\n```\n\n*{name}*", source.join("\n")));
             }
         }
-        let mut books = paper.books.iter().flat_map(|(file, text)| {
-            entries(file, text).into_iter().filter(|entry| &text[entry.key.clone()] == key).map(|entry| entry.said)
-        });
-        books.next().filter(|said| !said.is_empty())
+        let mut works = paper.books.iter().flat_map(|book| book.works.iter());
+        works.find(|work| work.key == key).map(shelf::Work::said).filter(|said| !said.is_empty())
     }
 
     /// The labels and citations that fit what is typed.
@@ -221,8 +220,8 @@ impl Project {
                 named.push((text[label].to_owned(), said));
             }
         }
-        for (file, text) in &paper.books {
-            named.extend(entries(file, text).into_iter().map(|entry| (text[entry.key].to_owned(), entry.said)));
+        for book in &paper.books {
+            named.extend(book.works.iter().map(|work| (work.key.clone(), work.said())));
         }
         let typed = parsed.text()[word.clone()].to_lowercase();
         // The rest of a name that the caret is in goes with it.
@@ -302,111 +301,6 @@ fn symbols(parsed: &Parsed) -> Vec<Symbol> {
         parts: Vec::new(),
     };
     parsed.parts().into_iter().map(symbol).collect()
-}
-
-/// An entry of a bibliography.
-struct Entry {
-    key: Range<usize>,
-    /// Who wrote what, and when.
-    said: String,
-}
-
-/// The entries of a bibliography, in BibLaTeX or in the format of Typst's own.
-fn entries(file: &Path, text: &str) -> Vec<Entry> {
-    let is_bib = file.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("bib"));
-    if is_bib { bib_entries(text) } else { yaml_entries(text) }
-}
-
-fn starts(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    text.split_inclusive('\n').scan(0, |at, line| {
-        let start = *at;
-        *at += line.len();
-        Some((start, line))
-    })
-}
-
-/// The text from each start to the next.
-fn between(text: &str, keys: Vec<Range<usize>>, said: impl Fn(&str) -> String) -> Vec<Entry> {
-    let ends: Vec<usize> = keys.iter().skip(1).map(|key| key.start).chain([text.len()]).collect();
-    keys.into_iter().zip(ends).map(|(key, end)| Entry { said: said(&text[key.end..end]), key }).collect()
-}
-
-fn summary(author: Option<String>, title: Option<String>, year: Option<String>) -> String {
-    let parts = [author, title, year].into_iter().flatten().map(|part| part.trim_end_matches('.').to_owned());
-    parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ")
-}
-
-fn bib_entries(text: &str) -> Vec<Entry> {
-    let keys = starts(text).filter_map(|(start, line)| {
-        let kind = line.trim_start().strip_prefix('@')?;
-        let (kind, rest) = kind.split_once(['{', '('])?;
-        let is_entry = !matches!(kind.trim().to_lowercase().as_str(), "comment" | "string" | "preamble");
-        let key = rest.split(',').next()?.trim();
-        let at = start + (line.len() - rest.len()) + (rest.len() - rest.trim_start().len());
-        (is_entry && !key.is_empty()).then(|| at..at + key.len())
-    });
-    between(text, keys.collect(), |entry| {
-        let field = |name: &str| {
-            let found = starts(entry).flat_map(|(start, line)| {
-                line.match_indices(',').map(|(at, _)| at + 1).chain([0]).map(move |at| start + at).collect::<Vec<_>>()
-            });
-            let is_it = |at: &usize| {
-                let rest = entry[*at..].trim_start();
-                rest.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name))
-                    && rest[name.len()..].trim_start().starts_with('=')
-            };
-            let at = found.into_iter().find(is_it)?;
-            let value = entry[at..].split_once('=')?.1.trim_start();
-            Some(value_of(value))
-        };
-        let year = field("year").or_else(|| field("date").map(|date| date.chars().take(4).collect()));
-        summary(field("author"), field("title"), year)
-    })
-}
-
-/// The value of a field, without its braces or quotes.
-fn value_of(text: &str) -> String {
-    let mut depth = 0;
-    let is_quoted = text.starts_with('"');
-    let mut said = String::new();
-    for (at, c) in text.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 0 => break,
-            '}' => {
-                depth -= 1;
-                if depth == 0 && !is_quoted {
-                    break;
-                }
-            }
-            '"' if is_quoted && at == 0 => {}
-            '"' if is_quoted && depth == 0 => break,
-            ',' if depth == 0 && !is_quoted => break,
-            _ => said.push(c),
-        }
-    }
-    said.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn yaml_entries(text: &str) -> Vec<Entry> {
-    let keys = starts(text).filter_map(|(start, line)| {
-        let key = line.trim_end().strip_suffix(':')?;
-        let is_key = !key.is_empty() && !key.starts_with([' ', '\t', '#', '-']);
-        let key = key.trim_matches(['"', '\'']);
-        let at = start + line.find(key)?;
-        is_key.then(|| at..at + key.len())
-    });
-    between(text, keys.collect(), |entry| {
-        let field = |name: &str| {
-            let mut lines = entry.lines().skip(1);
-            let value = lines.find_map(|line| line.trim_start().strip_prefix(name)?.trim_start().strip_prefix(':'))?;
-            // Several authors have a line each.
-            let first = lines.next().and_then(|line| line.trim_start().strip_prefix("- ")).unwrap_or_default();
-            let value = if value.trim().is_empty() { first } else { value };
-            Some(value.trim().trim_matches(['"', '\'']).to_owned())
-        };
-        summary(field("author"), field("title"), field("date"))
-    })
 }
 
 #[cfg(test)]
@@ -511,18 +405,5 @@ mod tests {
         assert_eq!(ask("#include \"ma|\""), ["../main.typ"]);
         assert_eq!(ask("#bibliography(\"re|\")"), ["../refs.bib"]);
         assert_eq!(resolve(&folder.path(""), &folder.path("parts/one.typ"), "../main.typ"), folder.path("main.typ"));
-    }
-
-    #[test]
-    fn an_entry_says_who_wrote_what() {
-        let said = |file: &str, text: &str| -> Vec<(String, String)> {
-            let all = entries(Path::new(file), text).into_iter();
-            all.map(|entry| (text[entry.key].to_owned(), entry.said)).collect()
-        };
-        assert_eq!(said("a.bib", REFS)[1].0, "b");
-        assert!(said("a.bib", REFS)[1].1.ends_with("2001"));
-        let yaml = "harry:\n    type: Book\n    title: Harry\n    author:\n      - Rowling, J.\n    date: 1997\ntwo:\n  title: \"Two\"\n";
-        let pair = |key: &str, said: &str| (key.to_owned(), said.to_owned());
-        assert_eq!(said("a.yml", yaml), [pair("harry", "Rowling, J. Harry. 1997"), pair("two", "Two")]);
     }
 }

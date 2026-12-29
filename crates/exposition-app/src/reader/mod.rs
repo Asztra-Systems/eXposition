@@ -7,12 +7,15 @@
 //! The place of the reader is a point on a page, not a scroll position. A change
 //! of size, zoom or layout, and even another build, therefore leaves it alone.
 
+mod anchor;
 mod bar;
-mod document;
+pub mod document;
 mod drawing;
 mod find;
 mod history;
 mod links;
+mod margin;
+pub mod marks;
 mod peek;
 mod placement;
 pub mod reference;
@@ -20,7 +23,7 @@ mod text;
 mod view;
 mod views;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
@@ -43,6 +46,8 @@ use self::drawing::{Picture, Pictures, Scene};
 use self::find::Find;
 use self::history::History;
 pub use self::links::Target;
+pub use self::marks::Keep;
+use self::marks::Marks;
 use self::peek::Peek;
 pub use self::peek::{Place as Sight, piece};
 pub use self::placement::{Fit, Layout, Spot};
@@ -76,14 +81,21 @@ pub struct Place {
 /// Something on the pages that is asked about.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pointed {
-    /// What a link leads to.
-    Link(Target),
+    /// What a link leads to, and where the link itself is.
+    Link {
+        target: Target,
+        page: usize,
+        x: f64,
+        y: f64,
+    },
     Text {
         page: usize,
         x: f64,
         y: f64,
     },
     Passage(PageSpan),
+    /// Something that was marked, by its number.
+    Mark(i64),
 }
 
 /// What the owner of a reader adds to it.
@@ -103,6 +115,22 @@ pub trait Host {
     /// Look for what refers to something on the pages. Only asked of who reveals
     /// where a passage comes from.
     fn find_references(&self, _document: &Document, _pointed: &Pointed) {}
+
+    /// Whether something on the pages cites a paper, as far as its source tells.
+    fn is_citation(&self, _document: &Document, _pointed: &Pointed) -> bool {
+        false
+    }
+
+    /// Open the paper that is cited there.
+    fn open_cited(&self, _document: &Document, _pointed: &Pointed) {}
+
+    /// Whether there is a way back or forward out of these pages. It is asked where
+    /// their own ends.
+    fn can_leave(&self, _forward: bool) -> bool {
+        false
+    }
+
+    fn leave(&self, _forward: bool) {}
 
     /// Say what can be done with what is at a point of the window.
     fn open_menu(&self, _pointed: Option<Pointed>, _at: Point) {}
@@ -145,6 +173,8 @@ pub enum Panel {
     /// Zoom and layout.
     Menu,
     Contents,
+    /// What is marked in it.
+    Marks,
 }
 
 /// A movement that is under way.
@@ -210,6 +240,8 @@ pub struct Reader {
     contents: Contents,
     /// Where a link leads.
     peek: Peek,
+    /// What is marked, in a paper that is not one's own.
+    marks: OnceCell<Rc<Marks>>,
 
     selection: RwSignal<Option<PageSpan>>,
     glow: Glow<PageSpan>,
@@ -243,6 +275,8 @@ pub struct Reader {
     saving: Cell<u64>,
     /// Where to begin in the first document.
     start: Cell<Option<Place>>,
+    /// Where to go on once this version is shown.
+    resume: RefCell<Option<(String, Place)>>,
 }
 
 impl Reader {
@@ -289,6 +323,7 @@ impl Reader {
             panel,
             contents,
             peek: Peek::new(scope),
+            marks: OnceCell::new(),
             selection: scope.create_rw_signal(None),
             glow: Glow::new(scope),
             target: Cell::new(None),
@@ -311,6 +346,7 @@ impl Reader {
             full_view: Cell::new(None),
             saving: Cell::new(0),
             start: Cell::new(None),
+            resume: RefCell::default(),
         });
         let this = Rc::downgrade(&reader);
         scope.create_effect(move |_| {
@@ -419,6 +455,10 @@ impl Reader {
     /// Where the reader will be in a document that is not shown yet.
     fn place_in(&self, document: &Document) -> Place {
         let last = document.sizes.len().saturating_sub(1);
+        let resumed = self.resume.borrow().clone().filter(|(version, _)| *version == document.fingerprint);
+        if let Some((_, place)) = resumed {
+            return Place { is_full: self.is_full(), ..place };
+        }
         if let Some(old) = self.shown.get_untracked() {
             let here = self.place();
             let spot = self.host().carry(&old.document, document, here.spot);
@@ -445,6 +485,7 @@ impl Reader {
     }
 
     fn show(self: &Rc<Self>, shown: Rc<Shown>, place: Place) {
+        self.resume.take();
         // Pictures that are still to come belong to what is shown.
         self.turn.set(self.turn.get() + 1);
         let host = self.host();
@@ -797,11 +838,43 @@ impl Reader {
     }
 
     pub fn go_back(&self) {
-        self.step(History::back);
+        if self.history.with_untracked(History::can_go_back) {
+            self.step(History::back);
+        } else {
+            self.host().leave(false);
+        }
     }
 
     pub fn go_forward(&self) {
-        self.step(History::forward);
+        if self.history.with_untracked(History::can_go_forward) {
+            self.step(History::forward);
+        } else {
+            self.host().leave(true);
+        }
+    }
+
+    pub fn can_go(&self, forward: bool) -> bool {
+        let is_within =
+            self.history.with(|history| if forward { history.can_go_forward() } else { history.can_go_back() });
+        is_within || self.host().can_leave(forward)
+    }
+
+    /// Go on at this place of this version, now or once it is shown. In another version
+    /// it means nothing.
+    pub fn resume(&self, version: &str, place: Place) {
+        let shown = self.shown.get_untracked();
+        match shown.filter(|shown| shown.document.fingerprint == version) {
+            Some(_) => {
+                self.stop();
+                self.set_view(place);
+            }
+            None => _ = self.resume.replace(Some((version.to_owned(), place))),
+        }
+    }
+
+    /// Where the reader is, and in which version.
+    pub fn whereabouts(&self) -> Option<(String, Place)> {
+        Some((self.shown.get_untracked()?.document.fingerprint.clone(), self.place()))
     }
 
     fn step(&self, step: impl Fn(&mut History<Place>, Place) -> Option<Place>) {
@@ -909,9 +982,13 @@ impl Reader {
 
     /// Where the view has to be to show a passage, unless it does.
     fn way_to(&self, span: PageSpan) -> Option<(Point, usize)> {
-        let placement = self.placement.get_untracked();
         let page = span.start.page;
-        let rect = self.rects_of(&span, page).first().copied()?;
+        self.way_to_rect(self.rects_of(&span, page).first().copied()?, page)
+    }
+
+    /// The same for a place on the sheet.
+    fn way_to_rect(&self, rect: Rect, page: usize) -> Option<(Point, usize)> {
+        let placement = self.placement.get_untracked();
         let (view, pane) = (Rect::from_origin_size(self.goal(), placement.pane()), placement.pane());
         let comfortable = Rect::new(view.x0, view.y0 + 0.1 * pane.height, view.x1, view.y1 - 0.15 * pane.height);
         if comfortable.contains_rect(rect) {

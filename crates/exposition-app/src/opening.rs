@@ -196,9 +196,13 @@ impl Shell {
 
     fn save_then(self: &Rc<Self>, next: Rc<impl Fn(&Rc<Self>) + 'static>) {
         let unsaved = self.unsaved();
-        let Some(first) = unsaved.first() else { return next(self) };
+        let name = match (unsaved.first(), self.unsaved_notes()) {
+            (Some(first), _) => format!("{} is not saved", self.sources.name(&first.path())),
+            (None, Some(paper)) => format!("A note on {} is not saved", paper.name),
+            (None, None) => return next(self),
+        };
         let question = Question::new(
-            format!("{} is not saved", self.sources.name(&first.path())),
+            name,
             "Something keeps its last changes from being saved. If you leave now, they are lost.",
             "Stay",
         );
@@ -207,12 +211,16 @@ impl Shell {
 
     /// Close everything of the project except `kept`, after noting how it was.
     fn put_away(self: &Rc<Self>, kept: Option<&Rc<SourceView>>) {
+        // What lies over the window is about the project that is left. A folder can be opened
+        // from outside meanwhile.
+        self.close_over_unless_writing();
         self.close_history();
         self.end_stretch();
         self.save_places();
         self.record();
         self.last_source.take();
         self.unread.take();
+        self.forget_trail();
         Effect::batch(|| {
             self.panes.settings.set(false);
             self.panes.revealed.set(false);
@@ -296,6 +304,7 @@ impl Shell {
             self.panes.front.set(front.and_then(|front| self.front_of(&front)));
         });
         self.track(Some(folder));
+        self.look_for_lost_notes(folder);
         if self.is_recorded(folder) {
             self.projects.opened(folder);
             self.record();
@@ -407,6 +416,9 @@ impl Shell {
         self.look_through();
         for source in self.sources.list.get_untracked() {
             source.file.look_at_disk();
+        }
+        for paper in self.references.get_untracked() {
+            paper.look();
         }
         if let Some(session) = self.session.get_untracked() {
             session.paper.see_whether_current();

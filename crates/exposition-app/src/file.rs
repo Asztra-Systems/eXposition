@@ -426,6 +426,15 @@ impl OpenFile {
         Ok(())
     }
 
+    /// Write something into the text that the researcher asked for, as one edit. Its
+    /// editor need not be on the screen.
+    pub fn write_in(&self, edits: &[(std::ops::Range<usize>, String)]) {
+        let mut edits = edits
+            .iter()
+            .map(|(range, text)| (Selection::region(range.start, range.end, CursorAffinity::Backward), text.as_str()));
+        self.document.edit(&mut edits, EditType::Other);
+    }
+
     /// Reverse what still stands of a response, as one edit. Does nothing at
     /// all, and so keeps what can be redone, when nothing stands.
     pub fn undo_remaining(&self, response: RwSignal<ChangeSet>) -> usize {

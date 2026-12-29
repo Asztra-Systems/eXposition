@@ -16,6 +16,7 @@ flate2.workspace = true
 hayro.workspace = true
 interprocess.workspace = true
 regex.workspace = true
+roxmltree.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +24,7 @@ sha2.workspace = true
 thiserror.workspace = true
 typst-syntax.workspace = true
 unicode-normalization.workspace = true
+ureq.workspace = true
 uuid.workspace = true
 zip.workspace = true
 

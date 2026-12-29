@@ -17,6 +17,7 @@ use exposition_workspace::lean::positions::{Lines, Position, Span};
 use exposition_workspace::markup;
 use exposition_workspace::passage;
 use exposition_workspace::project::Kind;
+use exposition_workspace::research::shelf;
 use exposition_workspace::tex::{Build, PageSpan, Source, SourceSpan, formula, statement};
 use floem::ViewId;
 use floem::kurbo::Point;
@@ -28,8 +29,9 @@ use floem::views::editor::core::command::EditCommand;
 use crate::menu::Menu;
 use crate::names::{Entry, Map, PROOF, Part, RESULT, SECTION};
 use crate::places::{Hit, Sort};
-use crate::reader::{Shown, is_same};
-use crate::shell::Shell;
+use crate::reader::reference::Reference;
+use crate::reader::{self, Shown, is_same};
+use crate::shell::{Region, Shell};
 use crate::source::{Left, SourceView};
 use crate::sources::CHANGED;
 use crate::statements::{is_definition, is_in, tally};
@@ -41,7 +43,7 @@ const UNFOLDING: Duration = Duration::from_millis(40);
 
 /// A place in a source, as it was left.
 #[derive(Clone)]
-struct Spot {
+struct Written {
     path: PathBuf,
     /// Tells whether `revision` is still one of the same document.
     document: String,
@@ -50,11 +52,57 @@ struct Spot {
     left: Left,
 }
 
-/// Where the caret was before each jump, and before each step back.
+/// A place in a paper by someone else, as it was left.
+#[derive(Clone)]
+struct Read {
+    path: PathBuf,
+    /// The version of the file and where one was in it, once it is shown.
+    place: Option<(String, reader::Place)>,
+}
+
+#[derive(Clone)]
+enum Whereabouts {
+    Written(Written),
+    Read(Read),
+}
+
+/// Where one was, and how the window was then.
+#[derive(Clone)]
+struct Spot {
+    place: Whereabouts,
+    region: Option<Region>,
+    /// Whether the conversation was not in the place of the tabs.
+    is_revealed: bool,
+}
+
+/// Where one was before each jump, and before each step back.
 #[derive(Default)]
 pub struct Trail {
     back: Vec<Spot>,
     forward: Vec<Spot>,
+}
+
+/// Which ways there are out of what is in front.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Ways {
+    pub back: bool,
+    pub forward: bool,
+    /// To where something was being written.
+    pub writing: bool,
+}
+
+impl Trail {
+    fn ways(&self) -> Ways {
+        let is_written = |spot: &Spot| matches!(spot.place, Whereabouts::Written(_));
+        let (back, forward) = (!self.back.is_empty(), !self.forward.is_empty());
+        Ways { back, forward, writing: self.back.iter().any(is_written) }
+    }
+}
+
+/// What a step leads to.
+enum Arrival {
+    Source(Rc<SourceView>),
+    Paper,
 }
 
 /// The name at an offset, or the one that ends there, with its brace or without.
@@ -161,6 +209,10 @@ impl Shell {
                     self.find_formula();
                     return true;
                 }
+                "c" if self.source_with_keyboard().is_some() => {
+                    self.find_citation();
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -194,6 +246,7 @@ impl Shell {
         let (caret, modifiers) = (source.caret(), pressed.modifiers);
         match &pressed.key {
             Key::Named(NamedKey::F12) if modifiers.is_empty() => self.follow_name(source, caret),
+            Key::Named(NamedKey::F12) if modifiers == Modifiers::CONTROL => self.open_cited(source, caret),
             Key::Named(NamedKey::F12) if modifiers == Modifiers::SHIFT => self.find_references(source, caret),
             Key::Named(NamedKey::ArrowLeft) if modifiers == Modifiers::ALT => self.step_trail(false),
             Key::Named(NamedKey::ArrowRight) if modifiers == Modifiers::ALT => self.step_trail(true),
@@ -220,6 +273,17 @@ impl Shell {
         };
         let mut menu = Menu::default();
         let kind = source.kind.get_untracked();
+        let is_bib = shelf::is_bib(&source.file.path());
+        if self.folder.with_untracked(Option::is_some) && (kind.is_manuscript() || is_bib) {
+            let label = if is_bib { "Add a paper…" } else { "Cite a paper…" };
+            menu = menu.row(label, "Ctrl+Shift+C", Self::find_citation);
+        }
+        if self.cites(source, source.caret()) {
+            menu = menu.row("Open the paper", "Ctrl+F12", on(|shell, source| shell.open_cited(source, source.caret())));
+            menu = menu
+                .row("Link another PDF…", "", on(|shell, source| shell.relink_cited(source, source.caret())))
+                .rule();
+        }
         if kind.is_manuscript() {
             if name_at(kind, &source.file.text(), source.caret()).is_some() {
                 menu =
@@ -246,14 +310,21 @@ impl Shell {
     // The way back
 
     fn spot(&self) -> Option<Spot> {
-        let source = Effect::untrack(|| self.front_source())?;
-        Some(Spot {
-            path: source.file.path(),
-            document: source.file.document_id.clone(),
-            revision: source.file.log().revision(),
-            selected: source.selected(),
-            left: source.left(),
-        })
+        let written = |source: Rc<SourceView>| {
+            Whereabouts::Written(Written {
+                path: source.file.path(),
+                document: source.file.document_id.clone(),
+                revision: source.file.log().revision(),
+                selected: source.selected(),
+                left: source.left(),
+            })
+        };
+        let read = |paper: Rc<Reference>| {
+            Whereabouts::Read(Read { path: paper.path.clone(), place: paper.reader.whereabouts() })
+        };
+        let place = Effect::untrack(|| self.reference().map(read).or_else(|| self.front_source().map(written)))?;
+        let is_revealed = self.panes.revealed.get_untracked();
+        Some(Spot { place, region: self.region.get_untracked(), is_revealed })
     }
 
     /// Remember where the caret is before it goes elsewhere.
@@ -264,43 +335,100 @@ impl Shell {
             trail.back.push(spot);
             let extra = trail.back.len().saturating_sub(LONGEST);
             trail.back.drain(..extra);
+            self.ways.set(trail.ways());
         }
     }
 
-    /// Go back to where the caret was, or forward again.
-    fn step_trail(self: &Rc<Self>, forward: bool) {
-        let here = self.spot();
+    /// Nothing leads to another project.
+    pub fn forget_trail(&self) {
+        self.trail.take();
+        self.ways.set(Ways::default());
+    }
+
+    /// Go back to where one was, or forward again.
+    pub fn step_trail(self: &Rc<Self>, forward: bool) {
+        self.walk(forward, |_| true);
+    }
+
+    /// Return to where something was being written, in one step. What was read since is
+    /// ahead then.
+    pub fn return_to_writing(self: &Rc<Self>) {
+        self.walk(false, |spot| matches!(spot.place, Whereabouts::Written(_)));
+    }
+
+    /// Go to the next spot that is wanted and still there.
+    fn walk(self: &Rc<Self>, forward: bool, is_wanted: impl Fn(&Spot) -> bool) {
+        let mut here = self.spot();
+        let was_reading = here.as_ref().is_some_and(|here| matches!(here.place, Whereabouts::Read(_)));
         loop {
-            let next = {
-                let mut trail = self.trail.borrow_mut();
-                if forward { trail.forward.pop() } else { trail.back.pop() }
-            };
-            let Some(spot) = next else { return };
-            // A file that is not there any more is passed over.
-            let Ok(source) = self.source_at(&spot.path) else { continue };
             let mut trail = self.trail.borrow_mut();
-            let others = if forward { &mut trail.back } else { &mut trail.forward };
-            others.extend(here);
+            let Trail { back, forward: ahead } = &mut *trail;
+            let (from, to) = if forward { (ahead, back) } else { (back, ahead) };
+            if !from.iter().any(&is_wanted) {
+                self.ways.set(trail.ways());
+                return;
+            }
+            let Some(spot) = from.pop() else { return };
+            if !is_wanted(&spot) {
+                to.extend(here.replace(spot));
+                continue;
+            }
+            // A file that is not there any more is passed over.
+            let arrived = match &spot.place {
+                Whereabouts::Written(written) => {
+                    drop(trail);
+                    let source = self.source_at(&written.path).ok();
+                    trail = self.trail.borrow_mut();
+                    source.map(Arrival::Source)
+                }
+                Whereabouts::Read(read) => (self.is_open(&read.path) || read.path.is_file()).then_some(Arrival::Paper),
+            };
+            let Some(arrived) = arrived else { continue };
+            if forward { &mut trail.back } else { &mut trail.forward }.extend(here);
+            self.ways.set(trail.ways());
             drop(trail);
-            self.return_to(&source, spot);
+            let Spot { place, region, is_revealed } = spot;
+            match (arrived, place) {
+                (Arrival::Source(source), Whereabouts::Written(written)) => {
+                    // From a paper one returns to the window as it was.
+                    let as_it_was = was_reading.then_some((region, is_revealed));
+                    self.return_to(&source, written, as_it_was);
+                }
+                (_, Whereabouts::Read(read)) => self.return_to_paper(&read),
+                _ => {}
+            }
             return;
         }
     }
 
-    fn return_to(self: &Rc<Self>, source: &Rc<SourceView>, spot: Spot) {
-        let Spot { mut selected, mut left, revision, document, .. } = spot;
+    fn return_to_paper(self: &Rc<Self>, read: &Read) {
+        self.bring_reference(&read.path);
+        if let (Some(paper), Some((version, place))) = (Effect::untrack(|| self.reference()), &read.place) {
+            paper.reader.resume(version, *place);
+        }
+    }
+
+    fn return_to(self: &Rc<Self>, source: &Rc<SourceView>, spot: Written, as_it_was: Option<(Option<Region>, bool)>) {
+        let Written { mut selected, mut left, revision, document, .. } = spot;
         if document == source.file.document_id {
             let log = source.file.log();
             let now = |offset| log.translate_offset(offset, revision, log.revision());
             selected = now(selected.start)..now(selected.end);
             left.top = now(left.top);
         }
-        let returning = source.clone();
-        self.bring_up(source, move || returning.return_to(selected.clone(), left));
+        let (returning, shell) = (source.clone(), self.clone());
+        self.bring_up(source, move || {
+            returning.return_to(selected.clone(), left);
+            let Some((region, is_revealed)) = as_it_was else { return };
+            shell.panes.revealed.set(is_revealed);
+            if let Some(region) = region.filter(|region| *region != Region::Tabs) {
+                shell.focus(region);
+            }
+        });
     }
 
     /// The source of a file of this project, opened if it was not.
-    fn source_at(&self, path: &Path) -> Result<Rc<SourceView>, String> {
+    pub fn source_at(&self, path: &Path) -> Result<Rc<SourceView>, String> {
         if let Some(source) = self.sources.find(path) {
             return Ok(source);
         }

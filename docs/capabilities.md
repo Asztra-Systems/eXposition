@@ -213,6 +213,40 @@ Checked with a generated paper of 300 pages in 30 chapters, made for this, in wh
 | Keep the unsent message and the hidden source, and compile nothing | Driven, by the record of what was started |
 | Go on without TexLab, with formulas and links | Driven |
 
+### Papers you refer to
+
+Checked with a thesis of three files that cites a paper with proofs and displayed formulas, three versions of that paper, a page in two columns, a page without text, a PDF of 600 pages and a bibliography of 5,000 entries, all made for this unless a row says otherwise. The first five rows were also done once in the ordinary build from an empty data folder. "Live" means the public registers, asked on 28 December 2026.
+
+| Capability | Checked by |
+|---|---|
+| Lead from a citation to the PDF that was chosen for it, from the source and from the pages, also with the source hidden | Test, driven, ordinary build |
+| Highlight a proof with a formula in it and write a note | Test, driven, ordinary build |
+| The same in a published paper with old TeX fonts (Perelman, arXiv math/0211159), over six displayed formulas and two pages, also after its bytes changed | Driven |
+| Return to the file, caret and passage in one step, and go forward again | Test, driven, ordinary build |
+| Find it all again after a restart | Test, driven, ordinary build |
+| Leave the PDF as it is, to the byte, with nothing beside it | Test, driven, ordinary build, by the hash of the file |
+| Select in one column of two, over several pages, and across a link without following it | Test, driven |
+| Bookmark a page and write on it, also without text | Test, driven |
+| Reach, change and remove marks with keys and with the mouse, and undo a removal | Test, driven |
+| Keep the text of a note when it cannot be saved, when another window changed or removed it, and when the PDF changes under it | Test |
+| After the PDF was replaced: draw nothing in a wrong place, find the words on another page, tell two equal places apart, say when a letter changed or the words are gone, and attach only when asked | Test, driven |
+| Attach to nothing if the PDF changes between two actions | Test |
+| Recognise a PDF that was moved, a copy, and a project that was renamed | Test; the renamed project also driven |
+| Ask again if a key stands for another work than before | Test |
+| Find papers to cite by author, title, year and key, also in text that is not saved and in chapters that are closed | Test, driven |
+| Add only the missing key, wherever in a citation the caret is, and leave everything else to the byte | Test of every place in a text of awkward citations, driven |
+| Cite in Typst a key that is also a label | Test, driven |
+| Get an entry from arXiv, Crossref or DataCite, for a certain version or all of them | Test with recorded answers, live, driven |
+| Refuse an answer about another number, a wrong or huge one, an unknown number, a busy register, no network | Test with recorded answers; unknown numbers also live |
+| Send nothing before you ask, and nothing with looking up switched off | Test, driven |
+| Three seconds between two questions to arXiv, also with two windows | Test with a clock that is set |
+| Name the same paper, another version of it, or one of the same title before anything is added | Test, driven |
+| Add the entry and cite it, with one undo for each; keep comments, `@string`, line endings and everything else to the byte | Test, driven |
+| Make the first bibliography of a paper, in BibTeX, biblatex and Typst, so that it compiles | Test, driven |
+| Resolve the new citation with BibTeX, Biber and Typst | Driven |
+| Drop an answer that comes after Escape or in another project | Test |
+| Keep notes, links and these PDFs out of exports, also after a build that failed | Driven, by the files in the archive |
+
 ### The window
 
 "By hand" means with the real mouse, keyboard or clipboard, moved by a script. Every other check used the driver of the automated build.
@@ -496,6 +530,17 @@ The window held about 0.4 GB.
 - LaTeX runs up to four times when references change, and each run adds its full time. With a bibliography, latexmk decides how often.
 - Pages are processed on half of the logical processors, so a smaller machine takes longer.
 
+Papers you refer to, measured on 28 December 2026 with a development build. The script's own look at the window, about 0.17 s, is in the times for marks.
+
+| | |
+|---|---|
+| The list of 5,000 entries, for the first time and again | 0.21 and 0.01 s |
+| A letter typed in that list | 4 to 21 ms |
+| From the list of marks to a mark in a PDF of 600 pages | 0.32 to 0.34 s |
+| Memory with that PDF: at first, at most, and after it was replaced 24 times | 491, 648 and 503 MB |
+| Processor time in 30 s at rest | 0.27 s |
+| Building again after a change in the window, version before and this one | 4.9 and 5.3 s |
+
 ## Limitations
 
 **Lemma**
@@ -546,7 +591,7 @@ The window held about 0.4 GB.
 - The list of statements and the suggestions have no numbers. A figure is previewed there with its caption, not always with the picture. There is no list of proofs.
 - Results are recognised by their label and by the names of common functions, such as `theorem`. What a function of yours writes, and labels that it makes, are not known.
 - Formulas cannot be searched for by what they are. In both languages **Ctrl+Shift+F** finds their text.
-- Bibliographies in the format of Typst's own (`.yml`) are read for their entries, but cannot be edited here.
+- Bibliographies in the format of Typst's own (`.yml`) are read and can be cited from, but nothing is added to them here.
 - References are listed within the paper. If a file is not part of it, then within that file and what it includes.
 - If a file is only read under a condition that was not met, it is not in the exported sources. The archive of a paper that does not compile may lack more, and says so in a note.
 - If something goes wrong inside a package while the pages are laid out, for example in a CeTZ drawing, Typst does not say which place of the paper used it. The message has no line then.
@@ -568,13 +613,24 @@ The window held about 0.4 GB.
 - Restoring brings back text and figures, not the conversation with Lemma.
 
 **Reading**
-- Nothing can be written on a PDF: no highlights, notes or forms.
+- Highlights, notes and bookmarks are seen in eXposition only. They are not written into the PDF, cannot be exported, and are not taken from marks that a PDF brings along. Forms cannot be filled in.
 - A scanned page has no text to search or select. There is no text recognition.
 - PDFs with a password cannot be opened.
 - Links to other documents and to websites do nothing, on purpose.
 - Open PDFs are not opened again with a project, but each remembers its place.
 - A PDF is held in memory as a whole while it is open.
 - Animation, sound, video and scripts in a PDF are ignored.
+
+**Papers you refer to**
+- A PDF has to be on your computer. None is looked for or downloaded.
+- While a PDF is open, a change to it is noticed when the window is used again, or with **Refresh**.
+- A bibliography that only LaTeX finds, in its own folders, is not found here. The window says that it is missing. One whose name comes from a macro, or that is on the internet, is not read.
+- Entries written with `\bibitem` cannot be linked or cited from the list. The window says so.
+- Making a new bibliography is not undone by Ctrl+Z. What was written into the paper for it is.
+- While you type in a LaTeX citation, suggestions need TexLab. The list with Ctrl+Shift+C does not.
+- A highlight covers whole letters, so the bar of a fraction or a root between them may stay without colour. One that goes over a page break covers the page number too.
+- For the internet, the proxy that is set in Windows is used, but not one that comes from a configuration script.
+- Notes are plain text. A note cannot be seen from the citation, only in the PDF.
 
 **Finding mathematics**
 - An item of a list is shown as "Item" with its label, since TexLab may give it a wrong number. A section with a formula in its title is listed without its number, and formulas in titles are shown as LaTeX.
@@ -631,6 +687,8 @@ The window held about 0.4 GB.
 - Making an index. MakeIndex is not installed on the machine used; only going on without it was tried.
 - Printing on paper, and handing pages to a program that prints by itself.
 - Bibliographies by real authors, and suggestions in their long papers. The large bibliography here was generated.
+- Highlights and notes in published papers other than one, such as those of journals in two columns. The other papers here were made for the purpose with LaTeX. So was the page without text.
+- Looking up papers behind a proxy, and what the registers do when they are really busy. Both were only imitated.
 - In one of many automated runs of fast typing, a single `\` did not arrive in the text. The cause was not found. It did not happen again in several thousand more keys.
 - Long work in Lean files that take long to check, projects other than the one described above, and Lean versions other than 4.35.0.
 - More than two Lean projects at once, and long work in two.
