@@ -1,5 +1,6 @@
 //! The colours, type and measures of the interface: eXposition's dark and light
-//! themes with the Slate Blue accent, and the size of source text.
+//! themes with the Slate Blue accent, and the size of source text. The colours
+//! that mean the same in Xvibecode come from the crate that both share.
 //!
 //! A colour is read where it is used, inside a style or while painting. Then a
 //! change of theme reaches everything that is open without making it anew.
@@ -7,8 +8,9 @@
 use floem::prelude::*;
 use floem::style::{BoxShadow, Style};
 use floem::taffy::Overflow;
-use floem::text::{FONT_CONTEXT, FamilyOwned, FontWeight};
+use floem::text::{FamilyOwned, FontWeight};
 use serde::{Deserialize, Serialize};
+use xvc_core::{DARK, LIGHT, Palette, palette, set_palette};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,7 +46,15 @@ pub fn appearance() -> Appearance {
 }
 
 pub fn set_appearance(appearance: Appearance) {
+    set_palette(shared(appearance));
     APPEARANCE.with(|now| now.set(appearance));
+}
+
+fn shared(appearance: Appearance) -> &'static Palette {
+    match appearance {
+        Appearance::Dark => &DARK,
+        Appearance::Light => &LIGHT,
+    }
 }
 
 /// The size of the source of papers and Lean files.
@@ -87,6 +97,42 @@ pub fn pick<T>(dark: T, light: T) -> T {
     }
 }
 
+/// The colours that mean the same in Xvibecode, under the names they have here.
+macro_rules! shared {
+    ($($name:ident: $role:ident;)*) => {
+        $(pub fn $name() -> Color {
+            palette().$role
+        })*
+    };
+}
+
+shared! {
+    base: window;
+    plane: side_pane;
+    surface: pane;
+    raised: raised;
+    hover: hover;
+    active: selected;
+    ring: ring;
+    line: current_line;
+    text: text;
+    muted: muted;
+    subtle: subtle;
+    border: border;
+    border_subtle: rule;
+    border_strong: strong_border;
+    accent: primary;
+    accent_hover: primary_hover;
+    accent_text: accent_text;
+    accent_line: accent_line;
+    focus: focus;
+    selection: selection;
+    tooltip: tooltip;
+    tooltip_text: on_tooltip;
+    scrollbar: scrollbar;
+    close: close;
+}
+
 macro_rules! colours {
     ($($name:ident: $dark:expr, $light:expr;)*) => {
         $(pub fn $name() -> Color {
@@ -95,43 +141,18 @@ macro_rules! colours {
     };
 }
 
-// Each in the dark and in the light theme.
+// Those of this program, each in the dark and in the light theme.
 colours! {
-    // Planes, from the window up.
-    base: hex(0x141516), hex(0xe8e9ea);
     sunken: hex(0x1a1b1d), hex(0xf3f3f4);
-    plane: hex(0x1b1c1f), hex(0xf4f4f5);
-    surface: hex(0x1f2022), hex(0xffffff);
-    raised: hex(0x27282b), hex(0xffffff);
-    hover: hex(0x2b2c2f), hex(0xe7e8e9);
-    active: hex(0x333438), hex(0xdcdddf);
-    ring: clear(0xffffff, 12), clear(0x000000, 18);
-    line: clear(0xffffff, 8), clear(0x10141c, 12);
 
-    text: hex(0xe4e5e7), hex(0x1c1d20);
     strong: hex(0xffffff), hex(0x000000);
-    muted: hex(0xabaeb4), hex(0x484b52);
-    subtle: hex(0x969aa1), hex(0x5b5e66);
     disabled: hex(0x62656b), hex(0xa2a5ab);
 
-    border: hex(0x2d2e31), hex(0xdadbde);
-    border_subtle: hex(0x242527), hex(0xe8e8ea);
-    border_strong: hex(0x737780), hex(0x7e828a);
 
-    accent: hex(0x5974a0), hex(0x46638f);
-    accent_hover: hex(0x536c95), hex(0x3f5a83);
     accent_active: hex(0x435e86), hex(0x385077);
-    accent_text: hex(0xa4bde1), hex(0x3a5784);
     accent_subtle: hex(0x222b38), hex(0xe8edf4);
     accent_strong: hex(0x2b3a4f), hex(0xd6dfec);
-    accent_line: hex(0x7f9fcf), hex(0x46638f);
-    focus: hex(0x7199d6), hex(0x3d6fc4);
-    selection: hex(0x2f4260), hex(0xcfdbec);
 
-    danger_solid: hex(0xb42d31), hex(0xb03035);
-    tooltip: hex(0x3c3e42), hex(0x1c1e21);
-    tooltip_text: hex(0xf4f5f5), hex(0xf4f5f5);
-    scrollbar: clear(0x969aa1, 77), clear(0x5b5e66, 82);
     shadow: clear(0x000000, 97), clear(0x10141c, 31);
     shadow_strong: clear(0x000000, 153), clear(0x10141c, 56);
 
@@ -155,10 +176,12 @@ colours! {
 /// The base, a sheet on it, text and borders of a theme that need not be the one
 /// in use.
 pub fn swatch(appearance: Appearance) -> [Color; 4] {
-    match appearance {
-        Appearance::Dark => [hex(0x141516), hex(0x1f2022), hex(0x62656b), hex(0x2d2e31)],
-        Appearance::Light => [hex(0xe8e9ea), hex(0xffffff), hex(0xa2a5ab), hex(0xdadbde)],
-    }
+    let disabled = match appearance {
+        Appearance::Dark => hex(0x62656b),
+        Appearance::Light => hex(0xa2a5ab),
+    };
+    let shared = shared(appearance);
+    [shared.window, shared.pane, disabled, shared.border]
 }
 
 /// The text, plane and border of a status.
@@ -178,7 +201,8 @@ pub fn danger() -> Tone {
 }
 
 pub fn warning() -> Tone {
-    pick(tone(0xe4cc8b, 0x2c271c, 0x554d34), tone(0x725207, 0xf8f6f2, 0xe2dbcb))
+    let shared = palette();
+    Tone { text: shared.warning, plane: shared.warning_back, border: shared.warning_border }
 }
 
 pub fn success() -> Tone {
@@ -207,17 +231,6 @@ pub const MATH: &str = "Cambria, STIX Two Text, Georgia, serif";
 
 pub fn families(list: &str) -> Vec<FamilyOwned> {
     FamilyOwned::parse_list(list).collect()
-}
-
-pub fn register_fonts() {
-    let mut fonts = FONT_CONTEXT.lock();
-    for font in [
-        include_bytes!("../assets/fonts/eXpositionSans-Regular.ttf").as_slice(),
-        include_bytes!("../assets/fonts/eXpositionSans-Medium.ttf").as_slice(),
-        include_bytes!("../assets/fonts/eXpositionSans-Semibold.ttf").as_slice(),
-    ] {
-        fonts.collection.register_fonts(font.to_vec().into(), None);
-    }
 }
 
 /// Style shorthands of this interface.
@@ -267,5 +280,50 @@ impl StyleExt for Style {
 
     fn icon(self, size: f64) -> Self {
         self.size(size, size).flex_shrink(0.0).overflow_x(Overflow::Hidden).overflow_y(Overflow::Hidden)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Xvibecode has other wishes one day. What this program looks like is decided here.
+    #[test]
+    fn the_shared_colours_are_the_ones_of_this_program() {
+        let expected = [
+            (base as fn() -> Color, hex(0x141516), hex(0xe8e9ea)),
+            (plane as fn() -> Color, hex(0x1b1c1f), hex(0xf4f4f5)),
+            (surface as fn() -> Color, hex(0x1f2022), hex(0xffffff)),
+            (raised as fn() -> Color, hex(0x27282b), hex(0xffffff)),
+            (hover as fn() -> Color, hex(0x2b2c2f), hex(0xe7e8e9)),
+            (active as fn() -> Color, hex(0x333438), hex(0xdcdddf)),
+            (ring as fn() -> Color, clear(0xffffff, 12), clear(0x000000, 18)),
+            (line as fn() -> Color, clear(0xffffff, 8), clear(0x10141c, 12)),
+            (text as fn() -> Color, hex(0xe4e5e7), hex(0x1c1d20)),
+            (muted as fn() -> Color, hex(0xabaeb4), hex(0x484b52)),
+            (subtle as fn() -> Color, hex(0x969aa1), hex(0x5b5e66)),
+            (border as fn() -> Color, hex(0x2d2e31), hex(0xdadbde)),
+            (border_subtle as fn() -> Color, hex(0x242527), hex(0xe8e8ea)),
+            (border_strong as fn() -> Color, hex(0x737780), hex(0x7e828a)),
+            (accent as fn() -> Color, hex(0x5974a0), hex(0x46638f)),
+            (accent_hover as fn() -> Color, hex(0x536c95), hex(0x3f5a83)),
+            (accent_text as fn() -> Color, hex(0xa4bde1), hex(0x3a5784)),
+            (accent_line as fn() -> Color, hex(0x7f9fcf), hex(0x46638f)),
+            (focus as fn() -> Color, hex(0x7199d6), hex(0x3d6fc4)),
+            (selection as fn() -> Color, hex(0x2f4260), hex(0xcfdbec)),
+            (tooltip as fn() -> Color, hex(0x3c3e42), hex(0x1c1e21)),
+            (tooltip_text as fn() -> Color, hex(0xf4f5f5), hex(0xf4f5f5)),
+            (scrollbar as fn() -> Color, clear(0x969aa1, 77), clear(0x5b5e66, 82)),
+            (close, hex(0xb42d31), hex(0xb03035)),
+            (|| warning().text, hex(0xe4cc8b), hex(0x725207)),
+            (|| warning().plane, hex(0x2c271c), hex(0xf8f6f2)),
+            (|| warning().border, hex(0x554d34), hex(0xe2dbcb)),
+        ];
+        for (n, (colour, dark, light)) in expected.into_iter().enumerate() {
+            set_appearance(Appearance::Dark);
+            assert_eq!(colour(), dark, "{n}, dark");
+            set_appearance(Appearance::Light);
+            assert_eq!(colour(), light, "{n}, light");
+        }
     }
 }

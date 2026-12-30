@@ -367,7 +367,7 @@ fn caption_button(
                 .flex_shrink(0.0)
                 .items_center()
                 .justify_center()
-                .hover(|s| s.background(if closes { theme::danger_solid() } else { theme::hover() }))
+                .hover(|s| s.background(if closes { theme::close() } else { theme::hover() }))
         })
 }
 

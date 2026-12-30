@@ -347,7 +347,7 @@ fn a_font_of_the_project_does_not_mix_up_its_files() {
     let main = "#set text(font: \"eXposition Sans\")\nFront words here.\n#include \"sections/last.typ\"\n";
     let last = "\n\nBackmost words here.\n";
     let paper = Paper::new(&[("main.typ", main), ("sections/last.typ", last)]);
-    let font = include_bytes!("../../exposition-app/assets/fonts/eXpositionSans-Regular.ttf");
+    let font = include_bytes!("../../../../xvc/crates/xvc-core/assets/fonts/eXpositionSans-Regular.ttf");
     paper.write("fonts/own.ttf", font);
     let build = paper.built(&[]);
     assert_eq!(behind(&build, "Front"), ("main.typ".into(), "Front".into()));

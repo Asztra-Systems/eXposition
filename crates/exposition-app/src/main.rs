@@ -145,7 +145,7 @@ fn main() {
     #[cfg(feature = "automation")]
     let _server = serve_automation();
 
-    theme::register_fonts();
+    xvc_core::register_fonts();
     motion::follow_system();
     let preferences = preferences::Preferences::in_folder(state.folder());
     let look = preferences.look();
