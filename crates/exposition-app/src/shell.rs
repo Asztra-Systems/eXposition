@@ -886,6 +886,11 @@ impl Shell {
         self.has_paper() || self.panes.in_use().is_some()
     }
 
+    /// Whether the main document is gone while something else is open. That is said above the tabs.
+    pub fn misses_main(&self) -> bool {
+        self.vanished.with(Option::is_some) && self.has_front()
+    }
+
     /// Nothing at all is open, so there is something to begin with.
     pub fn is_start(&self) -> bool {
         self.sources.folder.with(Option::is_none) && !self.has_front() && !self.panes.settings.get()

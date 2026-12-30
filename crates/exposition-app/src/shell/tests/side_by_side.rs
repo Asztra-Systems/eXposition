@@ -13,6 +13,7 @@ use super::projects::{Desk, desk, patiently};
 use super::strip::{CHAPTER, Named, mixed};
 use super::*;
 use crate::file::SaveState;
+use crate::layout::Placement;
 use crate::reader::Reader;
 
 impl Desk {
@@ -520,6 +521,25 @@ fn a_list_that_was_put_away_stays_away_when_its_key_finds_no_room() {
     assert!(!desk.has_list(), "it was put away");
     desk.test.control("b");
     assert!(desk.has_list());
+}
+
+#[test]
+fn documents_keep_the_height_that_they_need_below_what_is_said_of_the_main_document() {
+    let mut desk = mixed();
+    desk.split("nash.pdf", "proof.tex", Side::Below);
+    let book = desk.at("Book");
+    let mut desk = desk.again();
+    patiently(|| fs::remove_file(book.join("main.tex")));
+    desk.open(&book);
+    desk.open(&book.join("One.lean"));
+    assert_eq!(desk.groups(), ["proof.tex [One.lean]", "[nash.pdf]"]);
+    desk.said("The main document, main.tex, is no longer here.");
+    desk.resize(1440.0, 620.0);
+    desk.test.shell.panes.layout.update(|layout| layout.info_placement = Some(Placement::Below));
+    desk.test.settle();
+    let border = desk.pane("nash.pdf").y1 + theme::GAP / 2.0;
+    desk.pull(Point::new(700.0, border), Point::new(700.0, 100.0));
+    assert!(desk.has_room("One.lean") && desk.has_room("nash.pdf"), "{}", desk.pane("nash.pdf"));
 }
 
 #[test]

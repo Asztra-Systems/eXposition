@@ -543,9 +543,13 @@ fn edge(shell: &Rc<Shell>, region: Region) -> impl Fn() -> Color + use<> {
 // Sizes
 
 impl Shell {
-    /// The room that the open documents need, if they are not hidden.
+    /// The room that the open documents need with what is said above them, if they are not hidden.
     fn least(&self) -> Size {
-        if self.tabs_show() { self.panes.least.get() } else { Size::ZERO }
+        if !self.tabs_show() {
+            return Size::ZERO;
+        }
+        let above = if self.misses_main() { theme::PANE_HEADER + theme::GAP } else { 0.0 };
+        self.panes.least.get() + Size::new(0.0, above)
     }
 
     pub fn columns(&self) -> Columns {

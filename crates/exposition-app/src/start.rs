@@ -613,17 +613,17 @@ pub fn no_main_strip(shell: &Rc<Shell>) -> impl IntoView + use<> {
         .style(move |s| {
             let tone = theme::warning();
             s.width_full()
+                .height(theme::PANE_HEADER)
                 .flex_shrink(0.0)
                 .gap(10.0)
                 .padding_left(14.0)
                 .padding_right(6.0)
-                .padding_vert(5.0)
                 .items_center()
                 .color(tone.text)
                 .background(tone.plane)
                 .border(1.0)
                 .border_color(tone.border)
                 .border_radius(12.0)
-                .apply_if(vanished.with(Option::is_none) || !shown.has_front(), |s| s.hide())
+                .apply_if(!shown.misses_main(), |s| s.hide())
         })
 }
