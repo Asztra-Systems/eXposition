@@ -32,6 +32,7 @@ use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 
 use crate::differences::Differences;
+use crate::sources::PARTING;
 
 /// How long typing pauses before the text is saved, and how long a save is put
 /// off while typing goes on.
@@ -145,7 +146,11 @@ enum Found {
 }
 
 pub struct OpenFile {
-    path: RefCell<PathBuf>,
+    /// Names this document as long as it is open. Opened again it has another one.
+    pub number: u64,
+    /// It is never disposed. That would take along whatever still follows it, and names are shown by what outlives
+    /// a file.
+    path: RwSignal<PathBuf>,
     /// Names the path, and still does when its folder is gone.
     id: RefCell<PaperId>,
     /// The document makes every line end like this.
@@ -217,15 +222,31 @@ impl OpenFile {
         // Whoever was writing the file is gone or done. What came of it is
         // settled before the text is read, and so before it can be saved.
         state.settle_edits(&id, path)?;
-        Self::load(state, path, Some(lock))
+        let file = Self::load(state, path, true)?;
+        file.lock.replace(Some(lock));
+        Ok(file)
     }
 
     /// Open a file that is only read.
     pub fn read(state: Arc<State>, path: &Path) -> Result<Rc<Self>, OpenError> {
-        Self::load(state, path, None)
+        Self::load(state, path, false)
     }
 
-    fn load(state: Arc<State>, path: &Path, lock: Option<Lock>) -> Result<Rc<Self>, OpenError> {
+    /// Open the file again, for a document that takes the place of this one. This one writes nothing from then on, and
+    /// nobody else gets to write the file in between. If the file cannot be read, this one goes on as it was.
+    pub fn read_anew(&self) -> Result<Rc<Self>, OpenError> {
+        let path = self.path();
+        // Held, so that no save comes between.
+        let mut disk = lock(&self.on_disk);
+        self.state.settle_edits(&self.id.borrow(), &path)?;
+        let new = Self::load(self.state.clone(), &path, true)?;
+        disk.is_away = true;
+        new.lock.replace(self.lock.take());
+        Ok(new)
+    }
+
+    /// The caller has the lock of a file that is edited, and gives it to it.
+    fn load(state: Arc<State>, path: &Path, is_edited: bool) -> Result<Rc<Self>, OpenError> {
         let file = files::load(path)?;
         let id = PaperId::of(path);
         let scope = Scope::new();
@@ -234,23 +255,25 @@ impl OpenFile {
         // What the document makes of every line that is put into it.
         let line_ending = LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars();
         // A file that is only read is not written, so nothing is brought back into it.
-        let kept = lock.as_ref().and_then(|_| unsaved::find(&state, &id));
+        let kept = is_edited.then(|| unsaved::find(&state, &id)).flatten();
         let never_saved = kept.clone().and_then(|kept| unless_there(kept, &String::from(&text), line_ending));
         if kept.is_some() && never_saved.is_none() {
             // It got there after all.
             let _ = unsaved::keep(&state, &id, None);
         }
+        let number = next_number();
         let open = Rc::new(Self {
-            path: RefCell::new(path.to_path_buf()),
+            number,
+            path: Scope::new().create_rw_signal(path.to_path_buf()),
             line_ending,
             has_old_line_ends: file.text != String::from(&text),
             scope,
-            document_id: format!("{}-{}-{}", std::process::id(), id.key, next_number()),
+            document_id: format!("{}-{}-{number}", std::process::id(), id.key),
             id: RefCell::new(id),
             document: document.clone(),
             bom: Cell::new(file.bom),
             state,
-            lock: RefCell::new(lock),
+            lock: RefCell::default(),
             log: RefCell::default(),
             text: RefCell::new(text),
             revision: scope.create_rw_signal(0),
@@ -382,14 +405,31 @@ impl OpenFile {
         self.lock.take();
     }
 
+    /// Close it, and free what it owned once nothing moves in its views any more.
+    pub fn let_go(&self) {
+        self.close();
+        let scope = self.scope;
+        Timer::after(PARTING, move || scope.dispose());
+    }
+
     // Moving
 
     pub fn path(&self) -> PathBuf {
-        self.path.borrow().clone()
+        self.path.get_untracked()
+    }
+
+    /// The path for what shows it, and has to show another one once the file moves.
+    pub fn follow_path(&self) -> PathBuf {
+        self.path.get()
     }
 
     pub fn name(&self) -> String {
-        name_of(&self.path.borrow())
+        self.path.with_untracked(|path| name_of(path))
+    }
+
+    /// The same for a name.
+    pub fn follow_name(&self) -> String {
+        self.path.with(|path| name_of(path))
     }
 
     /// By this its text is kept, also once its folder is gone.
@@ -407,7 +447,7 @@ impl OpenFile {
     /// opens it there meanwhile. Nothing if it is the same for the system.
     pub fn reserve(&self, to: &Path) -> Result<Option<Lock>, OpenError> {
         let id = PaperId::of(to);
-        if id == PaperId::of(&self.path.borrow()) {
+        if id == PaperId::of(&self.path()) {
             return Ok(None);
         }
         let lock = Lock::try_take(&self.state.paper_lock(&id)).map_err(StateError::from)?;
@@ -430,9 +470,8 @@ impl OpenFile {
 
     /// The file is at another path now. Text, caret, history and revisions go on.
     pub fn arrived(&self, to: &Path, reserved: Option<Lock>) {
-        let from = self.path.replace(to.to_path_buf());
         // How it is typeset goes with a main document.
-        let (from, to_id) = (PaperId::of(&from), PaperId::of(to));
+        let (from, to_id) = (PaperId::of(&self.path()), PaperId::of(to));
         let was = self.id.replace(to_id.clone());
         // What is offered goes along.
         if let Ok(kept) = unsaved::carry(&self.state, self.never_saved.get_untracked(), &was, to) {
@@ -449,9 +488,12 @@ impl OpenFile {
             // As when a file is opened: whatever is on record for this path.
             let _ = self.state.settle_edits(&PaperId::of(to), to);
         }
-        let mut disk = lock(&self.on_disk);
-        disk.path = to.to_path_buf();
-        disk.is_away = false;
+        {
+            let mut disk = lock(&self.on_disk);
+            disk.path = to.to_path_buf();
+            disk.is_away = false;
+        }
+        self.path.set(to.to_path_buf());
     }
 
     /// Follow no response any more. Their conversation is closed.

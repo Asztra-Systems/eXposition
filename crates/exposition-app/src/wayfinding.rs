@@ -394,7 +394,7 @@ impl Shell {
             let arrived = match &spot.place {
                 Whereabouts::Written(written) => {
                     drop(trail);
-                    let source = self.source_at(&written.path).ok();
+                    let source = self.sources.open_own(&written.path).ok();
                     trail = self.trail.borrow_mut();
                     source.map(Arrival::Source)
                 }
@@ -444,24 +444,12 @@ impl Shell {
         });
     }
 
-    /// The source of a file of this project, opened if it was not.
-    pub fn source_at(&self, path: &Path) -> Result<Rc<SourceView>, String> {
-        if let Some(source) = self.sources.find(path) {
-            return Ok(source);
-        }
-        self.sources.check_place(path)?;
-        let source = self.sources.load(path, false).map_err(|error| error.to_string())?;
-        self.sources.add(&source);
-        Ok(source)
-    }
-
     /// Bring the tab of a source to the front, and act once it has its size.
     fn bring_up(self: &Rc<Self>, source: &Rc<SourceView>, act: impl Fn() + 'static) {
-        let front = self.front_of(source);
-        let was_open = Effect::untrack(|| {
-            self.tabs_show() && !self.panes.settings.get() && self.panes.front.with(|shown| *shown == front)
-        });
-        self.panes.show(front);
+        let number = source.file.number;
+        let was_open =
+            Effect::untrack(|| self.tabs_show() && !self.panes.settings.get() && self.panes.is_in_front(number));
+        self.panes.show(Some(number));
         if was_open {
             act();
         } else {
@@ -474,7 +462,7 @@ impl Shell {
         if Kind::of(&place.file) == Kind::Lean {
             return self.go_to_lean(&place.file, |text| Lines::of(text).offset(place.span.start));
         }
-        let source = match self.source_at(&place.file) {
+        let source = match self.sources.open_own(&place.file) {
             Ok(source) => source,
             Err(reason) => return self.say(reason),
         };
@@ -521,7 +509,7 @@ impl Shell {
         BeforeProof {
             spot: self.spot(),
             region: self.region.get_untracked(),
-            front: self.panes.front.get_untracked(),
+            front: Effect::untrack(|| self.front_path()),
             is_revealed: self.panes.revealed.get_untracked(),
         }
     }
@@ -535,7 +523,8 @@ impl Shell {
         });
         if left.region == Some(Region::Pages) {
             // The pages stay where they are while a proof is read.
-            self.panes.show(left.front.clone());
+            let front = left.front.as_deref().and_then(|front| self.document_at(front));
+            self.panes.show(front.map(|front| front.number()));
             self.panes.revealed.set(left.is_revealed);
             self.focus(Region::Pages);
             return true;

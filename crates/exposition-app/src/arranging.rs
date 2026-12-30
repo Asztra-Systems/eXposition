@@ -19,6 +19,7 @@ use crate::file::OpenFile;
 use crate::lean::LeanFile;
 use crate::over::Question;
 use crate::palette::Purpose;
+use crate::panes::OpenDocument;
 use crate::reader::is_same;
 use crate::reader::reference::Reference;
 use crate::shell::{Region, Shell};
@@ -37,6 +38,12 @@ struct Open {
 impl Open {
     fn files(&self) -> impl Iterator<Item = &Rc<OpenFile>> {
         self.sources.iter().map(|one| &one.file).chain(self.lean.iter().map(|one| &one.file))
+    }
+
+    fn documents(&self) -> impl Iterator<Item = OpenDocument> {
+        let sources = self.sources.iter().cloned().map(OpenDocument::Source);
+        let lean = self.lean.iter().cloned().map(OpenDocument::Lean);
+        sources.chain(lean).chain(self.references.iter().cloned().map(OpenDocument::Reference))
     }
 }
 
@@ -241,12 +248,9 @@ impl Shell {
         Effect::batch(|| {
             self.tree.naming.set(None);
             for (one, reserved) in kept.iter().zip(reserved) {
-                let (old, new) = (one.file.path(), moved_path(&one.file.path(), path, &to));
+                let new = moved_path(&one.file.path(), path, &to);
                 one.file.arrived(&new, reserved);
                 one.kind.set(Kind::of(&new));
-                if self.panes.front.with_untracked(|front| front.as_ref() == Some(&old)) {
-                    self.panes.front.set(Some(new));
-                }
             }
             self.open_again(closed, path, &to);
             self.tree.moved(path, &to);
@@ -306,21 +310,27 @@ impl Shell {
         files.extend(open.references.iter().map(|one| (one.path.clone(), None)));
         let offered = |file: &Rc<OpenFile>| Some((file.path(), file.id(), file.never_saved.get_untracked()?));
         let never_saved = open.files().filter_map(offered).collect();
-        let front = self.panes.front.get_untracked().filter(|front| files.iter().any(|(path, _)| path == front));
+        let front = Effect::untrack(|| self.front_path()).filter(|front| files.iter().any(|(path, _)| path == front));
         Effect::batch(|| {
             if front.is_some() {
-                self.panes.front.set(None);
+                self.panes.bring_forward(None);
             }
-            open.sources.iter().for_each(|one| self.sources.close(one));
-            open.lean.iter().for_each(|one| self.lean.put_away(one));
-            open.references.iter().for_each(|one| self.close_reference(&one.path));
+            for document in open.documents() {
+                if let Err(reason) = self.panes.close(&document) {
+                    self.trouble.set(Some(reason));
+                }
+            }
         });
+        if !open.references.is_empty() {
+            // One of them may have had the keyboard.
+            self.focus(self.main_region());
+        }
         Closed { files, never_saved, order, front }
     }
 
     /// Open what was closed, now that `from` is at `to`.
     fn open_again(self: &Rc<Self>, closed: Closed, from: &Path, to: &Path) {
-        let before = self.panes.front.get_untracked();
+        let before = Effect::untrack(|| self.panes.front());
         for (path, id, text) in closed.never_saved {
             let path = moved_path(&path, from, to);
             // What is no text any more is not opened. Where this is now, it is found once the file
@@ -335,11 +345,8 @@ impl Shell {
                 match (Kind::of(&path), left) {
                     (Kind::Lean, _) => _ = self.lean.open(&path),
                     (Kind::Pdf, _) => self.bring_reference(&path),
-                    (kind, Some(left)) if kind.is_source() => match self.sources.load(&path, false) {
-                        Ok(source) => {
-                            source.start_at(*left);
-                            self.sources.add(&source);
-                        }
+                    (kind, Some(left)) if kind.is_source() => match self.sources.open(&path) {
+                        Ok(source) => source.start_at(*left),
                         Err(error) => self.trouble.set(Some(error.to_string())),
                     },
                     // It has another ending now, and is no text any more.
@@ -347,18 +354,10 @@ impl Shell {
                 }
             }
             let order: Vec<PathBuf> = closed.order.iter().map(|path| moved_path(path, from, to)).collect();
-            self.sources.list.update(|list| {
-                list.sort_by_key(|one| order.iter().position(|path| *path == one.file.path()));
-            });
-            let front = closed.front.map(|front| moved_path(&front, from, to)).filter(|front| self.is_open(front));
-            self.panes.front.set(front.or(before));
+            self.panes.order_sources(|one| order.iter().position(|path| *path == one.file.path()));
+            let front = closed.front.and_then(|front| self.document_at(&moved_path(&front, from, to)));
+            self.panes.bring_forward(front.map(|front| front.number()).or(before));
         });
-    }
-
-    pub fn is_open(&self, path: &Path) -> bool {
-        self.sources.find(path).is_some()
-            || self.lean.files.with_untracked(|all| all.iter().any(|one| one.file.path() == path))
-            || self.references.with_untracked(|all| all.iter().any(|one| one.path == path))
     }
 
     pub fn ask_to_delete(self: &Rc<Self>, entry: &Entry) {

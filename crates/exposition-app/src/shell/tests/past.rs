@@ -268,6 +268,27 @@ fn files_that_are_gone_come_back_into_their_editors() {
 }
 
 #[test]
+fn a_version_that_is_no_text_leaves_the_open_file_as_it_is() {
+    let mut desk = desk();
+    desk.make(&[("Book/main.tex", MAIN), (OPEN, "An open proof.\n"), (CLOSED, "")]);
+    let bytes = b"caf\xE9\n";
+    fs::write(desk.at(CLOSED), bytes).unwrap();
+    desk.open(&desk.at("Book"));
+    desk.until("the project was gone through", |desk| !desk.versions().is_empty());
+    let first = desk.versions().remove(0);
+    fs::write(desk.at(CLOSED), "A closed proof.\n").unwrap();
+    desk.timeline().observe(&[], || false).unwrap();
+    desk.open(&desk.at(CLOSED));
+    let file = desk.source(CLOSED).file.clone();
+    desk.restore(&first, What::File("closed/proof.tex".into()));
+    assert_eq!(fs::read(desk.at(CLOSED)).unwrap(), bytes);
+    assert!(Rc::ptr_eq(&desk.source(CLOSED).file, &file) && !file.is_read_only());
+    assert_eq!(file.text(), "A closed proof.\n");
+    assert!(desk.trouble().contains("not UTF-8"), "{}", desk.trouble());
+    desk.until("it asks which one stays", |_| file.save_state.get_untracked() == SaveState::ChangedOnDisk);
+}
+
+#[test]
 fn a_change_by_another_program_is_shown_before_it_is_replaced() {
     let mut desk = book();
     let first = desk.versions().remove(0);

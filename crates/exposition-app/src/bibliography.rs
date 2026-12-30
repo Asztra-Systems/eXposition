@@ -728,7 +728,7 @@ impl Shell {
         let main = match goal {
             Goal::Book(_) => None,
             Goal::First { main, lines, .. } => {
-                let main = self.source_at(main)?;
+                let main = self.sources.open_own(main)?;
                 let now = entry::declaration(
                     main.kind.get_untracked(),
                     &main.file.text(),
@@ -747,7 +747,7 @@ impl Shell {
             Project { root: &root }.new_file(folder, &name_of(book)).map_err(|error| error.to_string())?;
             self.tree.changed(&[folder]);
         }
-        let source = self.source_at(book)?;
+        let source = self.sources.open_own(book)?;
         if source.file.is_read_only() {
             return Err(format!("{} cannot be changed.", source.file.name()));
         }

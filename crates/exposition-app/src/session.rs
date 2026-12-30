@@ -2,7 +2,7 @@
 //! view and its conversation.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,52 +14,13 @@ use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
 use crate::file::next_number;
-use crate::layout::Arrangement;
 use crate::lean::Lean;
 use crate::manuscript::Viewer;
+use crate::panes::Panes;
 use crate::paper::Paper;
 use crate::reader::Desk;
 use crate::source::SourceView;
 use crate::sources::{CHANGED, PARTING, Sources};
-
-/// Which panes are shown, and what is in front in the working area.
-#[derive(Clone, Copy)]
-pub struct Panes {
-    /// What the researcher arranged, and what is remembered.
-    pub layout: RwSignal<Arrangement>,
-    /// Something behind the expanded conversation was asked for. It shows until
-    /// the researcher goes back, and the arrangement stays as it is.
-    pub revealed: RwSignal<bool>,
-    /// Settings lie over what is in front.
-    pub settings: RwSignal<bool>,
-    /// The file or the reference that is in front, or else the main document is.
-    pub front: RwSignal<Option<PathBuf>>,
-}
-
-impl Panes {
-    pub fn new(scope: Scope) -> Self {
-        Self {
-            layout: scope.create_rw_signal(Arrangement::default()),
-            revealed: scope.create_rw_signal(false),
-            settings: scope.create_rw_signal(false),
-            front: scope.create_rw_signal(None),
-        }
-    }
-
-    /// Bring a tab into sight.
-    pub fn show(&self, front: Option<PathBuf>) {
-        Effect::batch(|| {
-            self.settings.set(false);
-            self.revealed.set(true);
-            self.front.set(front);
-        });
-    }
-
-    /// Whether the conversation takes the place of the tabs.
-    pub fn is_lemma_expanded(&self) -> bool {
-        self.layout.with(|layout| layout.expanded) && !self.revealed.get() && !self.settings.get()
-    }
-}
 
 /// A paragraph without the headings right above it, unless `offset` is in one.
 fn below_headings(text: &str, passage: Range<usize>, offset: usize) -> Range<usize> {
@@ -160,9 +121,7 @@ impl Session {
     /// followed through the edits of that same file.
     pub fn reveal_source(&self, build: &Build, span: SourceSpan) {
         let Some(typeset) = build.sources.get(span.file) else { return };
-        let known = self.sources.find(&typeset.path).map(Ok);
-        let source = known.unwrap_or_else(|| self.sources.open_unchanged(&typeset.path, typeset.hash));
-        match source {
+        match self.sources.open_unchanged(&typeset.path, typeset.hash) {
             Ok(source) => match source.file.revision_of(typeset.hash) {
                 Some(revision) => self.reveal_in(&source, span.range, revision),
                 None => self.tell(CHANGED),
@@ -182,15 +141,9 @@ impl Session {
     /// `compiled` is its place in the text that LaTeX read, and is followed
     /// through the edits since.
     pub fn reveal_line(&self, path: Option<&Path>, line: u32, compiled: Option<&Place>) {
-        let open = |path: &Path| match (self.sources.find(path), compiled) {
-            (Some(source), _) => Ok(source),
-            (None, Some(compiled)) => self.sources.open_unchanged(path, compiled.hash),
-            (None, None) => {
-                self.sources.check_place(path)?;
-                let source = self.sources.load(path, false).map_err(|error| error.to_string())?;
-                self.sources.add(&source);
-                Ok(source)
-            }
+        let open = |path: &Path| match compiled {
+            Some(compiled) => self.sources.open_unchanged(path, compiled.hash),
+            None => self.sources.open_own(path),
         };
         let source = match path.map_or_else(|| Ok(self.source.clone()), open) {
             Ok(source) => source,
@@ -210,17 +163,11 @@ impl Session {
         self.show_source(&source, start, start..start + length);
     }
 
-    /// The tab of a source: the main document has none of its own to name.
-    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
-        (!Rc::ptr_eq(source, &self.source)).then(|| source.file.path())
-    }
-
     fn show_source(&self, source: &Rc<SourceView>, caret: usize, passage: Range<usize>) {
-        let (panes, front) = (self.panes, self.front_of(source));
-        let was_open = Effect::untrack(|| {
-            !panes.is_lemma_expanded() && !panes.settings.get() && panes.front.with(|shown| *shown == front)
-        });
-        panes.show(front);
+        let (panes, number) = (self.panes, source.file.number);
+        let was_open =
+            Effect::untrack(|| !panes.is_lemma_expanded() && !panes.settings.get() && panes.is_in_front(number));
+        panes.show(Some(number));
         let source = source.clone();
         let show = move || source.reveal(caret, passage);
         if was_open {

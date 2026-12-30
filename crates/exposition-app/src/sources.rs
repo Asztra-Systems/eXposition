@@ -17,8 +17,10 @@ use exposition_workspace::project::{self, Kind};
 use exposition_workspace::state::State;
 use exposition_workspace::tex::Source;
 use floem::prelude::*;
+use floem::reactive::ReadSignal;
 
 use crate::file::{LAST_WRITE, OpenError, OpenFile, Report, Saving};
+use crate::panes::{OpenDocument, Panes};
 use crate::reader::is_same;
 use crate::source::SourceView;
 
@@ -44,7 +46,8 @@ pub struct Sources {
     /// The project folder. Nothing outside it is opened from its pages.
     pub folder: RwSignal<Option<PathBuf>>,
     /// In the order of their tabs, the main document first.
-    pub list: RwSignal<Vec<Rc<SourceView>>>,
+    pub list: ReadSignal<Vec<Rc<SourceView>>>,
+    panes: Panes,
     on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
     on_edited: RefCell<Vec<OnEdited>>,
@@ -52,11 +55,12 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn new(state: Arc<State>, scope: Scope) -> Rc<Self> {
+    pub fn new(state: Arc<State>, scope: Scope, panes: Panes) -> Rc<Self> {
         Rc::new(Self {
             state,
             folder: scope.create_rw_signal(None),
-            list: scope.create_rw_signal(Vec::new()),
+            list: panes.sources(),
+            panes,
             on_saving: RefCell::default(),
             on_written: RefCell::default(),
             on_edited: RefCell::default(),
@@ -103,14 +107,65 @@ impl Sources {
         self.list.with_untracked(|list| list.iter().map(|source| source.file.on_screen()).collect())
     }
 
-    /// Open a file that is not in the list yet. The main document may be waited
-    /// for, since Lemma can be about to finish a write.
-    pub fn load(&self, path: &Path, is_main: bool) -> Result<Rc<SourceView>, OpenError> {
-        if std::fs::metadata(path).is_ok_and(|data| data.len() > LARGEST) {
-            return Err(OpenError::TooLarge(self.name(path)));
+    /// The source of a file, opened if it was not.
+    pub fn open(&self, path: &Path) -> Result<Rc<SourceView>, OpenError> {
+        if let Some(source) = self.find(path) {
+            return Ok(source);
         }
+        let source = self.load(path, false)?;
+        self.panes.open(OpenDocument::Source(source.clone()));
+        Ok(source)
+    }
+
+    /// The same for a file that something else led to. It is opened only if it is one of this project.
+    pub fn open_own(&self, path: &Path) -> Result<Rc<SourceView>, String> {
+        if self.find(path).is_none() {
+            self.check_place(path)?;
+        }
+        self.open(path).map_err(|error| error.to_string())
+    }
+
+    /// The same for a file that pages were made from. It is opened only if it is what they were made from.
+    pub fn open_unchanged(&self, path: &Path, hash: ContentHash) -> Result<Rc<SourceView>, String> {
+        if let Some(source) = self.find(path) {
+            return Ok(source);
+        }
+        self.check_place(path)?;
+        let source = self.load(path, false).map_err(|error| error.to_string())?;
+        if source.file.hash() != hash {
+            source.file.let_go();
+            return Err(CHANGED.into());
+        }
+        self.panes.open(OpenDocument::Source(source.clone()));
+        Ok(source)
+    }
+
+    /// Read a file that is not open yet. The main document may be waited for,
+    /// since Lemma can be about to finish a write.
+    pub fn load(&self, path: &Path, is_main: bool) -> Result<Rc<SourceView>, OpenError> {
+        self.check_size(path)?;
         let patience = if is_main { LAST_WRITE } else { Duration::ZERO };
-        let file = OpenFile::open(self.state.clone(), path, patience)?;
+        Ok(self.host(OpenFile::open(self.state.clone(), path, patience)?))
+    }
+
+    /// Read a file again for a source that takes the place of this one, with its caret where it was.
+    pub fn read_anew(&self, old: &SourceView) -> Result<Rc<SourceView>, OpenError> {
+        self.check_size(&old.file.path())?;
+        let new = self.host(old.file.read_anew()?);
+        new.start_at(old.left().in_other(&old.file.text(), &new.file.text()));
+        Ok(new)
+    }
+
+    fn check_size(&self, path: &Path) -> Result<(), OpenError> {
+        match std::fs::metadata(path) {
+            Ok(data) if data.len() > LARGEST => Err(OpenError::TooLarge(self.name(path))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Give a file its editor, and have those hear of it who want to.
+    fn host(&self, file: Rc<OpenFile>) -> Rc<SourceView> {
+        let kind = Kind::of(&file.path());
         let (this, saving) = (Rc::downgrade(&file), self.on_saving.borrow().clone());
         file.on_saving(move |step| {
             if let (Some(file), Some(saving)) = (this.upgrade(), &saving) {
@@ -126,7 +181,7 @@ impl Sources {
         if let Some(reported) = self.on_report.borrow().clone() {
             file.on_report(move |file, report| reported(file, report));
         }
-        let source = SourceView::new(file, Kind::of(path));
+        let source = SourceView::new(file, kind);
         let (this, edited) = (Rc::downgrade(&source), self.on_edited.borrow().clone());
         source.file.on_edit(move |splices, after| {
             let Some(source) = this.upgrade() else { return };
@@ -135,24 +190,7 @@ impl Sources {
                 edited(&source.file.path(), splices, after, source.file.log().revision());
             }
         });
-        Ok(source)
-    }
-
-    pub fn add(&self, source: &Rc<SourceView>) {
-        self.list.update(|list| list.push(source.clone()));
-    }
-
-    /// Open a file that pages were made from, if it is what they were made from.
-    /// Otherwise the reason why not.
-    pub fn open_unchanged(&self, path: &Path, hash: ContentHash) -> Result<Rc<SourceView>, String> {
-        self.check_place(path)?;
-        let source = self.load(path, false).map_err(|error| error.to_string())?;
-        if source.file.hash() != hash {
-            let_go(&source);
-            return Err(CHANGED.into());
-        }
-        self.add(&source);
-        Ok(source)
+        source
     }
 
     /// Whether a file that LaTeX named may be opened from here.
@@ -165,23 +203,11 @@ impl Sources {
         }
     }
 
-    /// Close a file, all of which is saved, and take it from the list.
-    pub fn close(&self, source: &Rc<SourceView>) {
-        let_go(source);
-        self.list.update(|list| list.retain(|one| !Rc::ptr_eq(one, source)));
-    }
-
     /// Close everything but `kept`, which goes on in what is opened next.
     pub fn close_all_but(&self, kept: Option<&Rc<SourceView>>) {
-        let list = self.list.try_update(std::mem::take).unwrap_or_default();
-        list.iter().filter(|one| kept.is_none_or(|kept| !Rc::ptr_eq(kept, one))).for_each(let_go);
+        let all = self.list.get_untracked().into_iter();
+        for source in all.filter(|one| kept.is_none_or(|kept| !Rc::ptr_eq(kept, one))) {
+            self.panes.give_up(&OpenDocument::Source(source));
+        }
     }
-}
-
-/// Close a file, and free what it owned once nothing moves in its views any
-/// more.
-fn let_go(source: &Rc<SourceView>) {
-    source.file.close();
-    let scope = source.file.scope;
-    Timer::after(PARTING, move || scope.dispose());
 }

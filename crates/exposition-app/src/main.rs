@@ -39,6 +39,7 @@ mod opening;
 mod output;
 mod over;
 mod palette;
+mod panes;
 mod paper;
 mod past;
 mod past_view;

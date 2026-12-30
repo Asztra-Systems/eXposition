@@ -272,7 +272,7 @@ fn an_open_lean_file_follows_the_disk_too() {
     wait(&mut desk);
     let names: Vec<String> = desk.test.shell.lean.files.get_untracked().iter().map(|lean| lean.file.name()).collect();
     assert_eq!(names, ["One.lean", "Two.lean"]);
-    assert_eq!(desk.test.shell.panes.front.get_untracked(), Some(desk.at(one)));
+    assert_eq!(desk.front(), Some(desk.at(one)));
     desk.test.type_in("by ");
     let expected = theirs.replace("trivial", "by by trivial").replace('\n', "\r\n");
     desk.until("it is written on in the same place", |desk| desk.read(one).unwrap() == expected);
@@ -434,8 +434,8 @@ fn a_file_that_is_gone_can_be_closed_if_nothing_in_it_was_unsaved() {
         desk.until("both are missed", |_| files.iter().all(|file| is(file, SaveState::Missing)));
     };
     let close = |desk: &mut Desk| {
-        shell.close_source(&shell.sources.find(&proof).unwrap());
-        shell.close_lean(&one);
+        shell.close_document(&shell.document_at(&proof).unwrap());
+        shell.close_document(&shell.document_at(&one).unwrap());
         desk.test.settle();
     };
     take_away(&mut desk);

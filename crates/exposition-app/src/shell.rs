@@ -20,6 +20,7 @@ use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Size;
 use floem::prelude::*;
+use floem::reactive::ReadSignal;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::{AnyView, ViewId};
 
@@ -34,13 +35,14 @@ use crate::menu::Menu;
 use crate::names::Names;
 use crate::over::{self, Over, Stops};
 use crate::palette::Purpose;
+use crate::panes::{OpenDocument, Panes};
 use crate::paper::{BuildState, Paper};
 use crate::past::Past;
 use crate::preferences::{Look, Owner, Preferences};
 use crate::projects::{Project, Projects};
 use crate::reader::reference::{Reference, reference_view};
 use crate::reader::{self, Desk, Views, is_same};
-use crate::session::{Panes, Session};
+use crate::session::Session;
 use crate::source::SourceView;
 use crate::sources::Sources;
 use crate::theme::{self, StyleExt};
@@ -108,7 +110,7 @@ pub struct Shell {
     /// Counts the PDFs that were chosen for an entry. The last one counts.
     pub choosing: Cell<u64>,
     /// The PDFs that are open for reading.
-    pub references: RwSignal<Vec<Rc<Reference>>>,
+    pub references: ReadSignal<Vec<Rc<Reference>>>,
     pub desk: Desk,
     pub trouble: RwSignal<Option<String>>,
     /// Something about the files that is worth knowing and no trouble.
@@ -172,7 +174,7 @@ impl Shell {
         let preferences = Rc::new(preferences);
         let lookups = scope.create_rw_signal(preferences.lookups());
         let desk = Desk { views: Rc::new(Views::in_folder(state.folder())), stage: scope.create_rw_signal(None) };
-        let sources = Sources::new(state.clone(), scope);
+        let sources = Sources::new(state.clone(), scope, panes);
         let folder = sources.folder;
         let session = scope.create_rw_signal(None);
         let lean = Lean::new(state.clone(), scope, panes, trouble);
@@ -189,7 +191,7 @@ impl Shell {
             asking: lean.asking.clone(),
             choosing: Cell::default(),
             lean,
-            references: scope.create_rw_signal(Vec::new()),
+            references: panes.references(),
             frame: Frame::new(scope, preferences.clone(), desk.stage),
             desk,
             tree: Tree::new(scope, folder),
@@ -252,19 +254,21 @@ impl Shell {
         }
     }
 
-    /// Without a main document to fall back on, closing a file brings up another.
+    /// While nothing is in front, the main document comes there. Where there is none, another file does.
     fn keep_something_in_front(self: &Rc<Self>) {
-        let (front, session, files) = (self.panes.front, self.session, self.lean.files);
+        let (panes, session, files) = (self.panes, self.session, self.lean.files);
         let (references, sources) = (self.references, self.sources.list);
         self.scope.create_effect(move |_| {
-            if front.with(Option::is_some) || session.with(Option::is_some) {
+            if panes.front().is_some() {
                 return;
             }
-            let source = sources.with(|all| all.last().map(|source| source.file.path()));
-            let reference = references.with(|all| all.last().map(|reference| reference.path.clone()));
-            let lean = files.with(|files| files.last().map(|lean| lean.file.path()));
-            if let Some(next) = source.or(reference).or(lean) {
-                front.set(Some(next));
+            let main = session.with(|session| session.as_ref().map(|session| session.source.file.number));
+            let source = sources.with(|all| all.last().map(|source| source.file.number));
+            let reference = references.with(|all| all.last().map(|reference| reference.number));
+            let lean = files.with(|files| files.last().map(|lean| lean.file.number));
+            let next = main.or(source).or(reference).or(lean);
+            if next.is_some() {
+                panes.bring_forward(next);
             }
         });
     }
@@ -603,7 +607,7 @@ impl Shell {
 
     /// Remember where one was before a paper comes to the front.
     fn leave_for(self: &Rc<Self>, path: &Path) {
-        if !self.panes.front.with_untracked(|front| front.as_deref().is_some_and(|front| is_same(front, path))) {
+        if !Effect::untrack(|| self.front_path()).is_some_and(|front| is_same(&front, path)) {
             self.leave_spot();
         }
     }
@@ -620,10 +624,10 @@ impl Shell {
         let reference = known.unwrap_or_else(|| {
             let reference = Reference::open(self.scope, self.desk.clone(), path, self.keep());
             self.host_reference(&reference);
-            self.references.update(|all| all.push(reference.clone()));
+            self.panes.open(OpenDocument::Reference(reference.clone()));
             reference
         });
-        self.panes.show(Some(reference.path.clone()));
+        self.panes.show(Some(reference.number));
         // Its pages may have to be laid out first.
         Timer::next_frame(move || reference.reader.focus());
     }
@@ -635,56 +639,30 @@ impl Shell {
         self.panes.layout.set(layout);
     }
 
-    /// Close the tab of a Lean file.
-    fn close_lean(self: &Rc<Self>, path: &Path) {
-        self.lean.close(path);
-        self.focus(self.main_region());
-    }
-
-    /// Close the tab of a source. What cannot be saved stays open.
-    fn close_source(self: &Rc<Self>, source: &Rc<SourceView>) {
+    /// Close the tab of a document. What cannot be saved stays open, and it is said why.
+    pub fn close_document(self: &Rc<Self>, document: &OpenDocument) {
         self.trouble.set(None);
-        if !source.file.settle() && !source.file.is_only_gone() {
-            source.file.save();
-            return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", source.file.name())));
-        }
-        let list = self.sources.list.get_untracked();
-        let others: Vec<_> = list.iter().filter(|one| !Effect::untrack(|| self.is_main(&one.file.path()))).collect();
-        let at = others.iter().position(|one| Rc::ptr_eq(one, source)).unwrap_or(0);
-        let next = others.get(at + 1).or_else(|| others.get(at.checked_sub(1)?)).map(|one| one.file.path());
-        Effect::batch(|| {
-            if self.panes.front.with_untracked(|front| front.as_ref() == Some(&source.file.path())) {
-                self.panes.front.set(next);
+        if let Err(reason) = self.panes.close(document) {
+            self.trouble.set(Some(reason));
+            if let OpenDocument::Reference(paper) = document {
+                // Its note is there to be seen to.
+                return self.panes.show(Some(paper.number));
             }
-            self.sources.close(source);
-        });
+        }
         self.focus(self.main_region());
     }
 
     pub fn close_reference(self: &Rc<Self>, path: &Path) {
-        let all = self.references.get_untracked();
-        let Some(at) = all.iter().position(|one| one.path == path) else { return };
-        if !all[at].reader.settle_notes() {
-            self.panes.show(Some(path.to_path_buf()));
-            return self.trouble.set(Some(format!("A note on {} is not saved, so it stays open.", all[at].name)));
+        let known = self.references.with_untracked(|all| all.iter().find(|one| one.path == path).cloned());
+        if let Some(reference) = known {
+            self.close_document(&OpenDocument::Reference(reference));
         }
-        all[at].close();
-        let next = all.get(at + 1).or_else(|| all.get(at.checked_sub(1)?)).map(|one| one.path.clone());
-        Effect::batch(|| {
-            if self.panes.front.with_untracked(|front| front.as_deref() == Some(path)) {
-                self.panes.front.set(next);
-            }
-            self.references.update(|all| {
-                all.remove(at);
-            });
-        });
-        self.focus(self.main_region());
     }
 
     /// The reference in front.
     pub fn reference(&self) -> Option<Rc<Reference>> {
-        let front = self.panes.front.get()?;
-        self.references.with(|all| all.iter().find(|one| one.path == front).cloned())
+        let front = self.panes.front()?;
+        self.references.with(|all| all.iter().find(|one| one.number == front).cloned())
     }
 
     /// Who knows the names in a file of this language.
@@ -701,10 +679,8 @@ impl Shell {
 
     /// The source in front.
     pub fn front_source(&self) -> Option<Rc<SourceView>> {
-        match self.panes.front.get() {
-            None => Some(self.session()?.source.clone()),
-            Some(path) => self.sources.list.with(|all| all.iter().find(|one| one.file.path() == path).cloned()),
-        }
+        let front = self.panes.front()?;
+        self.sources.list.with(|all| all.iter().find(|one| one.file.number == front).cloned())
     }
 
     /// The source that has the keyboard.
@@ -732,8 +708,24 @@ impl Shell {
         }
     }
 
+    /// Where that is, or the paper that is read, for whoever follows it.
     pub fn front_path(&self) -> Option<PathBuf> {
-        self.panes.front.get().or_else(|| Some(self.session()?.paper.path()))
+        let file = self.file().map(|file| file.follow_path());
+        file.or_else(|| Some(self.reference()?.path.clone()))
+    }
+
+    /// What is open at a path.
+    pub fn document_at(&self, path: &Path) -> Option<OpenDocument> {
+        let lean = |all: &Vec<Rc<LeanFile>>| all.iter().find(|one| one.file.path() == path).cloned();
+        let reference = |all: &Vec<Rc<Reference>>| all.iter().find(|one| one.path == path).cloned();
+        let source = self.sources.find(path).map(OpenDocument::Source);
+        source
+            .or_else(|| self.lean.files.with_untracked(lean).map(OpenDocument::Lean))
+            .or_else(|| self.references.with_untracked(reference).map(OpenDocument::Reference))
+    }
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.document_at(path).is_some()
     }
 
     /// Whether the paper is built from this file.
@@ -937,7 +929,7 @@ impl Shell {
 
     /// Whether there is anything in the tabs.
     pub fn has_front(&self) -> bool {
-        self.has_paper() || self.panes.front.with(Option::is_some)
+        self.has_paper() || self.panes.front().is_some()
     }
 
     /// Nothing at all is open, so there is something to begin with.
@@ -1127,7 +1119,7 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
 /// so that going from one to another changes nothing in them.
 fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let session = shell.session;
-    let (front, in_settings) = (shell.panes.front, shell.panes.settings);
+    let (panes, in_settings) = (shell.panes, shell.panes.settings);
     // Whether what is in front can be seen.
     let open = {
         let shell = shell.clone();
@@ -1139,14 +1131,11 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
         Memo::new(move |_| open.get() && shell.front_source().is_some())
     };
     let sources = Stack::new()
-        .keyed_children(move || list.get(), |source| source.file.document_id.clone(), {
+        .keyed_children(move || list.get(), |source| source.file.number, {
             let shell = shell.clone();
             move |source: Rc<SourceView>| {
-                let (shell, id) = (shell.clone(), source.file.document_id.clone());
-                let front = shell.clone();
-                let shown = Memo::new(move |_| {
-                    open.get() && front.front_source().is_some_and(|front| front.file.document_id == id)
-                });
+                let number = source.file.number;
+                let shown = Memo::new(move |_| open.get() && panes.is_in_front(number));
                 Stack::new()
                     .children(source::view(&shell, source, shown))
                     .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
@@ -1165,11 +1154,10 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let files = Stack::new()
         .keyed_children(
             move || files.get(),
-            // One that is read again has the same path.
-            |lean| (lean.file.document_id.clone(), lean.file.path()),
+            |lean| lean.file.number,
             move |lean| {
-                let path = lean.file.path();
-                let shown = Memo::new(move |_| open.get() && front.with(|front| front.as_ref() == Some(&path)));
+                let number = lean.file.number;
+                let shown = Memo::new(move |_| open.get() && panes.is_in_front(number));
                 Stack::new()
                     .children(lean_editor::view(lean, shown, open_menu.clone()))
                     .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
@@ -1183,10 +1171,10 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let references = Stack::new()
         .keyed_children(
             move || all.get(),
-            Rc::as_ptr,
+            |reference| reference.number,
             move |reference| {
-                let path = reference.path.clone();
-                let shown = Memo::new(move |_| open.get() && front.with(|front| front.as_ref() == Some(&path)));
+                let number = reference.number;
+                let shown = Memo::new(move |_| open.get() && panes.is_in_front(number));
                 let visible = reference.reader.visible;
                 Effect::new(move |_| visible.set(shown.get()));
                 Stack::new()
@@ -1316,20 +1304,20 @@ fn no_main(shell: &Rc<Shell>) -> impl IntoView + use<> {
 
 /// The open files: the main document, and the others beside it.
 fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let (session, list, front, panes) = (shell.session, shell.sources.list, shell.panes.front, shell.panes);
+    let (session, list, panes) = (shell.session, shell.sources.list, shell.panes);
     let in_settings = panes.settings;
     // Files of one name say which folder they are in.
     let apart = {
         let shell = shell.clone();
         Memo::new(move |_| {
-            let mut paths: Vec<PathBuf> = list.with(|all| all.iter().map(|one| one.file.path()).collect());
+            let mut paths: Vec<PathBuf> = list.with(|all| all.iter().map(|one| one.file.follow_path()).collect());
             paths.extend(shell.lean.files.with(|all| all.iter().map(|one| one.file.path()).collect::<Vec<_>>()));
             paths.extend(shell.references.with(|all| all.iter().map(|one| one.path.clone()).collect::<Vec<_>>()));
             let apart = project::tell_apart(&paths);
             paths.into_iter().zip(apart).filter_map(|(path, place)| Some((path, place?))).collect::<HashMap<_, _>>()
         })
     };
-    let is_in_front = move |path: &PathBuf| !in_settings.get() && front.with(|front| front.as_ref() == Some(path));
+    let is_in_front = move |number: u64| !in_settings.get() && panes.is_in_front(number);
     // How wide the row is, the names in it, and the part of them that is seen.
     let (width, room) = (RwSignal::new(600.0), RwSignal::new(0.0));
     let names = [RwSignal::new(0.0), RwSignal::new(0.0)];
@@ -1349,10 +1337,10 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let is_main = move |source: &Rc<SourceView>| {
         session.with(|session| session.as_ref().is_some_and(|session| Rc::ptr_eq(&session.source, source)))
     };
-    let choose_source = move |source: &Rc<SourceView>, front: Option<PathBuf>| {
+    let choose_source = move |source: &Rc<SourceView>| {
         let source = source.clone();
         move || {
-            panes.show(front.clone());
+            panes.show(Some(source.file.number));
             let source = source.clone();
             Timer::next_frame(move || source.focus());
         }
@@ -1360,11 +1348,12 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let papers = Stack::horizontal()
         .keyed_children(
             move || list.get().into_iter().filter(is_main).collect::<Vec<_>>(),
-            |source| source.file.document_id.clone(),
+            |source| source.file.number,
             move |source| {
-                let is_front = move || !in_settings.get() && front.with(Option::is_none);
+                let number = source.file.number;
+                let is_front = move || is_in_front(number);
                 let dot = Some(saved_dot(&source.file));
-                let choose = choose_source(&source, None);
+                let choose = choose_source(&source);
                 tab(&source.file.path(), dot, is_front, (paper_name, room), apart, choose, None::<fn()>)
             },
         )
@@ -1375,14 +1364,15 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
         .keyed_children(
             move || list.get().into_iter().filter(|source| !is_main(source)).collect::<Vec<_>>(),
             // A file that moves gets a new tab and keeps its editor.
-            |source| (source.file.document_id.clone(), source.file.path()),
+            |source| (source.file.number, source.file.follow_path()),
             move |source| {
                 let (path, shell) = (source.file.path(), closing_source.clone());
-                let (shown, closed) = (path.clone(), source.clone());
-                let is_front = move || is_in_front(&shown);
+                let (number, closed) = (source.file.number, OpenDocument::Source(source.clone()));
+                let is_front = move || is_in_front(number);
                 let dot = Some(saved_dot(&source.file));
-                let choose = choose_source(&source, Some(path.clone()));
-                tab(&path, dot, is_front, (file_name, room), apart, choose, Some(move || shell.close_source(&closed)))
+                let choose = choose_source(&source);
+                let close = Some(move || shell.close_document(&closed));
+                tab(&path, dot, is_front, (file_name, room), apart, choose, close)
             },
         )
         .style(|s| s.height_full().flex_shrink(0.0));
@@ -1391,19 +1381,18 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let files = Stack::horizontal()
         .keyed_children(
             move || files.get(),
-            |lean| (lean.file.document_id.clone(), lean.file.path()),
+            |lean| lean.file.number,
             move |file: Rc<LeanFile>| {
-                let path = file.file.path();
-                let (shown, chosen, closed) = (path.clone(), path.clone(), path);
+                let (number, closed) = (file.file.number, OpenDocument::Lean(file.clone()));
                 let shell = closing_lean.clone();
                 let view = file.view.clone();
                 let choose = move || {
-                    panes.show(Some(chosen.clone()));
+                    panes.show(Some(number));
                     view.focus();
                 };
-                let is_front = move || is_in_front(&shown);
+                let is_front = move || is_in_front(number);
                 let dot = Some(saved_dot(&file.file));
-                let close = Some(move || shell.close_lean(&closed));
+                let close = Some(move || shell.close_document(&closed));
                 tab(&file.file.path(), dot, is_front, (file_name, room), apart, choose, close)
             },
         )
@@ -1413,19 +1402,19 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let references = Stack::horizontal()
         .keyed_children(
             move || all.get(),
-            Rc::as_ptr,
+            |reference| reference.number,
             move |reference: Rc<Reference>| {
                 let (path, shell) = (reference.path.clone(), closing.clone());
-                let (shown, chosen) = (path.clone(), path.clone());
+                let (number, chosen) = (reference.number, path.clone());
                 let reader = reference.reader.clone();
                 let turning = shell.clone();
                 let choose = move || {
                     turning.leave_for(&chosen);
-                    panes.show(Some(chosen.clone()));
+                    panes.show(Some(number));
                     let reader = reader.clone();
                     Timer::next_frame(move || reader.focus());
                 };
-                let is_front = move || is_in_front(&shown);
+                let is_front = move || is_in_front(number);
                 tab(
                     &reference.path,
                     None,
@@ -1471,14 +1460,14 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let controls = Stack::horizontal()
         .keyed_children(
             move || all.get(),
-            Rc::as_ptr,
+            |reference| reference.number,
             move |reference: Rc<Reference>| {
-                let path = reference.path.clone();
+                let number = reference.number;
                 let keys = reference.reader.clone();
                 Stack::new()
                     .children(reader::controls(&reference.reader, left))
                     .on_event(listener::KeyDown, move |cx, e| keys.on_key(cx, &e.event))
-                    .style(move |s| s.apply_if(!is_in_front(&path), |s| s.hide()))
+                    .style(move |s| s.apply_if(!is_in_front(number), |s| s.hide()))
             },
         )
         .style(move |s| {
@@ -1724,7 +1713,8 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         let language = match format.lean.front_file() {
             Some(lean) => format!("Lean {}", lean.workspace.version.get()),
             None => {
-                match file.path().extension().map(|end| end.to_ascii_lowercase()).as_deref().and_then(|e| e.to_str()) {
+                let path = file.follow_path();
+                match path.extension().map(|end| end.to_ascii_lowercase()).as_deref().and_then(|e| e.to_str()) {
                     Some("bib") => "BibTeX".into(),
                     Some("typ") => "Typst".into(),
                     Some("md") => "Markdown".into(),

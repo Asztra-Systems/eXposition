@@ -19,6 +19,7 @@ use crate::demo;
 use crate::file::{OpenError, OpenFile, Report, SaveState, Saving};
 use crate::manuscript;
 use crate::over::Question;
+use crate::panes::OpenDocument;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
 use crate::restoring::were;
@@ -114,25 +115,17 @@ impl Shell {
     }
 
     fn open_source(self: &Rc<Self>, path: &Path) {
-        let source = match self.sources.find(path) {
-            Some(source) => source,
-            None => match self.sources.load(path, false) {
-                Ok(source) => {
-                    self.sources.add(&source);
-                    source
-                }
-                Err(error) => return self.trouble.set(Some(error.to_string())),
-            },
+        let source = match self.sources.open(path) {
+            Ok(source) => source,
+            Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         self.panes.show(self.front_of(&source));
         self.focus(Region::Tabs);
     }
 
-    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
-        match self.session.get_untracked() {
-            Some(session) => session.front_of(source),
-            None => Some(source.file.path()),
-        }
+    /// How `Panes::show` is asked for a source.
+    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<u64> {
+        Some(source.file.number)
     }
 
     /// Say something about the files for a while.
@@ -189,15 +182,15 @@ impl Shell {
         Effect::batch(|| {
             self.panes.settings.set(false);
             self.panes.revealed.set(false);
-            self.panes.front.set(None);
+            self.panes.bring_forward(None);
             if let Some(session) = self.session.get_untracked() {
                 self.session.set(None);
                 session.close();
             }
             self.sources.close_all_but(kept);
             self.lean.close_all();
-            for reference in self.references.try_update(std::mem::take).unwrap_or_default() {
-                reference.close();
+            for reference in self.references.get_untracked() {
+                self.panes.give_up(&OpenDocument::Reference(reference));
             }
             self.vanished.set(None);
             self.candidates.set(Vec::new());
@@ -265,8 +258,8 @@ impl Shell {
                 self.begin(source);
             }
             let front = known.front.as_deref().and_then(|front| known.path(front));
-            let front = front.and_then(|front| self.sources.find(&front));
-            self.panes.front.set(front.and_then(|front| self.front_of(&front)));
+            let front = front.and_then(|front| self.sources.find(&front)).or(source);
+            self.panes.bring_forward(front.map(|front| front.file.number));
         });
         self.track(Some(folder));
         self.look_for_lost_notes(folder);
@@ -284,8 +277,8 @@ impl Shell {
     /// Open the sources that were open, as they were left. One that is gone, or
     /// that another window has, is passed over.
     fn bring_back(self: &Rc<Self>, known: &Project, main: Option<&Rc<SourceView>>) {
-        if let Some(main) = main {
-            self.sources.add(main);
+        if let Some(main) = main.filter(|main| self.sources.find(&main.file.path()).is_none()) {
+            self.panes.open(OpenDocument::Source(main.clone()));
         }
         for tab in &known.tabs {
             let Some(path) = known.path(&tab.path) else { continue };
@@ -293,12 +286,10 @@ impl Shell {
                 main.start_at(tab.left);
             } else if path.is_file()
                 && Kind::of(&path).is_source()
-                && self.sources.check_place(&path).is_ok()
                 && self.sources.find(&path).is_none()
-                && let Ok(source) = self.sources.load(&path, false)
+                && let Ok(source) = self.sources.open_own(&path)
             {
                 source.start_at(tab.left);
-                self.sources.add(&source);
             }
         }
     }
@@ -328,7 +319,7 @@ impl Shell {
         self.trouble.set(None);
         let Some(session) = self.session.get_untracked() else { return self.change_main(path) };
         if is_same(&session.paper.path(), path) {
-            return self.panes.show(None);
+            return self.panes.show(Some(session.source.file.number));
         }
         if session.conversation.busy.get_untracked() {
             let name = &session.paper.name();
@@ -348,7 +339,9 @@ impl Shell {
     }
 
     fn change_main(self: &Rc<Self>, path: &Path) {
-        let source = match self.sources.find(path).map_or_else(|| self.sources.load(path, true), Ok) {
+        let known = self.sources.find(path);
+        let is_open = known.is_some();
+        let source = match known.map_or_else(|| self.sources.load(path, true), Ok) {
             Ok(source) => source,
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
@@ -357,18 +350,16 @@ impl Shell {
             return self.trouble.set(Some(format!("{name} could not be saved, so it is not the main document yet.")));
         }
         self.save_places();
-        let before = Effect::untrack(|| self.front_path());
         Effect::batch(|| {
             if let Some(session) = self.session.get_untracked() {
                 self.session.set(None);
                 session.close();
             }
-            self.sources.list.update(|list| {
-                list.retain(|one| !Rc::ptr_eq(one, &source));
-                list.insert(0, source.clone());
-            });
+            if !is_open {
+                self.panes.open(OpenDocument::Source(source.clone()));
+            }
+            self.panes.order_sources(|one| !Rc::ptr_eq(one, &source));
             self.begin(&source);
-            self.panes.front.set(before.filter(|front| *front != source.file.path()));
         });
         self.record();
         self.focus(self.main_region());
@@ -454,9 +445,9 @@ impl Shell {
                     self.trouble.set(Some(format!("The lines of {name} end otherwise on disk now. {reason}")));
                     return false;
                 }
-                // They know the file by the text it had.
-                self.retire_servers();
-                self.open_anew(&path);
+                if !self.open_anew(&path) {
+                    return false;
+                }
                 if let Some(session) = session.filter(|_| !is_main) {
                     session.paper.other_written(is_typeset(&path));
                 }
@@ -526,7 +517,7 @@ impl Shell {
 
     /// Follow what is open, and keep it once nothing has changed for a moment.
     pub fn record_changes(self: &Rc<Self>) {
-        let (front, session, open) = (self.panes.front, self.session, self.tree.open);
+        let (session, open) = (self.session, self.tree.open);
         let sources: Rc<Sources> = self.sources.clone();
         let shell = Rc::downgrade(self);
         let (folder, seen) = (self.folder, shell.clone());
@@ -543,13 +534,11 @@ impl Shell {
             session.track();
             open.track();
             sources.list.track();
-            front.track();
             let Some(shell) = shell.upgrade() else { return };
-            Effect::untrack(|| {
-                if let Some(source) = shell.front_source() {
-                    shell.last_source.replace(Some(source.file.path()));
-                }
-            });
+            // Also when that gets another path.
+            if let Some(source) = shell.front_source() {
+                shell.last_source.replace(Some(source.file.follow_path()));
+            }
             let count = shell.recording.get() + 1;
             shell.recording.set(count);
             Timer::after(Duration::from_millis(800), move || {
