@@ -4,12 +4,13 @@
 //! There is one file for each document. A crash while it is written leaves the
 //! text before or this one, and never half of either.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::export;
 use crate::files::{ContentHash, retry};
 use crate::state::{PaperId, State};
 
@@ -66,12 +67,7 @@ pub fn keep(state: &State, document: &PaperId, text: Option<&Unsaved>) -> io::Re
         };
     };
     fs::create_dir_all(state.folder().join("unsaved"))?;
-    let draft = path.with_extension("new");
-    let mut file = File::create(&draft)?;
-    file.write_all(&serde_json::to_vec(text)?)?;
-    file.sync_all()?;
-    drop(file);
-    retry(|| fs::rename(&draft, &path))
+    export::save(&path, &serde_json::to_vec(text)?)
 }
 
 /// The document `from` is at `to` now, and `text` of it is kept there from now on.
@@ -115,7 +111,7 @@ mod tests {
         assert_eq!(find(&state, &document), Some(both));
         assert_eq!(fs::read_dir(folder.path().join("unsaved")).unwrap().count(), 1, "nothing stays beside it");
         // A crash in the middle of the next one.
-        fs::write(folder.path().join("unsaved").join(&document.key).with_extension("new"), "{\"path\":").unwrap();
+        fs::write(folder.path().join(format!("unsaved/.{}.1-0.saving", document.key)), "{\"path\":").unwrap();
         assert_eq!(find(&state, &document).unwrap().text, "Two");
         keep(&state, &document, None).unwrap();
         assert_eq!(find(&state, &document), None);
