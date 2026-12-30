@@ -122,7 +122,6 @@ shared! {
     border_subtle: rule;
     border_strong: strong_border;
     accent: primary;
-    accent_hover: primary_hover;
     accent_text: accent_text;
     accent_line: accent_line;
     focus: focus;
@@ -305,7 +304,7 @@ mod tests {
             (border_subtle as fn() -> Color, hex(0x242527), hex(0xe8e8ea)),
             (border_strong as fn() -> Color, hex(0x737780), hex(0x7e828a)),
             (accent as fn() -> Color, hex(0x5974a0), hex(0x46638f)),
-            (accent_hover as fn() -> Color, hex(0x536c95), hex(0x3f5a83)),
+            (|| palette().primary_hover, hex(0x536c95), hex(0x3f5a83)),
             (accent_text as fn() -> Color, hex(0xa4bde1), hex(0x3a5784)),
             (accent_line as fn() -> Color, hex(0x7f9fcf), hex(0x46638f)),
             (focus as fn() -> Color, hex(0x7199d6), hex(0x3d6fc4)),

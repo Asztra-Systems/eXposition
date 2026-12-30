@@ -7,6 +7,8 @@ use floem::event::{Event, Phases, RouteKind};
 use floem::prelude::*;
 use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
+pub use xvc_core::Weight as Emphasis;
+use xvc_core::{pressable, weighty};
 
 use crate::theme::{self, StyleExt, Tone};
 
@@ -252,27 +254,8 @@ fn live_button(
         .children(icon_of(svg, 16.0, color))
         .on_click(move |_| action())
         .semantics(move |node| node.set_label(name.get()))
-        .style(|s| {
-            s.size(28.0, 28.0)
-                .flex_shrink(0.0)
-                .items_center()
-                .justify_center()
-                .border_radius(7.0)
-                .hover(|s| s.background(theme::hover()))
-                .active(|s| s.background(theme::active()))
-                .focus_ring()
-        });
+        .style(|s| s.apply(pressable()).size(28.0, 28.0).justify_center().border_radius(7.0).focus_ring());
     with_live_tip(button, move || name.get())
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Emphasis {
-    /// The one action that matters here.
-    Primary,
-    /// An outlined action.
-    Plain,
-    /// An action in a row of others.
-    Quiet,
 }
 
 /// The items of a long list, of which only those in view get views.
@@ -390,33 +373,13 @@ pub fn button(
             }
         })
         .style(move |s| {
-            let s = s
-                .height(28.0)
-                .flex_shrink(0.0)
-                .gap(6.0)
-                .padding_horiz(10.0)
-                .items_center()
-                .justify_center()
-                .border_radius(7.0)
-                .font_size(12.5)
-                .medium()
-                .color(color())
-                .focus_ring();
-            match emphasis {
-                Emphasis::Primary => s.background(theme::accent()).apply_if(enabled(), |s| {
-                    s.hover(|s| s.background(theme::accent_hover())).active(|s| s.background(theme::accent_active()))
-                }),
-                Emphasis::Plain => s
-                    .background(theme::raised())
-                    .ring(theme::border_strong().with_alpha(0.55))
-                    .apply_if(enabled(), |s| {
-                        s.hover(|s| s.background(theme::hover())).active(|s| s.background(theme::active()))
-                    }),
-                Emphasis::Quiet => s.apply_if(enabled(), |s| {
-                    s.hover(|s| s.background(theme::hover())).active(|s| s.background(theme::active()))
-                }),
+            let s = s.apply(weighty(emphasis)).gap(6.0).color(color()).focus_ring();
+            if enabled() {
+                return s
+                    .apply_if(emphasis == Emphasis::Primary, |s| s.active(|s| s.background(theme::accent_active())));
             }
-            .apply_if(!enabled() && emphasis == Emphasis::Primary, |s| s.background(theme::raised()))
+            let still = if emphasis == Emphasis::Quiet { Color::TRANSPARENT } else { theme::raised() };
+            s.background(still).hover(|s| s.background(still)).active(|s| s.background(still))
         })
 }
 
