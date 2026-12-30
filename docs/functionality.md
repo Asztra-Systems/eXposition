@@ -133,6 +133,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - If another program changes an open file, you are asked as soon as you come back to the window, and autosave stops for it. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
 - Closing the window, quitting and leaving a project save everything first. If something would be lost all the same, one question names it: each file and each PDF with a note that cannot be saved, and a message to Lemma that you have not sent. Of many files it names the first four and counts the rest.
 - In that question, **Stay** and Escape keep everything as it is. **Discard and close**, **Discard and quit** or **Discard and leave** tries to save once more, and asks again if something would be lost that was not named. Closing the window a second time, or double-clicking its button, answers nothing and discards nothing.
+- No question takes a click in its first half second. So a double-click on an answer does not answer the question that follows.
 - The window stays open while a restore writes files. If a form is open, such as that of a new paper, and something would be lost, the window says so. Finish the form or cancel it first.
 - A file can be open in one window at a time.
 - All of this holds for chapters, notes and Lean files as well. Ctrl+S and Ctrl+Z belong to the file that has the keyboard.

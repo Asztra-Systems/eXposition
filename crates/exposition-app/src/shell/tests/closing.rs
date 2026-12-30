@@ -107,8 +107,12 @@ impl Desk {
 }
 
 impl Test {
+    /// Less time goes by here than a save waits for. So none is under way when the window closes.
     fn press_once(&mut self, key: NamedKey) {
-        self.settle();
+        for _ in 0..3 {
+            self.window.settle().unwrap();
+            self.window.advance_clock(Duration::from_millis(20));
+        }
         let code = if key == NamedKey::Enter { Code::Enter } else { Code::Unidentified };
         self.window.key_press(Key::Named(key), code, Modifiers::empty());
         self.see_what_follows();
@@ -218,6 +222,27 @@ fn what_was_not_named_is_asked_about_anew() {
 }
 
 #[test]
+fn a_double_click_on_a_choice_does_not_answer_the_question_that_follows() {
+    let (mut desk, _block) = blocked();
+    desk.request_close();
+    desk.test.settle();
+    let asked = desk.asked().expect("it is asked");
+    file(&desk, CHAPTER).write_in(&[(0..0, "More. ".into())]);
+    let button = *desk.test.shell.stops_over.borrow().last().unwrap();
+    let at = button.visual_rect().center();
+    desk.test.window.double_click(at.x, at.y);
+    // It came late, because the attempt to save took so long.
+    desk.test.window.advance_clock(Duration::from_millis(100));
+    desk.test.see_what_follows();
+    let now = desk.asked().expect("it is asked anew");
+    assert!(!desk.is_closed() && !Rc::ptr_eq(&now, &asked));
+    // Once there was time to read it, a click counts.
+    desk.test.settle();
+    desk.test.window.click(at.x, at.y);
+    assert!(desk.is_closed());
+}
+
+#[test]
 fn a_message_to_lemma_is_asked_about_like_a_file() {
     let mut desk = book();
     desk.test.control("j");
@@ -259,6 +284,9 @@ fn of_many_files_the_first_are_named_and_the_rest_counted() {
         fs::write(desk.at(name), "Theirs.\n").unwrap();
         file(&desk, name).write_in(&[(0..0, "Mine. ".into())]);
     }
+    desk.until("each was tried", |desk| {
+        names.iter().all(|name| matches!(file(desk, name).save_state.get_untracked(), SaveState::ChangedOnDisk))
+    });
     desk.request_close();
     let asked = desk.asked().expect("it is asked");
     assert_eq!(asked.title, "Not everything is saved");
@@ -300,7 +328,9 @@ fn leaving_a_project_asks_once_about_all_of_it() {
 
 #[test]
 fn what_lies_over_the_window_is_not_lost_and_neither_is_the_request() {
-    let (mut desk, _block) = blocked();
+    let mut desk = book();
+    fs::write(desk.at(CHAPTER), "Theirs.\n").unwrap();
+    file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
     let shell = desk.test.shell.clone();
     // A list holds nothing, so it makes room for the question.
     desk.test.control("p");

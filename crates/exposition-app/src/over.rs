@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use floem::prelude::*;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
@@ -244,14 +245,21 @@ pub fn sheet(content: Vec<AnyView>, width: f64) -> impl IntoView {
 }
 
 fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
+    // A click that comes at once is the second one of a double click, and was meant for what was there before.
+    const UNREAD: Duration = Duration::from_millis(500);
+    let (is_new, is_early) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let read = is_new.clone();
+    Timer::after(UNREAD, move || read.set(false));
     let mut stops = Vec::new();
     let mut buttons = Vec::new();
     for choice in &asked.choices {
-        let (shell, action) = (shell.clone(), choice.action.clone());
+        let (shell, action, is_early) = (shell.clone(), choice.action.clone(), is_early.clone());
         let label = choice.label.clone();
         let act = move || {
-            shell.close_over();
-            action(&shell);
+            if !is_early.take() {
+                shell.close_over();
+                action(&shell);
+            }
         };
         let (view, id) = stop_button(label, choice.emphasis, act);
         stops.push(id);
@@ -274,7 +282,11 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
     };
     let mut parts = vec![title.into_any(), text.into_any()];
     parts.extend(asked.quotes.iter().map(|(name, text)| quote(name, text).into_any()));
-    let row = Stack::horizontal().children(buttons).style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
+    let row = Stack::horizontal()
+        .children(buttons)
+        // The click follows at once.
+        .on_event_cont(listener::PointerUp, move |_, _| is_early.set(is_new.get()))
+        .style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
     parts.push(row.into_any());
     sheet(parts, width)
         .accessible_role(floem::accesskit::Role::AlertDialog)
