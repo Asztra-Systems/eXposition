@@ -577,6 +577,12 @@ fn a_note_that_cannot_be_saved_stays_open_until_it_can() {
         assert!(desk.test.shell.unsaved_notes().is_some(), "who leaves is asked first");
         assert_eq!(other.mark(number).unwrap().note, before);
     }
+    // Nor does the tab of the paper close.
+    let nash = desk.at("nash.pdf");
+    desk.test.shell.close_reference(&nash);
+    desk.test.settle();
+    assert_eq!(desk.trouble(), "A note on nash.pdf is not saved, so it stays open.");
+    assert!(desk.front() == Some(nash) && typed(&desk).contains("Not lost. "));
     db.execute_batch("DROP TRIGGER refuse").unwrap();
     let text = typed(&desk);
     desk.test.press(NamedKey::Escape);

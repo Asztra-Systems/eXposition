@@ -108,13 +108,20 @@ impl Panes {
         });
     }
 
-    /// Put a document in front of the others, whatever lies over them. Without one it is up to the window which one
-    /// comes there.
+    /// Put a document in front of the others, whatever lies over them. Without one, or if it was closed meanwhile, it
+    /// is up to the window which one comes there.
     pub fn bring_forward(&self, number: Option<u64>) {
-        self.front.set(number);
+        self.front.set(number.filter(|number| self.is_open(*number)));
     }
 
     // What is open
+
+    /// Whether the document with this number is still open.
+    pub fn is_open(&self, number: u64) -> bool {
+        self.sources.with_untracked(|all| all.iter().any(|one| one.file.number == number))
+            || self.lean.with_untracked(|all| all.iter().any(|one| one.file.number == number))
+            || self.references.with_untracked(|all| all.iter().any(|one| one.number == number))
+    }
 
     /// The sources in the order of their tabs, the main document first.
     pub fn sources(&self) -> ReadSignal<Vec<Rc<SourceView>>> {
