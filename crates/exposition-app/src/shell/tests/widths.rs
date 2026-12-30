@@ -122,11 +122,56 @@ impl Sheet {
         sheet
     }
 
+    /// Too narrow for all that was in view when somebody clicked near its foot, so the text gave way to its caret.
+    fn gave_way(name: &'static str) -> Self {
+        let mut sheet = Self::scrolled(name, None);
+        sheet.turn();
+        let last = sheet.page().rows.iter().filter(|row| row.y > -0.5).count() - 3;
+        sheet.click(last, 60.0);
+        let before = sheet.page().top();
+        assert!(sheet.turn().top().at > before.at + 500, "{name} did not give way");
+        sheet
+    }
+
     fn scroll(&mut self) {
         let place = self.desk.pane(self.name).center();
         for _ in 0..2 {
             self.desk.test.window.scroll_lines(place.x, place.y, 0.0, -9.0);
             self.desk.test.settle();
+        }
+    }
+
+    fn write(&mut self, text: &str) {
+        self.desk.test.type_in(text);
+        self.text = self.editor().doc().text().to_string();
+    }
+
+    /// Another program writes the file.
+    fn write_from_outside(&mut self, text: String) {
+        fs::write(self.desk.at("Book").join(self.name), &text).unwrap();
+        self.desk.test.shell.look_again();
+        let editor = self.editor();
+        self.desk.until("the text follows", |_| editor.doc().text().to_string() == text);
+        self.desk.test.settle();
+        self.text = text;
+    }
+
+    /// The same, and somebody asks for that text.
+    fn take_from_outside(&mut self, text: String) {
+        let path = self.desk.at("Book").join(self.name);
+        fs::write(&path, &text).unwrap();
+        let source = self.desk.test.shell.sources.find(&path).map(|source| source.file.clone());
+        let lean = self.desk.test.shell.lean.files.get_untracked();
+        let lean = || lean.iter().find(|lean| lean.file.path() == path).unwrap().file.clone();
+        source.unwrap_or_else(lean).resolve_disk_change(true);
+        self.desk.test.settle();
+        self.text = text;
+    }
+
+    fn go_behind_and_back(&mut self) {
+        for name in ["main.tex", self.name] {
+            let tab = self.desk.tab(name);
+            self.desk.click(tab);
         }
     }
 
@@ -287,6 +332,75 @@ fn a_caret_that_could_be_seen_can_be_seen_at_another_width() {
         // What is written goes on there.
         sheet.after(|desk| _ = desk.test.window.type_text(" "));
         assert!(sheet.page().row_of(sheet.caret()).is_some(), "{name}: the caret is gone");
+    }
+}
+
+#[test]
+fn a_text_that_gave_way_to_its_caret_stays_there_for_who_goes_on() {
+    type Deed = (&'static str, fn(&mut Sheet));
+    let deeds: [Deed; 5] = [
+        ("a letter", |sheet| sheet.write("7")),
+        ("another height", |sheet| {
+            sheet.desk.test.window.set_size(1440.0, 896.0);
+            sheet.desk.test.settle();
+        }),
+        ("another tab and back", Sheet::go_behind_and_back),
+        ("another theme", |sheet| {
+            for appearance in [theme::Appearance::Dark, theme::Appearance::Light] {
+                theme::set_appearance(appearance);
+                sheet.desk.test.settle();
+            }
+        }),
+        ("another program", |sheet| sheet.write_from_outside(format!("{}The end.\n", sheet.text))),
+    ];
+    for name in KINDS {
+        for (what, deed) in deeds {
+            let mut sheet = Sheet::gave_way(name);
+            sheet.click(5, 60.0);
+            let before = sheet.page().top();
+            deed(&mut sheet);
+            assert_eq!(sheet.page().top(), before, "{name}, {what}");
+        }
+        // After writing where the caret was, too.
+        let mut sheet = Sheet::gave_way(name);
+        sheet.write("7");
+        sheet.click(5, 60.0);
+        let before = sheet.page().top();
+        sheet.write("7");
+        assert_eq!(sheet.page().top(), before, "{name}, a letter here and one there");
+        // Nobody clicked, and the caret goes along with its text.
+        for write in [Sheet::write_from_outside, Sheet::take_from_outside] {
+            let mut sheet = Sheet::gave_way(name);
+            let (before, caret) = (sheet.page().top(), sheet.caret());
+            let text = sheet.text.replacen("\n2 ", "\n2 777777 ", 1);
+            write(&mut sheet, text);
+            let after = sheet.page().top();
+            assert_eq!((after.at, after.y, sheet.caret()), (before.at + 7, before.y, caret + 7), "{name}, above it");
+        }
+    }
+}
+
+#[test]
+fn a_text_that_gave_way_to_its_caret_begins_there_again() {
+    // Lean files do not come back with their project.
+    for name in &KINDS[..2] {
+        let mut sheet = Sheet::gave_way(name);
+        let before = sheet.page();
+        let Sheet { desk, text, digits, .. } = sheet;
+        let mut desk = desk.again();
+        desk.open(&desk.at("Book"));
+        sheet = Sheet { desk, name, text, digits };
+        assert_eq!(sheet.page(), before, "{name}, in another window");
+    }
+    // One that is another as a whole is read anew.
+    for name in KINDS {
+        let mut sheet = Sheet::gave_way(name);
+        let (before, first) = (sheet.page(), sheet.editor());
+        fs::write(sheet.desk.at("Book").join(name), sheet.text.replace('\n', "\r\n")).unwrap();
+        sheet.desk.test.shell.look_again();
+        sheet.desk.until("it is read anew", |_| !crate::source::is_there(&first));
+        sheet.desk.test.settle();
+        assert_eq!(sheet.page(), before, "{name}, read anew");
     }
 }
 

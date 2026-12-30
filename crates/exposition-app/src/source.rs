@@ -313,6 +313,9 @@ pub struct Place {
     /// Where the first line in view starts, and how much of it is above. Another size leaves this
     /// as it is, so the view is where it was once the size is, too.
     top: Cell<Option<(usize, f64)>>,
+    /// The same for what is in view instead, where the view had to give way to the caret at another size. Whoever
+    /// clicks or writes there goes on there, and then it is the `top`.
+    gave_way: Cell<Option<(usize, f64)>>,
     /// The size when somebody last scrolled or moved the caret, and whether the caret was in view.
     seen: Cell<Option<(Size, bool)>>,
     returning: Cell<bool>,
@@ -327,12 +330,13 @@ pub struct Place {
 impl Place {
     /// Where the view is, with this caret.
     pub fn left(&self, caret: usize) -> Left {
-        let (top, above) = self.top.get().unwrap_or_default();
+        let (top, above) = self.gave_way.get().or(self.top.get()).unwrap_or_default();
         Left { caret, top, above }
     }
 
     pub fn start_at(&self, left: Left) {
         self.top.set(Some((left.top, left.above)));
+        self.gave_way.set(None);
         self.seen.set(None);
         self.is_given.set(true);
         // Until then nothing else is noted.
@@ -343,7 +347,10 @@ impl Place {
         // Floem says so once it has scrolled to the caret, and before it paints.
         let (place, edited) = (self.clone(), editor.clone());
         document.add_on_update(move |update| {
-            let Some((offset, above)) = place.top.get().filter(|_| !place.is_carried.get()) else { return };
+            if place.is_carried.get() {
+                return;
+            }
+            let Some((offset, above)) = place.gave_way.take().or(place.top.get()) else { return };
             let follow = |at, delta| Transformer::new(delta).transform(at, false);
             place.top.set(Some((update.deltas().fold(offset, follow), above)));
             if shown.try_get_untracked() == Some(true) {
@@ -382,6 +389,7 @@ impl Place {
         Effect::new(move |_| {
             followed.cursor.track();
             if shown.get_untracked() && !place.returning.get() {
+                place.top.set(place.gave_way.take().or(place.top.get()));
                 place.seen.set(None);
                 Effect::untrack(|| place.look(&followed));
             }
@@ -400,9 +408,8 @@ impl Place {
 
     /// Note what is in view.
     fn note(&self, editor: &Editor) {
-        let (view, row) = (editor.viewport.get_untracked(), f64::from(editor.line_height(0)));
-        let line = (view.y0 / row).floor();
-        self.top.set(Some((editor.offset_of_vline(VLine(line as usize)), view.y0 - line * row)));
+        self.top.set(Some(row_at(editor, editor.viewport.with_untracked(|view| view.y0))));
+        self.gave_way.set(None);
         self.seen.set(None);
         self.look(editor);
     }
@@ -437,11 +444,15 @@ impl Place {
         if !is_there(editor) {
             return change();
         }
-        let (mut cursor, top) = (editor.cursor.get_untracked(), self.top.get());
+        let mut cursor = editor.cursor.get_untracked();
+        // Until it has gone back, nothing else is noted.
+        self.returning.set(true);
         self.is_carried.set(true);
         change();
         self.is_carried.set(false);
-        self.top.set(top.map(|(offset, above)| (after(offset), above)));
+        for place in [&self.top, &self.gave_way] {
+            place.set(place.get().map(|(offset, above)| (after(offset), above)));
+        }
         if let CursorMode::Insert(selection) = &mut cursor.mode {
             let mut moved = Selection::new();
             for region in selection.regions() {
@@ -452,7 +463,7 @@ impl Place {
                 editor.cursor.set(cursor);
             }
         }
-        self.hold(editor, || {});
+        self.go_back(editor, 8);
     }
 
     /// Keep the first line in view where it is after an edit, or move only as
@@ -474,12 +485,17 @@ impl Place {
         let row = f64::from(editor.line_height(0));
         let top = |offset, affinity| editor.vline_of_offset(offset, affinity).get() as f64 * row;
         let at = top(caret.offset(), caret.affinity());
-        let target = top(offset, CursorAffinity::Forward) + above;
+        let wanted = top(offset, CursorAffinity::Forward) + above;
         // One line around the caret stays in view, as while it moves.
-        let target = target.max(at + 2.0 * row - view.height()).min(at - row).max(0.0);
+        let target = wanted.max(at + 2.0 * row - view.height()).min(at - row).max(0.0);
         editor.scroll_to.set(Some(Vec2::new(0.0, target)));
         if frames == 0 {
             self.returning.set(false);
+            // What is in view now stays there after the next edit.
+            if target != wanted {
+                self.top.set(Some(row_at(editor, target)));
+            }
+            self.gave_way.set(None);
             self.seen.set(None);
             return self.look(editor);
         }
@@ -492,7 +508,9 @@ impl Place {
         let returning = self.returning.get() && is_there(editor);
         let (Some(top), true) = (self.top.get(), returning) else { return self.returning.set(false) };
         if editor.viewport.with_untracked(Rect::width) > NARROW {
-            editor.scroll_to.set(Some(Vec2::new(0.0, self.now_at(editor, top))));
+            let (wanted, target) = self.now_at(editor, top);
+            self.gave_way.set(((target - wanted).abs() > 0.5).then(|| row_at(editor, target)));
+            editor.scroll_to.set(Some(Vec2::new(0.0, target)));
         }
         if frames == 0 {
             self.returning.set(false);
@@ -502,8 +520,9 @@ impl Place {
         Timer::next_frame(move || place.go_back(&editor, frames - 1));
     }
 
-    /// How far down the first line in view is now. At another size a caret that was in view stays there.
-    fn now_at(&self, editor: &Editor, (offset, above): (usize, f64)) -> f64 {
+    /// How far down the first line in view is now, and where to scroll to. At another size a caret that was in view
+    /// stays there.
+    fn now_at(&self, editor: &Editor, (offset, above): (usize, f64)) -> (f64, f64) {
         let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
         let row = f64::from(editor.line_height(0));
         let offset = offset.min(editor.text().len());
@@ -526,8 +545,15 @@ impl Place {
         }
         let top = |offset, affinity| editor.vline_of_offset(offset, affinity).get() as f64 * row;
         let (top, at) = (top(offset, CursorAffinity::Forward) + above, top(caret.offset(), caret.affinity()));
-        if was_seen { top.max(at + row - view.height()).min(at) } else { top }
+        (top, if was_seen { top.max(at + row - view.height()).min(at) } else { top })
     }
+}
+
+/// Where the row starts that is so far down, and how much of it is above that.
+fn row_at(editor: &Editor, down: f64) -> (usize, f64) {
+    let row = f64::from(editor.line_height(0));
+    let line = (down / row).floor();
+    (editor.offset_of_vline(VLine(line as usize)), down - line * row)
 }
 
 /// Set the text anew when its size or the theme changes. The document, its
