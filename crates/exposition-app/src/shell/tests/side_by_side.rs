@@ -356,6 +356,47 @@ fn what_was_typed_last_in_a_note_is_undone_by_itself() {
 }
 
 #[test]
+fn a_note_can_be_read_and_written_in_the_lowest_group() {
+    let (mut desk, ..) = with_note_open();
+    desk.split("nash.pdf", "main.tex", Side::Below);
+    let gap = |desk: &Desk| {
+        let (above, below) = (desk.pane("main.tex"), desk.pane("nash.pdf"));
+        Point::new(above.center().x, (above.y1 + below.y0) / 2.0)
+    };
+    desk.pull(gap(&desk), Point::new(500.0, 890.0));
+    let pane = desk.pane("nash.pdf");
+    assert_eq!(pane.height(), 120.0);
+    // Below the tabs, with a line or two to read, and nothing of it over anything else.
+    let within = Rect { y0: pane.y0 + theme::PANE_HEADER, ..pane };
+    let note = desk.said("Note");
+    assert!(within.union(note) == within && note.height() >= 40.0, "{note} in {within}");
+    desk.click(note.center());
+    desk.test.type_in("Typed here.");
+    assert!(desk.note("nash.pdf").contains("Typed here."), "{}", desk.note("nash.pdf"));
+    // That it is not saved is said there too.
+    let db = refuse_notes(&desk);
+    desk.test.type_in(" And there.");
+    desk.test.settle();
+    for place in [desk.said("Not saved."), desk.said("Note"), desk.place_of("Try again").unwrap()] {
+        assert!(within.union(place) == within && place.height() >= 14.0, "{place} in {within}");
+    }
+    let (said, note) = (desk.said("Not saved."), desk.said("Note"));
+    assert!(note.y1 <= said.y0, "{note} over {said}");
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    desk.click(desk.place_of("Try again").unwrap().center());
+    assert_eq!(desk.place_of("Try again"), None);
+    // With more room all of it is there again.
+    let is_whole = |desk: &Desk| desk.place_of("Remove this highlight").is_some();
+    assert!(!is_whole(&desk));
+    desk.pull(gap(&desk), Point::new(500.0, 500.0));
+    assert!(is_whole(&desk) && desk.note("nash.pdf").contains("And there."));
+    desk.pull(gap(&desk), Point::new(500.0, 890.0));
+    desk.click(desk.said("Note").center());
+    desk.test.press(NamedKey::Escape);
+    assert_eq!(desk.note("nash.pdf"), "", "it is put away");
+}
+
+#[test]
 fn no_document_gets_less_room_than_it_needs_while_the_window_has_it() {
     let mut desk = beside();
     let shell = desk.test.shell.clone();

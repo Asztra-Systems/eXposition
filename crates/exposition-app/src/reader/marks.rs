@@ -88,6 +88,13 @@ pub enum Saving {
     Changed,
 }
 
+impl Saving {
+    /// Whether it is not saved, and does not come to be by itself.
+    pub fn is_trouble(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::Changed)
+    }
+}
+
 /// What can be taken back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
@@ -502,7 +509,7 @@ impl Marks {
     fn save_soon(self: &Rc<Self>) {
         let count = self.typed.get() + 1;
         self.typed.set(count);
-        if !matches!(self.saving.get_untracked(), Saving::Failed(_) | Saving::Changed) {
+        if !self.saving.with_untracked(Saving::is_trouble) {
             self.saving.set(Saving::Soon);
         }
         let this = self.clone();

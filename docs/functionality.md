@@ -469,6 +469,7 @@ All of them are in the menu of a right-click too.
 ### Marks and notes
 
 - **A highlight** covers the lines of a selection, in one column or over several pages. A click on it opens its note. **A bookmark** is for a page, and is apart from the contents that the author of the PDF made. A page without text, such as a scanned one, can have bookmarks and notes.
+- In a low pane a note lies over the controls above the pages as well. If there is still no room, the title and the buttons of the note are left out. Escape closes it.
 - A note is saved while you type. If it cannot be saved, it says so and why, and keeps your text. If another window changed the same note, it says so too, and nothing is overwritten: **Keep both** puts the two texts together. A note on a page that is left empty goes away again.
 - **The PDF is never written to**, and nothing is put beside it. Marks are in your own data folder, in `references.db`. Each project has its own, and so has a PDF that is read without a project.
 - They are for papers by others. The typeset pages of your own paper have none, since they are made anew with each change.

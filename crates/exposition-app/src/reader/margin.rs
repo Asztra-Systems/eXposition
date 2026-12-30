@@ -39,6 +39,10 @@ const FOOT: f64 = 32.0;
 const LINE: f64 = 20.0;
 const GAP: f64 = 8.0;
 const EDGE: f64 = 12.0;
+/// The same in a pane that is low, where every line counts.
+const LOW_EDGE: f64 = 4.0;
+/// Two lines of the text and the room around them. The head and the foot are there where more than that fits.
+const LEAST: f64 = 2.0 * LINE + 12.0;
 
 /// The signs of a mark in the pane: that a page is bookmarked, and that there is a note.
 /// They keep their size when the page is made larger.
@@ -110,15 +114,42 @@ fn slip(cx: &mut PaintCx, at: Rect) {
 }
 
 /// Where a note of this height goes: below what it is about, above it, or at its side.
-fn beside(around: Rect, height: f64, pane: Size) -> Point {
+fn beside(around: Rect, height: f64, edge: f64, pane: Size) -> Point {
     let x = (around.x0 - EDGE).min(pane.width - EDGE - WIDTH).max(EDGE);
-    if around.y1 + GAP + height <= pane.height - EDGE {
-        return Point::new(x, around.y1 + GAP);
+    let (below, above) = (around.y1 + GAP, around.y0 - GAP - height);
+    let lowest = pane.height - edge - height;
+    if below <= lowest {
+        return Point::new(x, below);
     }
-    if around.y0 - GAP - height >= EDGE {
-        return Point::new(x, around.y0 - GAP - height);
+    // The pane can have become lower since.
+    if (EDGE..=lowest).contains(&above) {
+        return Point::new(x, above);
     }
-    Point::new((pane.width - EDGE - WIDTH).max(EDGE), (pane.height - EDGE - height).max(EDGE))
+    Point::new((pane.width - EDGE - WIDTH).max(EDGE), lowest)
+}
+
+/// What there is of a note.
+#[derive(Clone, Copy, PartialEq)]
+struct Shape {
+    height: f64,
+    /// How far it stays from the borders above and below.
+    edge: f64,
+    has_head: bool,
+    has_foot: bool,
+}
+
+impl Shape {
+    /// Of one that wants to be this high. Where the pane is low, it also lies over what is `above` the pages.
+    fn of(wanted: f64, pane: f64, above: f64, is_trouble: bool) -> Self {
+        let is_low = pane - 2.0 * EDGE < HEAD + LEAST + FOOT;
+        let (room, edge) = if is_low { (pane + above, LOW_EDGE) } else { (pane, EDGE) };
+        let height = wanted.min(room - 2.0 * edge).max(0.0);
+        let left = height - LEAST;
+        // That it is not saved is said in any case.
+        let has_foot = is_trouble || left >= HEAD + FOOT;
+        let has_head = left >= if has_foot { HEAD + FOOT } else { HEAD };
+        Self { height, edge, has_head, has_foot }
+    }
 }
 
 // The note
@@ -133,28 +164,34 @@ pub fn note(reader: &Rc<Reader>, is_full: bool) -> AnyView {
     let number =
         Memo::new(move |_| card.with(|card| card.as_ref().map(|card| (card.number, Rc::as_ptr(&card.text) as usize))));
     let rows = RwSignal::new(0usize);
+    let (pane, saving) = (reader.pane, marks.saving);
+    // The controls above the pages, which are not there on the whole screen.
+    let above = if is_full { 0.0 } else { theme::PANE_HEADER };
+    let shape = Memo::new(move |_| {
+        let wanted = HEAD + FOOT + 16.0 + LINE * rows.get().clamp(3, 9) as f64;
+        Shape::of(wanted, pane.get().height, above, saving.with(Saving::is_trouble))
+    });
     let (shown, built) = (reader.clone(), marks.clone());
     let content = Stack::vertical()
         .children(move || {
             let is_live = live.is_full() == is_full;
             let card = number.get().and_then(|_| card.get_untracked()).filter(|_| is_live);
-            card.map(|card| Effect::untrack(|| content(&shown, &built, &card, rows))).unwrap_or_default()
+            card.map(|card| Effect::untrack(|| content(&shown, &built, &card, rows, shape))).unwrap_or_default()
         })
         .style(|s| s.size_full());
-    let (pressed, pane) = (reader.clone(), reader.pane);
-    let height = Memo::new(move |_| HEAD + FOOT + 16.0 + LINE * rows.get().clamp(3, 9) as f64);
+    let pressed = reader.clone();
     Stack::new()
         .children(content)
         .on_event_stop(listener::PointerDown, move |_, _| pressed.keep_keyboard())
         .on_event_stop(listener::PointerWheel, |_, _| {})
         .style(move |s| {
             let Some(around) = card.with(|card| card.as_ref().map(|card| card.around)) else { return s.hide() };
-            let (pane, height) = (pane.get(), height.get());
-            let at = beside(around, height, pane);
+            let (pane, Shape { height, edge, .. }) = (pane.get(), shape.get());
+            let at = beside(around, height, edge, pane);
             s.absolute()
                 .inset_left(at.x)
                 .inset_top(at.y)
-                .size(WIDTH.min(pane.width - 2.0 * EDGE), height.min(pane.height - 2.0 * EDGE))
+                .size(WIDTH.min(pane.width - 2.0 * EDGE), height)
                 .border_radius(9.0)
                 .background(theme::raised())
                 .ring(theme::border_strong().with_alpha(0.45))
@@ -163,7 +200,13 @@ pub fn note(reader: &Rc<Reader>, is_full: bool) -> AnyView {
         .into_any()
 }
 
-fn content(reader: &Rc<Reader>, marks: &Rc<Marks>, card: &Card, rows: RwSignal<usize>) -> Vec<AnyView> {
+fn content(
+    reader: &Rc<Reader>,
+    marks: &Rc<Marks>,
+    card: &Card,
+    rows: RwSignal<usize>,
+    shape: Memo<Shape>,
+) -> Vec<AnyView> {
     let number = card.number;
     let Some(mark) = marks.mark(number) else { return Vec::new() };
     let (is_page, page) = (mark.kind == MarkKind::Page, marks.page_of(&mark));
@@ -184,10 +227,12 @@ fn content(reader: &Rc<Reader>, marks: &Rc<Marks>, card: &Card, rows: RwSignal<u
             }),
             icon_button(icon::X, "Close (Escape)", move || closed.close_note()),
         ))
-        .style(|s| {
-            s.width_full().height(HEAD).flex_shrink(0.0).gap(7.0).padding_left(12.0).padding_right(4.0).items_center()
+        .style(move |s| {
+            let s = s.width_full().height(HEAD).flex_shrink(0.0).gap(7.0).padding_left(12.0).padding_right(4.0);
+            s.items_center().apply_if(!shape.get().has_head, |s| s.hide())
         });
-    vec![head.into_any(), field(reader, card, rows), foot(marks)]
+    let foot = foot(marks).style(move |s| s.apply_if(!shape.get().has_foot, |s| s.hide()));
+    vec![head.into_any(), field(reader, card, rows), foot.into_any()]
 }
 
 fn field(reader: &Rc<Reader>, card: &Card, rows: RwSignal<usize>) -> AnyView {
@@ -256,7 +301,7 @@ fn field(reader: &Rc<Reader>, card: &Card, rows: RwSignal<usize>) -> AnyView {
 }
 
 /// Whether the note is written down, and what to do if it is not.
-fn foot(marks: &Rc<Marks>) -> AnyView {
+fn foot(marks: &Rc<Marks>) -> Stack {
     let saving = marks.saving;
     let said = text(move || match saving.get() {
         Saving::Done => "Saved".into(),
@@ -265,7 +310,7 @@ fn foot(marks: &Rc<Marks>) -> AnyView {
         Saving::Changed => "Not saved. Another window changed this note.".into(),
     });
     let said = said.style(move |s| {
-        let is_trouble = matches!(saving.get(), Saving::Failed(_) | Saving::Changed);
+        let is_trouble = saving.with(Saving::is_trouble);
         s.font_size(12.0).min_width(0.0).flex_shrink(1.0).text_ellipsis().color(if is_trouble {
             theme::danger().text
         } else {
@@ -296,7 +341,6 @@ fn foot(marks: &Rc<Marks>) -> AnyView {
                 .border_top(1.0)
                 .border_color(theme::border_subtle())
         })
-        .into_any()
 }
 
 // What has to be said about the marks
@@ -722,12 +766,26 @@ mod tests {
     #[test]
     fn a_note_is_beside_what_it_is_about_and_never_outside() {
         let pane = Size::new(600.0, 700.0);
-        let below = beside(Rect::new(100.0, 100.0, 400.0, 140.0), 180.0, pane);
+        let below = beside(Rect::new(100.0, 100.0, 400.0, 140.0), 180.0, EDGE, pane);
         assert_eq!(below, Point::new(88.0, 148.0));
-        let above = beside(Rect::new(500.0, 600.0, 590.0, 640.0), 180.0, pane);
+        let above = beside(Rect::new(500.0, 600.0, 590.0, 640.0), 180.0, EDGE, pane);
         assert_eq!(above, Point::new(600.0 - EDGE - WIDTH, 600.0 - GAP - 180.0));
         // What is about a whole page leaves room only over it.
-        let over = beside(Rect::new(0.0, 0.0, 600.0, 700.0), 180.0, pane);
+        let over = beside(Rect::new(0.0, 0.0, 600.0, 700.0), 180.0, EDGE, pane);
         assert!(over.y + 180.0 <= 700.0 && over.x >= 0.0);
+        // However low the pane became since it was opened.
+        for height in (40..400).map(f64::from) {
+            for is_trouble in [false, true] {
+                let shape = Shape::of(180.0, height, theme::PANE_HEADER, is_trouble);
+                let at =
+                    beside(Rect::new(100.0, 300.0, 400.0, 340.0), shape.height, shape.edge, Size { height, ..pane });
+                assert!(at.y > -theme::PANE_HEADER && at.y + shape.height < height, "{at} in {height}");
+                let head = if shape.has_head { HEAD } else { 0.0 };
+                let foot = if shape.has_foot { FOOT } else { 0.0 };
+                let is_enough = shape.height - head - foot >= LEAST;
+                assert!(is_enough || is_trouble && !shape.has_head, "no text is left in {height}");
+                assert!(shape.has_foot || !is_trouble);
+            }
+        }
     }
 }
