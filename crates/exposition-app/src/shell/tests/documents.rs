@@ -1,5 +1,7 @@
 //! Every document that is open: which one is in front, and the one way in and out.
 
+use exposition_workspace::state::PaperId;
+use exposition_workspace::unsaved;
 use floem::accessibility::tree_update;
 
 use super::projects::{Desk, desk, patiently};
@@ -207,4 +209,43 @@ fn a_file_that_cannot_be_read_again_stays_open_as_it_was() {
         desk.until("it asks", |_| file.save_state.get_untracked() == SaveState::ChangedOnDisk);
     }
     assert_eq!(desk.tabs(), ["main.tex", "closed/proof.tex", "open/proof.tex"]);
+}
+
+#[test]
+fn what_is_typed_while_a_file_goes_to_the_recycle_bin_is_kept() {
+    let mut desk = book();
+    desk.make(&[("Book/open/other.tex", "Another one.\n")]);
+    desk.open(&desk.at("Book/open/other.tex"));
+    desk.open(&desk.at(OPEN));
+    let (book, shell) = (desk.at("Book"), desk.test.shell.clone());
+    let (typed, saved) = (desk.file(OPEN), desk.file("Book/open/other.tex"));
+    let timeline = shell.state.tracked().unwrap();
+    desk.until("the project was gone through", |_| timeline.is_complete().unwrap());
+    let folder = project::list(&book).unwrap().into_iter().find(|entry| entry.name == "open").unwrap();
+
+    // As it is known by for as long as its folder is there, and again when that is restored.
+    let id = PaperId::of(&desk.at(OPEN));
+    // The files wait for this before they go.
+    let held = timeline.arrange();
+    shell.ask_to_delete(&folder);
+    desk.test.settle();
+    desk.test.press(NamedKey::Tab);
+    desk.test.press(NamedKey::Enter);
+    assert!(shell.is_deleting.get());
+    desk.test.focus(Region::Tabs);
+    desk.test.type_in("Not ");
+    drop(held);
+    desk.until("it is over", |_| !shell.is_deleting.get());
+    desk.test.settle();
+
+    assert!(!book.join("open").exists());
+    assert_eq!(desk.tabs(), ["main.tex", "closed/proof.tex", "open/proof.tex"]);
+    assert!(saved.is_read_only() && !typed.is_read_only());
+    assert!(desk.is_worked_on(&typed));
+    let text = "Not An open proof.\n";
+    assert_eq!((typed.text().as_str(), typed.save_state.get_untracked()), (text, SaveState::Missing));
+    assert_eq!(desk.trouble(), "proof.tex could not be saved, so it stays open.");
+    desk.until("it is kept", |_| unsaved::find(&shell.state, &id).is_some_and(|kept| kept.text == text));
+    typed.write_again();
+    desk.until("it is there again", |desk| desk.read(OPEN).as_deref() == Some(text));
 }
