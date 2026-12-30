@@ -32,6 +32,7 @@ use crate::layout::{Arrangement, ShownArrangement};
 use crate::lean::{Lean, LeanFile};
 use crate::menu::Menu;
 use crate::names::Names;
+use crate::opening::say_for_a_while;
 use crate::over::{Over, Stops};
 use crate::palette::Purpose;
 use crate::panes::{self, OpenDocument, Panes};
@@ -224,6 +225,16 @@ impl Shell {
             }
         });
         self.arrangement.follow(self.scope);
+        let shell = Rc::downgrade(self);
+        self.scope.create_effect(move |before: Option<bool>| {
+            let Some(shell) = shell.upgrade() else { return false };
+            let has_list = shell.shows(Region::Files);
+            // The window got narrower. What is typed now must not go to a list that nobody sees.
+            if before == Some(true) && !has_list && shell.region() == Some(Region::Files) {
+                shell.keep_keyboard();
+            }
+            has_list
+        });
         let (preferences, lookups) = (self.preferences.clone(), self.lookups);
         self.scope.create_effect(move |before: Option<bool>| {
             let are_allowed = lookups.get();
@@ -266,7 +277,15 @@ impl Shell {
         if self.sources.folder.with_untracked(Option::is_none) {
             return;
         }
-        self.panes.layout.update(|layout| layout.files = !layout.files);
+        let shows = || Effect::untrack(|| self.shows(Region::Files));
+        let is_wanted = !shows();
+        self.panes.layout.update(|layout| layout.files = is_wanted);
+        if is_wanted && !shows() {
+            let reason = "There is no room for the list of files. It comes back when the window is wider, or when less \
+                          stands beside it.";
+            // As trouble it is seen also while the list is hidden.
+            say_for_a_while(self.trouble, reason.into());
+        }
         self.keep_keyboard();
     }
 
@@ -353,7 +372,7 @@ impl Shell {
             let layout = self.panes.layout.get();
             let mut menu = Menu::default();
             if self.sources.folder.with(Option::is_some) {
-                menu = menu.choice("Files", "Ctrl+B", layout.files, Self::toggle_files);
+                menu = menu.choice("Files", "Ctrl+B", self.shows(Region::Files), Self::toggle_files);
             }
             if self.has_paper() {
                 menu = menu.choice("Manuscript", "Ctrl+M", layout.pages, Self::toggle_pages);
@@ -381,7 +400,8 @@ impl Shell {
     /// Whether a region can be seen.
     pub fn shows(&self, region: Region) -> bool {
         match region {
-            Region::Files => self.sources.folder.with(Option::is_some) && self.panes.layout.with(|layout| layout.files),
+            // It also goes where there is no room for it.
+            Region::Files => self.sources.folder.with(Option::is_some) && self.columns().files > 0.0,
             Region::Tabs => self.tabs_show() && (self.has_front() || self.panes.settings.get()),
             Region::InfoView => self.info_shows(),
             Region::Lemma => self.lemma_shows(),

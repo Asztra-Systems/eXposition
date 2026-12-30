@@ -55,10 +55,14 @@ fn unsaved_note(open: &Open) -> Option<String> {
 impl Shell {
     pub fn new_file(self: &Rc<Self>) {
         let Some(place) = self.tree.place() else { return };
-        if !self.panes.layout.with_untracked(|layout| layout.files) {
+        let has_list = || Effect::untrack(|| self.shows(Region::Files));
+        if !has_list() {
             self.toggle_files();
         }
-        self.tree.name(Naming::NewFile(place));
+        // It says so itself if there is no room for it.
+        if has_list() {
+            self.tree.name(Naming::NewFile(place));
+        }
     }
 
     /// The ending of the files that this project is written in.

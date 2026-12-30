@@ -189,46 +189,52 @@ pub struct Columns {
 }
 
 impl Columns {
-    /// Share out `width` between the file list, if it is shown and this wide, the
-    /// working area, and the pages, if they are shown and have this share. When
-    /// it gets tight the file list gives way first.
-    pub fn of(width: f64, files: Option<f64>, pages: Option<f64>) -> Self {
-        let gaps = f64::from(u8::from(files.is_some()) + u8::from(pages.is_some()));
-        let room = (width - gaps * GAP).max(0.0);
-        let needed = if pages.is_some() { 2.0 * MIN_COLUMN } else { MIN_COLUMN };
-        let files = files.map_or(0.0, |wanted| wanted.min(room - needed).max(FILES.0).min(room).round());
-        let rest = room - files;
-        let pages = pages.map_or(0.0, |share| fit(rest * share, MIN_COLUMN, rest));
+    /// Share out `width` between the file list, if it is wanted and this wide, the
+    /// working area, where the open documents need at `least` so much, and the
+    /// pages, if they are shown and have this share. When it gets tight the file
+    /// list gives way first. If that is not enough it goes, and the pages get
+    /// narrower.
+    pub fn of(width: f64, least: f64, files: Option<f64>, pages: Option<f64>) -> Self {
+        let work = least.max(MIN_COLUMN);
+        let (room, needed) = if pages.is_some() { (width - GAP, MIN_COLUMN + work) } else { (width, work) };
+        let files = files.map_or(0.0, |wanted| wanted.min(room - needed - GAP).round());
+        let (files, rest) = if files < FILES.0 { (0.0, room) } else { (files, room - files - GAP) };
+        let rest = rest.max(0.0);
+        let pages = pages.map_or(0.0, |share| fit(rest * share, MIN_COLUMN, work, rest));
         Self { files, work: rest - pages, pages }
     }
 }
 
-/// The height of Lemma below the tabs. `stacked` tells whether InfoView is
-/// between the two.
-pub fn dock_height(height: f64, share: f64, stacked: bool) -> f64 {
+/// The height of Lemma below the tabs, where the open documents need at `least`
+/// so much. `stacked` tells whether InfoView is between the two.
+pub fn dock_height(height: f64, least: f64, share: f64, stacked: bool) -> f64 {
     let rows = height - GAP;
-    let above = if stacked { 2.0 * MIN_ROW + GAP } else { MIN_ROW };
+    let above = least.max(MIN_ROW) + if stacked { MIN_ROW + GAP } else { 0.0 };
     (rows * share).min(rows - above).max(MIN_ROW).round()
 }
 
-/// The height of InfoView below the code. Both are `room` high.
-pub fn info_height(room: f64, share: f64) -> f64 {
-    fit(room * share, MIN_ROW, room)
+/// The height of InfoView below the code, which needs at `least` so much. Both are
+/// `room` high.
+pub fn info_height(room: f64, least: f64, share: f64) -> f64 {
+    fit(room * share, MIN_ROW, least.max(MIN_ROW), room)
 }
 
-pub fn info_width(room: f64, share: f64) -> f64 {
-    fit(room * share, MIN_INFO, room)
+pub fn info_width(room: f64, least: f64, share: f64) -> f64 {
+    fit(room * share, MIN_INFO, least.max(MIN_INFO), room)
 }
 
-/// Whether InfoView has room beside the code in a working area this wide.
-pub fn has_room_beside(work: f64) -> bool {
-    work >= MIN_CODE + GAP + MIN_INFO
+/// Whether InfoView has room beside the code, which needs at `least` so much, in a
+/// working area this wide.
+pub fn has_room_beside(work: f64, least: f64) -> bool {
+    work >= least.max(MIN_CODE) + GAP + MIN_INFO
 }
 
-/// A size that leaves both sides of a divided space at least `least`, or half
-/// when there is not that much.
-fn fit(size: f64, least: f64, room: f64) -> f64 {
-    size.clamp(least.min(room / 2.0).max(0.0), (room - least).max(room / 2.0).max(0.0)).round()
+/// A size of at least `least` that leaves the `other` side of a divided space what
+/// it needs. When there is not enough for both, it gets no more than its least and
+/// no more than half.
+fn fit(size: f64, least: f64, other: f64, room: f64) -> f64 {
+    let least = least.min(room / 2.0).max(0.0);
+    size.clamp(least, (room - other).max(least)).round()
 }
 
 #[cfg(test)]
@@ -240,7 +246,7 @@ mod tests {
 
     #[test]
     fn a_narrow_window_takes_from_the_files_and_gives_it_back() {
-        let of = |width| Columns::of(width, Some(420.0), Some(0.6));
+        let of = |width| Columns::of(width, 240.0, Some(420.0), Some(0.6));
         assert_eq!(of(NARROW), Columns { files: 228.0, work: 360.0, pages: 360.0 });
         let wide = of(1904.0);
         assert_eq!((wide.files, wide.pages), (420.0, 881.0));
@@ -248,7 +254,7 @@ mod tests {
         for files in [None, Some(180.0), Some(300.0), Some(420.0)] {
             for pages in [None, Some(0.1), Some(0.5), Some(0.9)] {
                 for width in [NARROW, 1100.0, 1424.0, 2544.0] {
-                    let columns = Columns::of(width, files, pages);
+                    let columns = Columns::of(width, 240.0, files, pages);
                     let gaps = GAP * f64::from(u8::from(files.is_some()) + u8::from(pages.is_some()));
                     assert_eq!(columns.files + columns.work + columns.pages + gaps, width, "nothing sticks out");
                     assert!(columns.work >= MIN_COLUMN && (pages.is_none() || columns.pages >= MIN_COLUMN));
@@ -259,15 +265,37 @@ mod tests {
     }
 
     #[test]
+    fn documents_beside_each_other_keep_what_they_need() {
+        const TWO: f64 = 2.0 * 240.0 + GAP;
+        // The list gets narrower, and then it goes with its gap.
+        let of = |width| Columns::of(width, TWO, Some(420.0), Some(0.6));
+        assert_eq!(of(1100.0), Columns { files: 236.0, work: TWO, pages: 360.0 });
+        assert_eq!(of(1040.0), Columns { files: 0.0, work: TWO, pages: 544.0 });
+        assert_eq!(of(NARROW), Columns { files: 0.0, work: TWO, pages: NARROW - GAP - TWO });
+        assert_eq!(Columns::of(NARROW, TWO, Some(180.0), None).files, 180.0);
+        // Three have not enough in the least window. They share what the pages leave.
+        let three = TWO + GAP + 240.0;
+        assert_eq!(Columns::of(NARROW, three, Some(180.0), Some(0.9)).pages, MIN_COLUMN);
+        for share in [0.1, 0.5, 0.9] {
+            let columns = Columns::of(1424.0, three, Some(300.0), Some(share));
+            assert!(columns.work >= three && columns.pages >= MIN_COLUMN && columns.files >= FILES.0, "{columns:?}");
+            assert!(900.0 - info_width(900.0, TWO, share) >= TWO);
+        }
+        assert!(!has_room_beside(TWO + MIN_INFO, TWO) && has_room_beside(TWO + GAP + MIN_INFO, TWO));
+    }
+
+    #[test]
     fn a_low_window_leaves_room_for_every_row() {
         let body = 620.0 - 72.0;
         for share in [0.1, 0.46, 0.9] {
-            let dock = dock_height(body, share, true);
-            let room = body - dock - GAP - GAP;
-            let info = info_height(room, share);
-            assert!(dock >= MIN_ROW && info >= MIN_ROW - 1.0 && room - info >= MIN_ROW - 1.0, "{dock} {info} {room}");
+            for least in [MIN_ROW, 2.0 * MIN_ROW + GAP] {
+                let dock = dock_height(body, least, share, true);
+                let room = body - dock - GAP - GAP;
+                let info = info_height(room, least, share);
+                assert!(dock >= MIN_ROW && info >= MIN_ROW && room - info >= least, "{dock} {info} {room}");
+            }
         }
-        assert!(!has_room_beside(MIN_COLUMN) && has_room_beside(590.0));
+        assert!(!has_room_beside(MIN_COLUMN, 240.0) && has_room_beside(590.0, 240.0));
     }
 
     #[test]

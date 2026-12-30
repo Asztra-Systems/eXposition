@@ -85,7 +85,7 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it, and you go on typing where you were. If that was in this document, you go on in the one that comes up. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row. A name that is longer than the row is shortened.
 
-**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. In a small window the list of files gives way first. The widths you chose come back when there is room again.
+**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. A border stops where the documents beside it would get less room than they need. In a small window the list of files gives way first. It goes away while there is no room for it, and then the typeset paper gets narrower. The widths you chose come back when there is room again.
 
 **InfoView** is about the Lean file that you used last of those that can be seen. It stays while you read a paper beside it. It is below the source when the typeset paper is shown beside it, and to the right when a Lean file was opened alone. The button in its header moves it. Without room beside the source it is below.
 
@@ -93,7 +93,7 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 ### Beside each other
 
-Pull a tab to the left, right, upper or lower side of what is shown, and let go. While you hold it, you see the place that it would get. What you pulled moves as it is: the caret, the undo history, the page, and a note that you are writing, in which you go on typing. The menu of a tab has the same: **Split to the right**, **Move to the tabs on the left**, **One place to the right** and so on, as far as there is something there and room for it. A document gets at least 240 by 120 points. The gap between two documents can be dragged, and typing goes on where it was. When the last tab of a row is closed or moved, the others get its room.
+Pull a tab to the left, right, upper or lower side of what is shown, and let go. While you hold it, you see the place that it would get. What you pulled moves as it is: the caret, the undo history, the page, and a note that you are writing, in which you go on typing. The menu of a tab has the same: **Split to the right**, **Move to the tabs on the left**, **One place to the right** and so on, as far as there is something there and room for it. A document gets at least 240 by 120 points, as long as the window has them for all. The gap between two documents can be dragged, and typing goes on where it was. When the last tab of a row is closed or moved, the others get its room.
 
 **Which one is meant.** A click into a document, or one of its tabs, makes it the one you work with.
 

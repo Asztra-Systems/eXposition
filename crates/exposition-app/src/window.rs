@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
-use floem::kurbo::Point;
+use floem::kurbo::{Point, Size};
 use floem::prelude::*;
 use xvc_core::{held_tab, work_area};
 
@@ -175,7 +175,12 @@ fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
         .style(move |s| s.size_full().padding_horiz(theme::GAP).apply_if(!begun.is_start(), |s| s.hide()));
     Stack::vertical()
         .children((project, start, past_view::view(shell)))
-        .on_event_cont(listener::LayoutChanged, move |_, e| size.set(e.new_box.size()))
+        .on_event_cont(listener::LayoutChanged, move |_, e| {
+            // A window that is minimized has no size, and nothing gives way for that.
+            if !e.new_box.is_zero_area() {
+                size.set(e.new_box.size());
+            }
+        })
         .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0))
 }
 
@@ -538,16 +543,23 @@ fn edge(shell: &Rc<Shell>, region: Region) -> impl Fn() -> Color + use<> {
 // Sizes
 
 impl Shell {
+    /// The room that the open documents need, if they are not hidden.
+    fn least(&self) -> Size {
+        if self.tabs_show() { self.panes.least.get() } else { Size::ZERO }
+    }
+
     pub fn columns(&self) -> Columns {
         let layout = self.panes.layout.get();
         let width = self.arrangement.body.get().width - 2.0 * theme::GAP;
-        Columns::of(width, layout.files.then_some(layout.files_width), self.pages_show().then_some(layout.pages_share))
+        let (files, pages) = (layout.files.then_some(layout.files_width), layout.pages_share);
+        Columns::of(width, self.least().width, files, self.pages_show().then_some(pages))
     }
 
     fn dock_height(&self) -> f64 {
         let stacked = self.info_shows() && self.placement() == Placement::Below;
         layout::dock_height(
             self.arrangement.body.get().height,
+            self.least().height,
             self.panes.layout.with(|layout| layout.dock_share),
             stacked,
         )
@@ -560,11 +572,13 @@ impl Shell {
     }
 
     fn info_height(&self) -> f64 {
-        layout::info_height(self.rows_above_dock(), self.panes.layout.with(|layout| layout.info_rows))
+        let share = self.panes.layout.with(|layout| layout.info_rows);
+        layout::info_height(self.rows_above_dock(), self.least().height, share)
     }
 
     fn info_width(&self) -> f64 {
-        layout::info_width(self.columns().work - theme::GAP, self.panes.layout.with(|layout| layout.info_columns))
+        let share = self.panes.layout.with(|layout| layout.info_columns);
+        layout::info_width(self.columns().work - theme::GAP, self.least().width, share)
     }
 
     /// Where InfoView is: below the code while a paper takes the right side, and
@@ -576,6 +590,6 @@ impl Shell {
     }
 
     fn has_room_beside(&self) -> bool {
-        layout::has_room_beside(self.columns().work)
+        layout::has_room_beside(self.columns().work, self.least().width)
     }
 }

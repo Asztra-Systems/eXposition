@@ -15,7 +15,7 @@ use crate::menu::{self, Popup};
 use crate::past::Past;
 use crate::preferences::{Preferences, WindowPlace, reachable};
 use crate::reader::{self, Reader};
-use crate::shell::Shell;
+use crate::shell::{Region, Shell};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
     Emphasis, button, icon, icon_button, icon_button_of, icon_of, maybe, press_button, spacer, text, toggle_button,
@@ -234,6 +234,7 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let layout = shell.panes.layout;
     let [choose, files, lemma, lemma_on, pages, papers, papers_too, settings, settings_on, menu, quit_shell, history] =
         std::array::from_fn(|_| shell.clone());
+    let files_on = shell.clone();
     // What changes the workspace is of no use while the history lies over it.
     let past = shell.past;
     let uncovered = move |view: AnyView| {
@@ -253,7 +254,7 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                     icon::PANEL_LEFT,
                     "the files",
                     "Ctrl+B",
-                    move || layout.with(|layout| layout.files),
+                    move || files_on.shows(Region::Files),
                     move || files.toggle_files(),
                 ))
                 .style(move |s| s.apply_if(folder.with(Option::is_none), |s| s.hide())),

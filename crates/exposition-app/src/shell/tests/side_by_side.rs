@@ -63,6 +63,19 @@ impl Desk {
         self.drop(pane.center() + by);
     }
 
+    /// Bring a border from here to there.
+    fn pull(&mut self, from: Point, to: Point) {
+        self.test.window.pointer_down(from.x, from.y);
+        self.test.window.pointer_move(to.x, to.y);
+        self.drop(to);
+    }
+
+    /// Whether a document has the least room that it needs.
+    fn has_room(&self, name: &str) -> bool {
+        let pane = self.pane(name);
+        pane.width() >= 240.0 && pane.height() >= 120.0
+    }
+
     /// Press on what a document shows.
     pub(super) fn press_in(&mut self, name: &str) {
         self.click(self.pane(name).center());
@@ -317,6 +330,86 @@ fn a_note_that_is_being_written_goes_along_with_its_paper() {
     desk.test.type_in("Text.");
     assert!(desk.text_of("Book/main.tex").contains("Text."));
     assert_eq!(desk.note("nash.pdf"), before);
+}
+
+#[test]
+fn no_document_gets_less_room_than_it_needs_while_the_window_has_it() {
+    let mut desk = beside();
+    let shell = desk.test.shell.clone();
+    let columns = |desk: &Desk| Effect::untrack(|| desk.test.shell.columns());
+    let has_list = |desk: &Desk| Effect::untrack(|| desk.test.shell.shows(Region::Files));
+    desk.test.control("m");
+    // The border of the pages, and then that of the list.
+    let work = desk.pane("proof.tex").union(desk.pane("nash.pdf"));
+    desk.pull(Point::new(work.x1 + theme::GAP / 2.0, 400.0), Point::new(300.0, 400.0));
+    assert!(desk.has_room("proof.tex") && desk.has_room("nash.pdf"), "{:?}", columns(&desk));
+    let work = desk.pane("proof.tex").union(desk.pane("nash.pdf"));
+    assert_eq!(work.width(), 2.0 * 240.0 + theme::GAP);
+    desk.pull(Point::new(work.x0 - theme::GAP / 2.0, 400.0), Point::new(900.0, 400.0));
+    assert!(desk.has_room("proof.tex") && desk.has_room("nash.pdf"), "{:?}", columns(&desk));
+    // In a narrow window the list goes first, and then the pages get narrower.
+    let (before, chosen) = (columns(&desk), shell.panes.layout.get_untracked());
+    desk.test.window.set_size(980.0, 620.0);
+    desk.test.settle();
+    assert!(desk.has_room("proof.tex") && desk.has_room("nash.pdf"), "{:?}", columns(&desk));
+    assert!(!has_list(&desk) && columns(&desk).pages >= 360.0);
+    // Its key says why, and the next region is another one.
+    desk.test.control("b");
+    assert!(desk.trouble().contains("no room for the list of files"), "{}", desk.trouble());
+    desk.press_in("proof.tex");
+    desk.key(NamedKey::F6, Modifiers::SHIFT);
+    assert_eq!(desk.test.shell.region(), Some(Region::Pages));
+    // Three of them share what there is.
+    desk.test.window.set_size(1440.0, 900.0);
+    desk.test.settle();
+    assert_eq!((columns(&desk), shell.panes.layout.get_untracked()), (before, chosen));
+    desk.test.control("m");
+    desk.split("One.lean", "proof.tex", Side::Left);
+    desk.test.control("m");
+    desk.test.window.set_size(980.0, 620.0);
+    desk.test.settle();
+    let widths = ["One.lean", "proof.tex", "nash.pdf"].map(|name| desk.pane(name).width());
+    assert!(widths.iter().all(|width| (190.0..240.0).contains(width)), "{widths:?}");
+    assert_eq!(columns(&desk).pages, 360.0);
+}
+
+#[test]
+fn a_list_that_has_no_room_gets_nothing_that_is_typed() {
+    let mut desk = beside();
+    desk.test.control("m");
+    desk.press_in("proof.tex");
+    desk.test.focus(Region::Files);
+    // A window that is minimized has room for nothing, and takes nothing away.
+    desk.test.window.set_size(0.0, 0.0);
+    desk.test.settle();
+    desk.test.window.set_size(1440.0, 900.0);
+    desk.test.settle();
+    assert_eq!(desk.test.shell.region(), Some(Region::Files));
+    desk.test.window.set_size(980.0, 620.0);
+    desk.test.settle();
+    assert_eq!(desk.test.shell.region(), Some(Region::Tabs));
+    desk.test.type_in("Typed. ");
+    assert!(desk.text_of(CHAPTER).contains("Typed. "), "{}", desk.text_of(CHAPTER));
+    desk.test.shell.new_file();
+    desk.test.settle();
+    assert!(desk.test.shell.tree.naming.with_untracked(Option::is_none), "nobody would see the name");
+}
+
+#[test]
+fn lemma_leaves_documents_above_each_other_the_height_that_they_need() {
+    let mut desk = mixed();
+    desk.split("nash.pdf", "proof.tex", Side::Below);
+    desk.test.control("j");
+    let border = desk.pane("nash.pdf").y1 + theme::GAP / 2.0;
+    desk.pull(Point::new(700.0, border), Point::new(700.0, 100.0));
+    assert!(desk.has_room("proof.tex") && desk.has_room("nash.pdf"), "{}", desk.pane("nash.pdf"));
+    // InfoView is between them.
+    desk.click(desk.tab("One.lean"));
+    assert!(Effect::untrack(|| desk.test.shell.info_shows()));
+    assert!(desk.has_room("One.lean") && desk.has_room("nash.pdf"), "{}", desk.pane("nash.pdf"));
+    let border = desk.pane("nash.pdf").y1 + theme::GAP / 2.0;
+    desk.pull(Point::new(700.0, border), Point::new(700.0, 100.0));
+    assert!(desk.has_room("One.lean") && desk.has_room("nash.pdf"), "{}", desk.pane("nash.pdf"));
 }
 
 #[test]

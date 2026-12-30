@@ -130,6 +130,8 @@ pub struct Panes {
     pub asked: RwSignal<u64>,
     /// For each kind, the one that was used last of those that can be seen.
     seen: [Memo<Option<u64>>; 3],
+    /// The room that all documents beside and above each other need.
+    pub least: Memo<Size>,
     /// The PDFs that can be seen and draw their pages.
     drawn: RwSignal<Vec<u64>>,
     sources: RwSignal<Vec<Rc<SourceView>>>,
@@ -171,6 +173,7 @@ impl Panes {
             main,
             asked: scope.create_rw_signal(0),
             seen,
+            least: scope.create_memo(move |_| dock.layout.with(Layout::least)),
             drawn,
             sources,
             lean,
