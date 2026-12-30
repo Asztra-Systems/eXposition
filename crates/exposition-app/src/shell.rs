@@ -988,7 +988,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     let window = Stack::vertical()
         .children((frame::title_bar(&shell), body(&shell), status_bar(&shell)))
         // Laid out against the window itself, which a wrapper of no size would prevent.
-        .children(frame::resize_edges(shell.frame.is_maximized))
+        .children(xvc_core::resize_edges(shell.frame.is_maximized))
         .children((menu::view(&shell), frame::stage(&shell.frame), over::view(&shell)))
         .on_event_cont(listener::WindowCloseRequested, move |cx, _| {
             if closing.may_close() {

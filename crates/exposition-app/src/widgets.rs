@@ -14,6 +14,7 @@ use crate::theme::{self, StyleExt, Tone};
 macro_rules! icons {
     ($($name:ident = $file:literal),* $(,)?) => {
         pub mod icon {
+            pub use xvc_core::{COPY_ICON as COPY, MINUS_ICON as MINUS, SQUARE_ICON as SQUARE};
             $(pub const $name: &str = include_str!(concat!("../assets/icons/", $file, ".svg"));)*
         }
     };
@@ -33,7 +34,6 @@ icons! {
     CIRCLE_CHECK = "circle-check",
     CIRCLE_X = "circle-x",
     CONTENTS = "table-of-contents",
-    COPY = "copy",
     EXPAND = "expand",
     FILE_PLUS = "file-plus",
     FOLDER = "folder",
@@ -46,7 +46,6 @@ icons! {
     LOADER = "loader-circle",
     MAXIMIZE = "maximize-2",
     MINIMIZE = "minimize-2",
-    MINUS = "minus",
     NOTE = "note",
     PANEL_BOTTOM = "panel-bottom",
     PANEL_LEFT = "panel-left",
@@ -59,7 +58,6 @@ icons! {
     REFRESH = "refresh-cw",
     SEARCH = "search",
     SETTINGS = "settings",
-    SQUARE = "square",
     TEXT_SELECT = "text-select",
     TRASH = "trash-2",
     UNDO = "undo-2",

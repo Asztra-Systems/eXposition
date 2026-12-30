@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use floem::kurbo::{Point, Rect};
 use floem::prelude::*;
-use floem::window::ResizeDirection;
 use floem::{AnyView, ViewId};
 
 use crate::explorer;
@@ -102,7 +101,7 @@ impl Frame {
     /// The upper left corner of the View menu, whose right edge is that of its
     /// button.
     pub fn below_view(width: f64) -> Point {
-        let beside = 2.0 + 28.0 + 6.0 + QUIT + 6.0 + 3.0 * CAPTION;
+        let beside = 2.0 + 28.0 + 6.0 + QUIT + 6.0 + xvc_core::CAPTIONS;
         Point::new(width - beside - menu::WIDTH, theme::TITLE_BAR - 6.0)
     }
 
@@ -292,7 +291,6 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
         move || settings_on.panes.settings.get(),
         move || settings.toggle_settings(),
     );
-    let is_maximized = shell.frame.is_maximized;
     let gap = |width: f64| Empty::new().style(move |s| s.width(width).flex_shrink(0.0));
     DragWindowArea::new()
         .children(
@@ -322,14 +320,7 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
             gap(6.0),
             with_tip(quit, "Stop Lemma and close the window (Ctrl+Q)").style(|s| s.width(QUIT)),
             gap(6.0),
-            caption_button(|| icon::MINUS, "Minimize", false, || Window::current().set_minimized(true)),
-            caption_button(
-                move || if is_maximized.get() { icon::COPY } else { icon::SQUARE },
-                "Maximize or restore",
-                false,
-                || Window::current().toggle_maximized(),
-            ),
-            caption_button(|| icon::X, "Close", true, || Window::current().request_close()),
+            xvc_core::caption_buttons(shell.frame.is_maximized),
         ))
         .style(|s| s.flex_row().width_full().height(theme::TITLE_BAR).flex_shrink(0.0).items_center())
 }
@@ -344,53 +335,3 @@ fn live_history(past: RwSignal<Option<Rc<Past>>>, action: impl Fn() + 'static) -
 /// The widths of what stands right of the menu, which opens below its button.
 const VIEW: f64 = 48.0;
 const QUIT: f64 = 112.0;
-const CAPTION: f64 = 46.0;
-
-fn caption_button(
-    svg: impl Fn() -> &'static str + 'static,
-    name: &'static str,
-    closes: bool,
-    action: impl Fn() + 'static,
-) -> impl IntoView {
-    let hovered = RwSignal::new(false);
-    // On its red ground the cross is white in both themes.
-    let color = move || if closes && hovered.get() { Color::WHITE } else { theme::muted() };
-    Button::new()
-        .children(icon_of(svg, 15.0, color))
-        .on_click(move |_| action())
-        .on_event_cont(listener::PointerEnter, move |_, _| hovered.set(true))
-        .on_event_cont(listener::PointerLeave, move |_, _| hovered.set(false))
-        .accessible_label(name)
-        .style(move |s| {
-            s.width(CAPTION)
-                .height_full()
-                .flex_shrink(0.0)
-                .items_center()
-                .justify_center()
-                .hover(|s| s.background(if closes { theme::close() } else { theme::hover() }))
-        })
-}
-
-/// A window without the system's frame is resized by its own edges.
-pub fn resize_edges(is_maximized: RwSignal<bool>) -> Vec<DragResizeWindowArea> {
-    use ResizeDirection::*;
-    const EDGE: f64 = 4.0;
-    const CORNER: f64 = 8.0;
-    // The corners come last and so lie over the ends of the edges.
-    let edges = [North, South, West, East, NorthWest, NorthEast, SouthWest, SouthEast].map(|direction| {
-        DragResizeWindowArea::new(direction).style(move |s| {
-            let s = s.absolute().apply_if(is_maximized.get(), |s| s.hide());
-            match direction {
-                North => s.inset_top(0.0).inset_left(0.0).inset_right(0.0).height(EDGE),
-                South => s.inset_bottom(0.0).inset_left(0.0).inset_right(0.0).height(EDGE),
-                West => s.inset_left(0.0).inset_top(0.0).inset_bottom(0.0).width(EDGE),
-                East => s.inset_right(0.0).inset_top(0.0).inset_bottom(0.0).width(EDGE),
-                NorthWest => s.inset_left(0.0).inset_top(0.0).size(CORNER, CORNER),
-                NorthEast => s.inset_right(0.0).inset_top(0.0).size(CORNER, CORNER),
-                SouthWest => s.inset_left(0.0).inset_bottom(0.0).size(CORNER, CORNER),
-                SouthEast => s.inset_right(0.0).inset_bottom(0.0).size(CORNER, CORNER),
-            }
-        })
-    });
-    edges.into()
-}

@@ -130,7 +130,6 @@ shared! {
     tooltip: tooltip;
     tooltip_text: on_tooltip;
     scrollbar: scrollbar;
-    close: close;
 }
 
 macro_rules! colours {
@@ -314,7 +313,7 @@ mod tests {
             (tooltip as fn() -> Color, hex(0x3c3e42), hex(0x1c1e21)),
             (tooltip_text as fn() -> Color, hex(0xf4f5f5), hex(0xf4f5f5)),
             (scrollbar as fn() -> Color, clear(0x969aa1, 77), clear(0x5b5e66, 82)),
-            (close, hex(0xb42d31), hex(0xb03035)),
+            (|| palette().close, hex(0xb42d31), hex(0xb03035)),
             (|| warning().text, hex(0xe4cc8b), hex(0x725207)),
             (|| warning().plane, hex(0x2c271c), hex(0xf8f6f2)),
             (|| warning().border, hex(0x554d34), hex(0xe2dbcb)),
