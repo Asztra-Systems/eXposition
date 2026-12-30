@@ -207,6 +207,17 @@ mod tests {
     // The tests would use the folders and the Recycle Bin of whoever runs them.
     const _: () = assert!(fence::IS_ON, "tests need exposition-workspace with its feature `disposable`");
 
+    /// What Windows calls a failure ends the program in the library that draws. The function that keeps it from that
+    /// comes from another crate, so only the program itself can tell that it is the one that is called.
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_picture_that_is_not_shown_ends_nothing() {
+        use windows_sys::Win32::Graphics::OpenGL::SwapBuffers;
+        // SAFETY: without a window there is nothing to do.
+        assert_eq!(unsafe { SwapBuffers(std::ptr::null_mut()) }, 1);
+    }
+
     #[test]
     fn an_automated_window_never_falls_back_to_the_folder_of_this_user() {
         let named = Some(PathBuf::from("a folder of the test"));
