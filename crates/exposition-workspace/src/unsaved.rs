@@ -6,7 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,13 @@ impl Unsaved {
         self.earlier = earlier.map(Box::new);
         Some(self)
     }
+
+    /// With another one after all of these.
+    fn before(mut self, other: Self) -> Self {
+        let earlier = self.earlier.take().map(|earlier| earlier.before(other.clone()));
+        self.earlier = Some(Box::new(earlier.unwrap_or(other)));
+        self
+    }
 }
 
 fn place(state: &State, document: &PaperId) -> PathBuf {
@@ -67,6 +74,25 @@ pub fn keep(state: &State, document: &PaperId, text: Option<&Unsaved>) -> io::Re
     retry(|| fs::rename(&draft, &path))
 }
 
+/// The document `from` is at `to` now, and `text` of it is kept there from now on.
+/// What was kept there of another one is not lost: it comes after it. Returns all of it.
+pub fn carry(state: &State, text: Option<Unsaved>, from: &PaperId, to: &Path) -> io::Result<Option<Unsaved>> {
+    let id = PaperId::of(to);
+    if id == *from {
+        return Ok(text);
+    }
+    let there = find(state, &id);
+    let Some(mut text) = text else { return Ok(there) };
+    text.path = to.display().to_string();
+    let all = match there {
+        Some(there) => text.before(there),
+        None => text,
+    };
+    keep(state, &id, Some(&all))?;
+    let _ = keep(state, from, None);
+    Ok(Some(all))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +119,26 @@ mod tests {
         assert_eq!(find(&state, &document).unwrap().text, "Two");
         keep(&state, &document, None).unwrap();
         assert_eq!(find(&state, &document), None);
+    }
+
+    #[test]
+    fn what_is_kept_goes_along_and_what_was_there_comes_after_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = State::open(folder.path()).unwrap();
+        let [from, to] = ["a.tex", "b.tex"].map(|name| folder.path().join(name));
+        let [first, second] = [&from, &to].map(|path| PaperId::of(path));
+        let mine = text("Three", Some(text("Two", None)));
+        keep(&state, &first, Some(&mine)).unwrap();
+        keep(&state, &second, Some(&text("One", None))).unwrap();
+        // It stays where it is.
+        assert_eq!(carry(&state, Some(mine.clone()), &first, &from).unwrap(), Some(mine.clone()));
+        assert_eq!(find(&state, &first), Some(mine.clone()));
+        assert_eq!(carry(&state, None, &first, &to).unwrap(), Some(text("One", None)));
+
+        let all = carry(&state, Some(mine), &first, &to).unwrap().unwrap();
+        let (path, expected) = (to.display().to_string(), text("Three", Some(text("Two", Some(text("One", None))))));
+        assert_eq!(all, Unsaved { path, ..expected });
+        assert_eq!((find(&state, &first), find(&state, &second)), (None, Some(all)));
     }
 
     #[test]

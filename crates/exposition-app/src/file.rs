@@ -233,8 +233,7 @@ impl OpenFile {
         let line_ending = LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars();
         // A file that is only read is not written, so nothing is brought back into it.
         let kept = lock.as_ref().and_then(|_| unsaved::find(&state, &id));
-        let is_known = |kept: &str| with_line_ends(kept, line_ending) == String::from(&text);
-        let never_saved = kept.clone().and_then(|kept| kept.unless(&is_known));
+        let never_saved = kept.clone().and_then(|kept| unless_there(kept, &String::from(&text), line_ending));
         if kept.is_some() && never_saved.is_none() {
             // It got there after all.
             let _ = unsaved::keep(&state, &id, None);
@@ -391,6 +390,11 @@ impl OpenFile {
         name_of(&self.path.borrow())
     }
 
+    /// By this its text is kept, also once its folder is gone.
+    pub fn id(&self) -> PaperId {
+        self.id.borrow().clone()
+    }
+
     /// Whether anything was edited since the file was opened, which can be undone
     /// for as long as it stays open.
     pub fn has_history(&self) -> bool {
@@ -428,11 +432,9 @@ impl OpenFile {
         // How it is typeset goes with a main document.
         let (from, to_id) = (PaperId::of(&from), PaperId::of(to));
         let was = self.id.replace(to_id.clone());
-        if let Some(text) = self.never_saved.get_untracked().filter(|_| was != to_id) {
-            // The offer goes along.
-            if unsaved::keep(&self.state, &to_id, Some(&text)).is_ok() {
-                let _ = unsaved::keep(&self.state, &was, None);
-            }
+        // What is offered goes along.
+        if let Ok(kept) = unsaved::carry(&self.state, self.never_saved.get_untracked(), &was, to) {
+            self.never_saved.set(kept.and_then(|kept| unless_there(kept, &self.text(), self.line_ending)));
         }
         let typesetting = self.state.typesetting(&from);
         for (paper, wanted) in [(to_id, typesetting), (from, Typesetting::default())] {
@@ -1050,7 +1052,8 @@ impl OpenFile {
     /// undone. It stays in the state folder until it is on disk.
     pub fn bring_back(self: &Rc<Self>) {
         let Some(text) = self.never_saved.get_untracked() else { return };
-        let (before, after) = (self.text(), with_line_ends(&text.text, self.line_ending));
+        let before = self.text();
+        let after = brought_into(&before, &text.text, self.line_ending);
         let differences = Differences::between(&before, &after);
         if differences.stretches.is_empty() {
             return self.discard_never_saved();
@@ -1123,6 +1126,24 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 fn with_line_ends(text: &str, line_ending: &str) -> String {
     let text = text.replace("\r\n", "\n");
     if line_ending == "\n" { text } else { text.replace('\n', line_ending) }
+}
+
+/// A text that is kept, as a document that has `before` now can take it. What is the same
+/// in both stays as it is, however its lines end. The rest gets the line ends of the
+/// document.
+fn brought_into(before: &str, kept: &str, line_ending: &str) -> String {
+    let (mut after, mut done) = (String::with_capacity(kept.len()), 0);
+    for (range, new) in Differences::between(before, kept).stretches {
+        after += &before[done..range.start];
+        after += &with_line_ends(new, line_ending);
+        done = range.end;
+    }
+    after + &before[done..]
+}
+
+/// What is kept, without what a document with this text has already.
+fn unless_there(kept: Unsaved, text: &str, line_ending: &str) -> Option<Unsaved> {
+    kept.unless(&|kept| brought_into(text, kept, line_ending) == text)
 }
 
 /// Write a file that is gone. One that came back meanwhile is replaced only if it is
