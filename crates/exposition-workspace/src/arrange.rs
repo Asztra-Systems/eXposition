@@ -213,13 +213,25 @@ impl Project<'_> {
     /// is lost for it.
     pub fn recycle(&self, path: &Path) -> Result<()> {
         self.check_item(path)?;
-        recycle(path, Older::Stay).map_err(|kept| match kept {
+        recycle(path, Older::Stay).map_err(|kept| self.not_deleted(path, kept))
+    }
+
+    fn not_deleted(&self, path: &Path, kept: Kept) -> ArrangeError {
+        match kept {
             Kept::NoBin | Kept::NoRoom | Kept::TooLarge { .. } | Kept::TooLong => ArrangeError::NoBin(self.name(path)),
             Kept::InUse => ArrangeError::Busy(self.name(path)),
             Kept::Stopped => ArrangeError::Stopped(self.name(path)),
             Kept::Lost => ArrangeError::Lost(self.name(path)),
+            // Something in it could not be measured, so nobody can tell. What Windows
+            // could not get at itself is `InUse`.
+            Kept::Io(error)
+                if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound)
+                    && path.symlink_metadata().is_ok() =>
+            {
+                ArrangeError::NoBin(self.name(path))
+            }
             Kept::Io(error) => self.trouble(path, error),
-        })
+        }
     }
 
     /// Keep other windows from opening what is about to be renamed, moved or
@@ -522,5 +534,24 @@ mod tests {
         let error = project.recycle(&desk.at("b/proof.tex")).unwrap_err();
         assert!(matches!(error, ArrangeError::NoBin(_)), "{error:?}");
         assert_eq!(desk.read("b/proof.tex"), Some("b".into()));
+    }
+
+    /// The bin of the tests measures nothing. This is what the one of Windows says
+    /// about a folder with another in it that may not be listed, or with a file that
+    /// goes just then.
+    #[test]
+    #[cfg(windows)]
+    fn a_folder_that_cannot_be_measured_is_neither_in_use_nor_gone() {
+        const NOT_FOUND: i32 = 2;
+        const ACCESS_DENIED: i32 = 5;
+        let desk = Desk::new();
+        let root = desk.root();
+        let project = Project { root: &root };
+        let said = |name, code| project.not_deleted(&desk.at(name), Kept::Io(io::Error::from_raw_os_error(code)));
+        for code in [NOT_FOUND, ACCESS_DENIED] {
+            let error = said("a", code);
+            assert!(matches!(error, ArrangeError::NoBin(_)), "{code}: {error:?}");
+        }
+        assert!(matches!(said("missing", NOT_FOUND), ArrangeError::Gone(_)));
     }
 }
