@@ -415,10 +415,7 @@ impl Timeline {
                 self.add_original(&transaction, &file.path, &Packed::of(&retry(|| fs::read(self.path(&file.path)))?)?)?;
             }
         }
-        let mut tree = self.originals(&transaction)?;
-        for kept in tree.values_mut() {
-            kept.file = self.fresh(&transaction)?;
-        }
+        let tree = self.originals(&transaction)?;
         let query = "SELECT began FROM timelines WHERE number = ?1";
         let began: u64 = transaction.query_row(query, [self.number], |row| row.get(0))?;
         // If an earlier session did not come to an end with it, some of this is
@@ -605,7 +602,6 @@ impl Timeline {
         let now = self.tree_now(&db)?;
         let Some((_, before)) = self.newest(&db)? else { return Ok((now, Vec::new())) };
         let by: Authors = self.rows(&db)?.into_iter().map(|row| (fold(&row.path), row.saved.by)).collect();
-        // Those without a number are new.
         let changes = changes_between(&before, &now, |key| by.get(key).cloned().unwrap_or_default());
         Ok((now, changes))
     }
@@ -670,18 +666,28 @@ impl Timeline {
     }
 
     /// The files as far as they are known: the newest version, with what was saved
-    /// since.
+    /// since. Each is the file that it would be in a version made of it now. One
+    /// that was never here before has no number (0) until then.
     pub(super) fn tree_now(&self, db: &Connection) -> Result<Tree> {
-        let mut tree = self.newest(db)?.map(|(_, tree)| (*tree).clone()).unwrap_or_default();
+        let before = self.newest(db)?.map(|(_, tree)| tree).unwrap_or_default();
+        let mut tree = (*before).clone();
         for row in self.rows(db)? {
             let key = fold(&row.path);
             if row.is_gone {
                 tree.remove(&key);
             } else if let Some((content, hash, size)) = row.content {
-                // Nothing that is known only from a save has a number yet.
                 let (file, path) = tree.get(&key).map_or((0, row.path), |known| (known.file, known.path.clone()));
                 tree.insert(key, Kept { path, file, content, hash, size });
             }
+        }
+        // Only now is it known which files are gone.
+        let came: Vec<String> = tree.iter().filter(|(_, kept)| kept.file == 0).map(|(key, _)| key.clone()).collect();
+        for key in &came {
+            let file = self.number_at(db, &tree, &tree[key].path)?;
+            tree.entry(key.clone()).and_modify(|kept| kept.file = file);
+        }
+        if !came.is_empty() {
+            find_moves(&before, &mut tree);
         }
         Ok(tree)
     }
@@ -694,12 +700,7 @@ impl Timeline {
         if !rows.iter().any(Row::is_known) {
             return Ok(None);
         }
-        let mut next = self.tree_now(db)?;
-        let new: Vec<String> = next.iter().filter(|(_, kept)| kept.file == 0).map(|(key, _)| key.clone()).collect();
-        for key in new {
-            let file = self.number_at(db, &next, &next[&key].path)?;
-            next.entry(key).and_modify(|kept| kept.file = file);
-        }
+        let next = self.tree_now(db)?;
         let (mut by, mut runs, mut made) = (Authors::new(), Vec::new(), 0);
         for row in rows.iter().filter(|row| row.is_known()) {
             by.insert(fold(&row.path), row.saved.by.clone());
@@ -729,16 +730,13 @@ impl Timeline {
     }
 
     /// The number of a file that comes to a place where none is now. The one that was there last goes on, as after it was
-    /// deleted and written again, unless that one goes by another name by now.
+    /// deleted and written again, unless that one goes by another name by now. Otherwise it has none (0) yet.
     fn number_at(&self, db: &Connection, tree: &Tree, path: &str) -> Result<i64> {
         let query = "SELECT files.file FROM versions JOIN files ON files.version = versions.number
                      WHERE versions.timeline = ?1 AND files.path = ?2 ORDER BY versions.number DESC LIMIT 1";
         let last: Option<i64> =
             db.prepare_cached(query)?.query_row(params![self.number, path], |row| row.get(0)).optional()?;
-        match last.filter(|last| tree.values().all(|kept| kept.file != *last)) {
-            Some(last) => Ok(last),
-            None => self.fresh(db),
-        }
+        Ok(last.filter(|last| tree.values().all(|kept| kept.file != *last)).unwrap_or(0))
     }
 
     /// Put contents into a tree, as another version of the file or as a new one.
@@ -773,6 +771,9 @@ impl Timeline {
             if changes.is_empty() && !entry.always {
                 return Ok(None);
             }
+        }
+        for kept in next.values_mut().filter(|kept| kept.file == 0) {
+            kept.file = self.fresh(db)?;
         }
         let last = newest.map(|(number, _)| self.read(db, number)).transpose()?;
         let context = held(&self.context)

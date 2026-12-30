@@ -99,6 +99,15 @@ impl Desk {
         self.save_by(name, text, &[Author::You], None);
     }
 
+    /// Save to a file that is gone, and was `before` when it was known last.
+    fn write_again(&self, name: &str, before: &str, text: &str) {
+        let (path, before) = (self.root.join(name), ContentHash::of(before.as_bytes()));
+        let save = Save { path, before, after: ContentHash::of(text.as_bytes()), by: vec![Author::You], run: None };
+        self.timeline.announce(&save).unwrap();
+        files::create(&save.path, text.as_bytes()).unwrap();
+        self.timeline.confirm(&save, text.as_bytes()).unwrap();
+    }
+
     fn versions(&self) -> Vec<Version> {
         self.timeline.versions().unwrap()
     }
@@ -574,15 +583,10 @@ fn a_restore_that_changed_nothing_protects_nothing() {
 fn a_file_that_was_gone_and_is_written_again_goes_on_in_the_history() {
     let desk = study();
     let first = desk.newest().number;
-    let path = desk.root.join(CLOSED);
-    fs::remove_file(&path).unwrap();
+    fs::remove_file(desk.root.join(CLOSED)).unwrap();
     desk.look();
     let text = "Consider this interval again.";
-    let (before, after) = (ContentHash::of(b"Consider this interval."), ContentHash::of(text.as_bytes()));
-    let save = Save { path: path.clone(), before, after, by: vec![Author::You], run: None };
-    desk.timeline.announce(&save).unwrap();
-    files::create(&path, text.as_bytes()).unwrap();
-    desk.timeline.confirm(&save, text.as_bytes()).unwrap();
+    desk.write_again(CLOSED, "Consider this interval.", text);
     desk.timeline.close().unwrap();
     let newest = desk.newest();
     assert_eq!(desk.text(newest.number, CLOSED).as_deref(), Some(text));
@@ -592,6 +596,33 @@ fn a_file_that_was_gone_and_is_written_again_goes_on_in_the_history() {
     assert_eq!(desk.plan(first, file(CLOSED)).obstacles, []);
     desk.restore(first, file(CLOSED));
     assert_eq!(desk.read(CLOSED), "Consider this interval.");
+}
+
+#[test]
+fn a_file_that_is_written_again_can_be_what_it_was_at_once() {
+    let desk = study();
+    let first = desk.newest().number;
+    let path = desk.root.join(CLOSED);
+    desk.save(CLOSED, "Consider the closed interval.");
+    fs::remove_file(&path).unwrap();
+    desk.look();
+    let count = desk.versions().len();
+    desk.write_again(CLOSED, "Consider the closed interval.", "Consider it again.");
+    assert_eq!(desk.plan(first, Scope::Project).obstacles, []);
+    assert_eq!(desk.timeline.today().unwrap().1[0].happened, Happened::Added);
+    assert_eq!(desk.versions().len(), count, "what was written is no version yet");
+    desk.restore(first, file(CLOSED));
+    assert_eq!(fs::read(&path).unwrap(), b"Consider this interval.");
+    let before = desk.versions().into_iter().find(|version| version.is_before_restore).unwrap();
+    assert_eq!(desk.text(before.number, CLOSED).as_deref(), Some("Consider it again."), "it can be taken back");
+
+    // One that takes the place of a file that lives on is another one, and stays.
+    let to = desk.root.join("chapters/compact.tex");
+    fs::rename(&path, &to).unwrap();
+    desk.timeline.moved(&path, &to).unwrap();
+    desk.write_again(CLOSED, "", "Something else entirely.");
+    let plan = desk.plan(first, file(CLOSED));
+    assert_eq!(plan.obstacles, [(CLOSED.into(), Obstacle::Taken)]);
 }
 
 #[test]

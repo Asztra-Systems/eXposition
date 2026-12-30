@@ -81,6 +81,17 @@ impl Desk {
         self.until("the plan is there", |desk| !matches!(desk.phase(), Some(Phase::Looking)));
     }
 
+    /// Have another program take a file away, and wait until everybody knows of it.
+    fn lose(&mut self, path: &str) {
+        let (full, count) = (self.at(path), self.versions().len());
+        patiently(|| fs::remove_file(&full));
+        self.test.shell.look_again();
+        let file = self.source(path).file.clone();
+        self.until("it is missed", |_| file.save_state.get_untracked() == SaveState::Missing);
+        // What was typed before is a version of its own then.
+        self.until("the history has it", |desk| desk.versions().len() > count + 1);
+    }
+
     /// Bring it back, and agree to what is shown.
     fn restore(&mut self, version: &Version, what: What) {
         self.asks_to_restore(version, what);
@@ -165,6 +176,36 @@ fn a_version_is_looked_at_and_compared_with_now() {
     assert_eq!(past.version.get_untracked().unwrap().name.as_deref(), Some("Before"));
     shell.remove_name(&version);
     assert_eq!(past.version.get_untracked().unwrap().name, None);
+}
+
+#[test]
+fn a_file_that_is_written_again_can_be_restored_at_once() {
+    let mut desk = book();
+    let first = desk.versions().remove(0);
+    desk.change(CLOSED, "Now ");
+    desk.lose(CLOSED);
+    let file = desk.source(CLOSED).file.clone();
+    desk.test.focus(Region::Tabs);
+    desk.test.type_in("and ");
+    file.write_again();
+    desk.until("it is there again", |_| file.save_state.get_untracked() == SaveState::Saved);
+    desk.test.type_in("again ");
+    let text = "Now and again Consider this interval.\n";
+    desk.until("it is saved", |desk| desk.read(CLOSED).as_deref() == Some(text));
+    let count = desk.versions().len();
+    for what in [What::Project, What::File("closed/proof.tex".into())] {
+        desk.asks_to_restore(&first, what);
+        let Some(Phase::Ready { plan, .. }) = desk.phase() else { panic!("there is a plan") };
+        assert_eq!(plan.obstacles, []);
+        desk.test.press(NamedKey::Escape);
+    }
+    assert_eq!(desk.versions().len(), count, "what was written again is no version yet");
+    desk.restore(&first, What::File("closed/proof.tex".into()));
+    assert_eq!(fs::read(desk.at(CLOSED)).unwrap(), b"Consider this interval.\n");
+    assert_eq!(file.text(), "Consider this interval.\n");
+    let before = desk.versions().into_iter().find(|version| version.is_before_restore).unwrap();
+    desk.restore(&before, What::Project);
+    assert_eq!(fs::read(desk.at(CLOSED)).unwrap(), text.as_bytes());
 }
 
 #[test]
