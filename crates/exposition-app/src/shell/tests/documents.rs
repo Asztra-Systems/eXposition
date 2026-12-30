@@ -1,6 +1,6 @@
 //! Every document that is open: which one is in front, and the one way in and out.
 
-use exposition_workspace::state::PaperId;
+use exposition_workspace::state::{PaperId, Typesetting};
 use exposition_workspace::unsaved;
 use floem::accessibility::tree_update;
 
@@ -27,6 +27,17 @@ impl Desk {
         let shell = self.test.shell.clone();
         shell.close_document(&shell.document_at(path).unwrap());
         self.test.settle();
+    }
+
+    /// Have something at the top of the book deleted, up to where its files are about to go.
+    fn begin_to_delete(&mut self, name: &str) {
+        let shell = self.test.shell.clone();
+        let entry = project::list(&self.at("Book")).unwrap().into_iter().find(|entry| entry.name == name).unwrap();
+        shell.ask_to_delete(&entry);
+        self.test.settle();
+        self.test.press(NamedKey::Tab);
+        self.test.press(NamedKey::Enter);
+        assert!(shell.is_deleting.get());
     }
 
     /// Whether this is in front, and what Ctrl+S saves.
@@ -139,6 +150,44 @@ fn closing_a_tab_brings_up_the_one_beside_it() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_tab_stays_open_while_its_text_cannot_be_saved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut desk = book();
+    desk.make(&[("Book/One.lean", "-- One.\n")]);
+    for path in [OPEN, "Book/One.lean"] {
+        let (at, before) = (desk.at(path), desk.read(path).unwrap());
+        desk.open(&at);
+        let number = desk.test.shell.document_at(&at).unwrap().number();
+        // Others may read and write it, but not replace it.
+        let held = fs::OpenOptions::new().read(true).share_mode(3).open(&at).unwrap();
+        desk.test.focus(Region::Tabs);
+        desk.test.window.type_text("Mine. ");
+        desk.close(&at);
+        assert_eq!(desk.test.shell.document_at(&at).map(|one| one.number()), Some(number), "{path}");
+        assert!(desk.trouble().ends_with("could not be saved, so it stays open."), "{path}: {}", desk.trouble());
+        assert_eq!((desk.front().as_ref(), desk.read(path).as_ref()), (Some(&at), Some(&before)));
+        drop(held);
+        desk.close(&at);
+        assert!(!desk.test.shell.is_open(&at), "{path}: {}", desk.trouble());
+        assert_eq!(desk.read(path).unwrap(), format!("Mine. {before}"));
+    }
+}
+
+#[test]
+fn only_a_document_that_is_open_comes_to_the_front() {
+    let mut desk = book();
+    let (main, shell, before) = (desk.at("Book/main.tex"), desk.test.shell.clone(), desk.test.session());
+    assert!(shell.open_anew(&main));
+    desk.test.settle();
+    assert_eq!(desk.front(), Some(desk.at(OPEN)));
+    // A menu can still be about the paper as it was, and ask for the document that was closed.
+    before.reveal_line(None, 1, None);
+    desk.test.settle();
+    assert!(desk.is_worked_on(&desk.file("Book/main.tex")), "{:?}", desk.front());
+}
+
 #[test]
 fn without_a_main_document_another_file_comes_to_the_front() {
     let mut desk = desk();
@@ -221,17 +270,12 @@ fn what_is_typed_while_a_file_goes_to_the_recycle_bin_is_kept() {
     let (typed, saved) = (desk.file(OPEN), desk.file("Book/open/other.tex"));
     let timeline = shell.state.tracked().unwrap();
     desk.until("the project was gone through", |_| timeline.is_complete().unwrap());
-    let folder = project::list(&book).unwrap().into_iter().find(|entry| entry.name == "open").unwrap();
 
     // As it is known by for as long as its folder is there, and again when that is restored.
     let id = PaperId::of(&desk.at(OPEN));
     // The files wait for this before they go.
     let held = timeline.arrange();
-    shell.ask_to_delete(&folder);
-    desk.test.settle();
-    desk.test.press(NamedKey::Tab);
-    desk.test.press(NamedKey::Enter);
-    assert!(shell.is_deleting.get());
+    desk.begin_to_delete("open");
     desk.test.focus(Region::Tabs);
     desk.test.type_in("Not ");
     drop(held);
@@ -248,4 +292,32 @@ fn what_is_typed_while_a_file_goes_to_the_recycle_bin_is_kept() {
     desk.until("it is kept", |_| unsaved::find(&shell.state, &id).is_some_and(|kept| kept.text == text));
     typed.write_again();
     desk.until("it is there again", |desk| desk.read(OPEN).as_deref() == Some(text));
+}
+
+#[test]
+fn a_paper_goes_on_with_a_file_that_was_on_its_way_to_the_recycle_bin() {
+    let mut desk = book();
+    desk.make(&[("Book/paper.tex", PAPER)]);
+    desk.open(&desk.at("Book/paper.tex"));
+    let (shell, file) = (desk.test.shell.clone(), desk.file("Book/paper.tex"));
+    let timeline = shell.state.tracked().unwrap();
+    desk.until("the project was gone through", |_| timeline.is_complete().unwrap());
+    let held = timeline.arrange();
+    desk.begin_to_delete("paper.tex");
+    // Otherwise the typesetter may have the file in the moment it should go, and then it is not deleted.
+    let by_hand = Typesetting { by_hand: true, ..Typesetting::default() };
+    shell.state.set_typesetting(&PaperId::of(&desk.at("Book/paper.tex")), by_hand).unwrap();
+    shell.set_main(&desk.at("Book/paper.tex"));
+    desk.test.settle();
+    drop(held);
+    desk.until("it is over", |_| !shell.is_deleting.get());
+    desk.test.settle();
+
+    assert!(!desk.at("Book/paper.tex").exists(), "{}", desk.trouble());
+    assert_eq!(desk.tabs(), ["paper.tex", "main.tex", "closed/proof.tex", "open/proof.tex"]);
+    assert!(Rc::ptr_eq(&desk.test.session().source.file, &file));
+    assert!(desk.is_worked_on(&file) && !file.is_read_only());
+    desk.until("it is missed", |_| file.save_state.get_untracked() == SaveState::Missing);
+    file.write_again();
+    desk.until("it is there again", |desk| desk.read("Book/paper.tex").as_deref() == Some(PAPER));
 }

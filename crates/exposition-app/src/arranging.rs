@@ -424,8 +424,14 @@ impl Shell {
         let is_gone = matches!(result, Ok(()) | Err(ArrangeError::Lost(_)));
         if is_here && is_gone {
             // Some of it may have been closed meanwhile. What was typed meanwhile is nowhere else, so it stays open.
-            let open = self.open_below(path);
+            let mut open = self.open_below(path);
             open.files().for_each(|file| file.stay());
+            // The paper may be built from one of them by now, and cannot go on without it. So that stays open too, as
+            // a file that is gone.
+            if let Some(session) = self.session.get_untracked() {
+                open.sources.retain(|one| !Rc::ptr_eq(one, &session.source));
+                session.source.file.look_at_disk();
+            }
             self.close(&open);
         } else {
             open.files().for_each(|file| file.stay());

@@ -263,7 +263,7 @@ impl Shell {
             let source = sources.with(|all| all.last().map(|source| source.file.number));
             let reference = references.with(|all| all.last().map(|reference| reference.number));
             let lean = files.with(|files| files.last().map(|lean| lean.file.number));
-            let next = main.or(source).or(reference).or(lean);
+            let next = main.filter(|main| panes.is_open(*main)).or(source).or(reference).or(lean);
             if next.is_some() {
                 panes.bring_forward(next);
             }
