@@ -277,7 +277,7 @@ pub struct Lean {
     lookups: RefCell<Vec<Lookup>>,
     pub trouble: RwSignal<Option<String>>,
     /// Counts what was asked for and what was done since, in all of the window.
-    pub asking: Rc<Cell<u64>>,
+    pub asking: Cell<u64>,
     /// The size of the window, which popups stay inside of.
     pub window: RwSignal<Size>,
     on_report: RefCell<Option<OnReport>>,
@@ -296,7 +296,7 @@ impl Lean {
             trail: scope.create_rw_signal(Vec::new()),
             lookups: RefCell::default(),
             trouble,
-            asking: Rc::default(),
+            asking: Cell::default(),
             window: scope.create_rw_signal(Size::new(1440.0, 900.0)),
             on_report: RefCell::default(),
         });

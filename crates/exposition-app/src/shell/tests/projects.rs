@@ -401,13 +401,13 @@ fn leaving_a_project_asks_about_a_draft_and_takes_nothing_along() {
     // Nothing else hears the keys meanwhile, and Escape stays.
     desk.test.control("m");
     desk.test.press(NamedKey::Escape);
-    assert_eq!(shell.folder.get_untracked(), Some(one.clone()));
+    assert_eq!(shell.sources.folder.get_untracked(), Some(one.clone()));
     assert_eq!(desk.test.draft(), "a question");
     assert!(shell.panes.layout.get_untracked().pages);
     desk.open(&two);
     desk.test.press(NamedKey::Tab);
     desk.test.press(NamedKey::Enter);
-    assert_eq!(shell.folder.get_untracked(), Some(two.clone()));
+    assert_eq!(shell.sources.folder.get_untracked(), Some(two.clone()));
     assert_eq!((desk.test.draft(), desk.test.session().paper.path()), (String::new(), two.join("main.tex")));
     assert_eq!(desk.tabs(), ["main.tex"]);
     let folders: Vec<_> = shell.recents.get_untracked().iter().map(|one| one.folder.clone()).collect();
@@ -446,12 +446,12 @@ fn a_paper_that_another_window_has_leaves_this_one_as_it_is() {
     let held = exposition_workspace::state::Lock::try_take(&shell.state.paper_lock(&held)).unwrap();
     desk.open(&two);
     assert!(!desk.trouble().is_empty());
-    assert_eq!(shell.folder.get_untracked(), Some(one.clone()));
+    assert_eq!(shell.sources.folder.get_untracked(), Some(one.clone()));
     desk.test.control("z");
     assert_eq!(desk.test.text(), MAIN);
     drop(held);
     desk.open(&two);
-    assert_eq!(shell.folder.get_untracked(), Some(two));
+    assert_eq!(shell.sources.folder.get_untracked(), Some(two));
     // The other project can be written by someone else now.
     let free = PaperId::of(&one.join("main.tex"));
     assert!(exposition_workspace::state::Lock::try_take(&shell.state.paper_lock(&free)).unwrap().is_some());
@@ -561,7 +561,7 @@ fn a_new_paper_has_a_folder_of_its_own() {
     assert_eq!(shell.over.with_untracked(Option::is_some), taken);
     if taken {
         desk.test.press(NamedKey::Escape);
-        assert_eq!(shell.folder.get_untracked(), Some(papers.join("Second")));
+        assert_eq!(shell.sources.folder.get_untracked(), Some(papers.join("Second")));
     }
     // A draft is asked about once.
     desk.test.focus(Region::Lemma);
@@ -574,7 +574,7 @@ fn a_new_paper_has_a_folder_of_its_own() {
     assert!(!papers.join("Third").exists());
     desk.test.press(NamedKey::Tab);
     desk.test.press(NamedKey::Enter);
-    assert_eq!(shell.folder.get_untracked(), Some(papers.join("Third")));
+    assert_eq!(shell.sources.folder.get_untracked(), Some(papers.join("Third")));
     assert!(shell.over.with_untracked(Option::is_none));
 }
 
@@ -586,7 +586,7 @@ fn a_pdf_on_its_own_opens_no_folder() {
     fs::write(&pdf, b"%PDF-1.4").unwrap();
     desk.open(&pdf);
     let shell = &desk.test.shell;
-    assert_eq!(shell.folder.get_untracked(), None);
+    assert_eq!(shell.sources.folder.get_untracked(), None);
     assert!(shell.recents.get_untracked().is_empty() && shell.session.with_untracked(Option::is_none));
     assert_eq!(shell.references.with_untracked(Vec::len), 1);
 }

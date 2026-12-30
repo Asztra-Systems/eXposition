@@ -109,7 +109,7 @@ impl Losses {
 impl Shell {
     /// Save everything, and see whether the window may close. If something would be lost, the researcher is asked.
     /// However often this is called, only the answer to that question gives anything up.
-    pub(super) fn may_close(self: &Rc<Self>) -> bool {
+    pub fn may_close(self: &Rc<Self>) -> bool {
         if self.is_held_open() {
             return false;
         }
@@ -284,7 +284,7 @@ impl Shell {
     }
 
     /// End what goes with the window.
-    pub(super) fn wind_up(&self) {
+    pub fn wind_up(&self) {
         self.discard(None);
         // One may just try again to save, and would tell a window that is gone.
         self.sources.list.with_untracked(|list| list.iter().for_each(|source| source.file.close()));

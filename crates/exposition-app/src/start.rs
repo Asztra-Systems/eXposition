@@ -106,7 +106,7 @@ impl Shell {
     /// The menu below the name of the project.
     pub fn project_menu(self: &Rc<Self>, at: Point) {
         self.load_recents();
-        let folder = self.folder.get_untracked();
+        let folder = self.sources.folder.get_untracked();
         let mut menu = Menu::default()
             .row("New paper…", "", |shell| shell.new_paper())
             .row("Open folder…", "", |shell| shell.choose_folder())
@@ -137,7 +137,7 @@ impl Shell {
                 .rule();
         }
         // A PDF on its own is no project.
-        let close = if self.folder.with_untracked(Option::is_some) { "Close project" } else { "Close" };
+        let close = if self.sources.folder.with_untracked(Option::is_some) { "Close project" } else { "Close" };
         self.show_menu(menu.row(close, "", |shell| shell.close_project()), at);
     }
 }

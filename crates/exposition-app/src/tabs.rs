@@ -51,7 +51,7 @@ impl Tabs {
 
     /// What has the keyboard, unless that is a tab in the row. During a press it is what had it before.
     fn keyboard(self, shell: &Shell) -> Option<ViewId> {
-        shell.keyboard.get().filter(|view| view.is_valid() && !self.is_in_row(*view))
+        shell.keyboard.view.get().filter(|view| view.is_valid() && !self.is_in_row(*view))
     }
 
     fn is_in_row(self, view: ViewId) -> bool {
@@ -180,7 +180,7 @@ impl TabHost for Tabs {
     }
 
     fn outline(self, group: GroupKey) -> Option<Color> {
-        let is_marked = self.shell()?.is_marked_at(Region::Tabs);
+        let is_marked = self.shell()?.keyboard.is_marked_at(Region::Tabs);
         (is_marked && self.panes.dock.layout.with(|layout| layout.in_use().key == group)).then(theme::focus)
     }
 
@@ -202,7 +202,7 @@ impl TabHost for Tabs {
         // It may have to be laid out first.
         Timer::next_frame(move || match self.shell() {
             // Something can have come up while the tab was held. The keyboard goes there once that is gone.
-            Some(shell) if shell.is_covered() => shell.region.set(Some(Region::Tabs)),
+            Some(shell) if shell.is_covered() => shell.keyboard.region.set(Some(Region::Tabs)),
             Some(_) => document.focus(),
             None => {}
         });

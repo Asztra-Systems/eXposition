@@ -1,9 +1,11 @@
 //! The row of tabs: what stands in it and what it says, what its parts do, and what a tab in front or behind
 //! others means for what it shows.
 
+use std::collections::HashMap;
+
 use floem::accessibility::tree_update;
 use floem::accesskit::{NodeId, Role};
-use floem::kurbo::{Affine, Point, Rect};
+use floem::kurbo::{Affine, Point, Rect, Size};
 use floem::peniko::Brush;
 use floem::style::Background;
 use floem::ui_events::pointer::{
@@ -614,7 +616,7 @@ fn a_press_beside_the_list_of_an_empty_project_leaves_the_keyboard_there() {
     let mut desk = desk();
     desk.make(&[("Notes/one.md", "One.\n"), ("Notes/two.md", "Two.\n")]);
     desk.open(&desk.at("Notes"));
-    let has_list = |desk: &Desk| desk.test.shell.region.get_untracked() == Some(Region::Files);
+    let has_list = |desk: &Desk| desk.test.shell.region() == Some(Region::Files);
     desk.test.focus(Region::Files);
     assert!(has_list(&desk) && desk.front().is_none());
     desk.click(desk.place_of("Choose the main document…").unwrap().center());

@@ -498,7 +498,7 @@ impl Shell {
     /// Look for what is typed in a list, from now on. `paper` are the files of the
     /// paper in their order, as far as that is known.
     fn search_with(self: &Rc<Self>, places: Places, typed: String, paper: RwSignal<Rc<Vec<PathBuf>>>) {
-        let Some(root) = self.folder.get_untracked() else { return };
+        let Some(root) = self.sources.folder.get_untracked() else { return };
         let (scope, all, purpose) = (places.scope, places.all, places.purpose);
         let (chosen, is_behind) = (places.chosen, places.is_behind);
         let turn = Arc::new(AtomicU64::new(0));

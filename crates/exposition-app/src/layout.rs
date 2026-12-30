@@ -4,8 +4,15 @@
 //! from it and from the room there is, so that a window that was small for a
 //! while gets its proportions back.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use floem::kurbo::Size;
+use floem::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::preferences::{Owner, Preferences};
 use crate::theme::GAP;
 
 /// How narrow and how wide the file list may be.
@@ -74,6 +81,99 @@ impl Arrangement {
             info_columns: share(self.info_columns),
             ..self
         }
+    }
+}
+
+/// The arrangement that is shown, whose it is, and the room that there is for it. What the researcher changes in it is
+/// remembered for that owner.
+pub struct ShownArrangement {
+    layout: RwSignal<Arrangement>,
+    preferences: Rc<Preferences>,
+    owner: RefCell<Option<Owner>>,
+    /// How it was when it was saved last.
+    kept: Cell<Arrangement>,
+    /// Counts the changes, so that a timer knows whether another one came since.
+    saving: Cell<u64>,
+    /// The size of what lies between the title bar and the status bar.
+    pub body: RwSignal<Size>,
+}
+
+impl ShownArrangement {
+    pub fn new(scope: Scope, preferences: Rc<Preferences>, layout: RwSignal<Arrangement>) -> Rc<Self> {
+        Rc::new(Self {
+            layout,
+            preferences,
+            owner: RefCell::default(),
+            kept: Cell::default(),
+            saving: Cell::default(),
+            body: scope.create_rw_signal(Size::new(1440.0, 828.0)),
+        })
+    }
+
+    /// Save it from now on whenever it was changed.
+    pub fn follow(self: &Rc<Self>, scope: Scope) {
+        let (this, layout) = (Rc::downgrade(self), self.layout);
+        scope.create_effect(move |_| {
+            layout.track();
+            if let Some(this) = this.upgrade() {
+                this.save_soon();
+            }
+        });
+    }
+
+    pub fn owner(&self) -> Option<Owner> {
+        self.owner.borrow().clone()
+    }
+
+    /// Show the one that is remembered for this owner, or else the `usual` one.
+    pub fn show_that_of(&self, owner: Option<Owner>, usual: impl FnOnce(Option<&Owner>) -> Arrangement) {
+        self.save();
+        let known = owner.as_ref().and_then(|owner| self.preferences.arrangement(owner));
+        let layout = known.unwrap_or_else(|| usual(owner.as_ref()));
+        self.owner.replace(owner);
+        self.show(layout);
+    }
+
+    /// Show one that nobody chose here, and that need not be saved for that reason.
+    pub fn show(&self, layout: Arrangement) {
+        self.kept.set(layout);
+        self.layout.set(layout);
+    }
+
+    /// Save once nothing has moved for a moment.
+    fn save_soon(self: &Rc<Self>) {
+        let count = self.saving.get() + 1;
+        self.saving.set(count);
+        let this = self.clone();
+        Timer::after(Duration::from_millis(400), move || {
+            if this.saving.get() == count {
+                this.save();
+            }
+        });
+    }
+
+    pub fn save(&self) {
+        let layout = self.layout.get_untracked();
+        if self.kept.replace(layout) != layout
+            && let Some(owner) = &*self.owner.borrow()
+        {
+            self.preferences.set_arrangement(owner, layout);
+        }
+    }
+
+    /// Change a size by its divider. `shown` tells what is drawn of it. Where there is no room for the change, the size
+    /// that is remembered stays as it was.
+    pub fn resize(&self, shown: impl Fn() -> f64, change: impl Fn(&mut Arrangement)) {
+        let layout = self.layout;
+        Effect::batch(|| {
+            Effect::untrack(|| {
+                let (before, size) = (layout.get(), shown());
+                layout.update(change);
+                if shown() == size {
+                    layout.set(before);
+                }
+            });
+        });
     }
 }
 

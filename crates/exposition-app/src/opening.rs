@@ -54,6 +54,7 @@ impl Shell {
         }
         let kind = Kind::of(&path);
         let is_here = self
+            .sources
             .folder
             .with_untracked(|folder| folder.as_ref().is_some_and(|folder| project::is_within(folder, &path)));
         let parent = path.parent().unwrap_or(&path).to_path_buf();
@@ -140,7 +141,8 @@ impl Shell {
     pub fn enter(self: &Rc<Self>, folder: &Path, wanted: Wanted) {
         // Without a slash at the end, so that it is one folder however it was given.
         let folder: PathBuf = folder.components().collect();
-        let is_here = self.folder.with_untracked(|known| known.as_ref().is_some_and(|known| is_same(known, &folder)));
+        let is_here =
+            self.sources.folder.with_untracked(|known| known.as_ref().is_some_and(|known| is_same(known, &folder)));
         if !is_here {
             return self.leave_then(move |shell| shell.arrive(&folder, wanted.clone()));
         }
@@ -158,7 +160,7 @@ impl Shell {
         self.leave_then(|shell| {
             Effect::batch(|| {
                 shell.put_away(None);
-                shell.folder.set(None);
+                shell.sources.folder.set(None);
                 shell.tree.show(None, BTreeSet::new());
             });
             shell.track(None);
@@ -242,7 +244,7 @@ impl Shell {
         Effect::batch(|| {
             self.put_away(source.as_ref());
             self.unread.replace(unread);
-            self.folder.set(Some(folder.to_path_buf()));
+            self.sources.folder.set(Some(folder.to_path_buf()));
             self.tree.show(Some(folder), open);
             self.vanished.set(vanished);
             self.candidates.set(candidates);
@@ -502,7 +504,7 @@ impl Shell {
 
     /// Where nothing was a paper yet, the first document at the top is one.
     fn see_whether_it_is_a_paper(self: &Rc<Self>, path: &Path) {
-        let Some(folder) = self.folder.get_untracked() else { return };
+        let Some(folder) = self.sources.folder.get_untracked() else { return };
         let is_open_question = self.vanished.with_untracked(Option::is_none)
             && self.candidates.with_untracked(Vec::is_empty)
             && path.parent() == Some(&folder);
@@ -526,7 +528,7 @@ impl Shell {
     pub fn record_changes(self: &Rc<Self>) {
         let (session, open, tabs) = (self.session, self.tree.open, self.panes.dock.layout);
         let shell = Rc::downgrade(self);
-        let (folder, seen) = (self.folder, shell.clone());
+        let (folder, seen) = (self.sources.folder, shell.clone());
         // Only another file in front moves the list. A folder that the
         // researcher closes over it stays closed.
         self.scope.create_effect(move |before| {
@@ -557,7 +559,9 @@ impl Shell {
 
     /// Keep how the project is now.
     pub fn record(&self) {
-        let Some(folder) = self.folder.get_untracked().filter(|folder| self.is_recorded(folder)) else { return };
+        let Some(folder) = self.sources.folder.get_untracked().filter(|folder| self.is_recorded(folder)) else {
+            return;
+        };
         let name = |path: &Path| project::relative(&folder, path);
         let main = self.session.get_untracked().map(|session| session.paper.path());
         let last = self.last_source.borrow().clone();

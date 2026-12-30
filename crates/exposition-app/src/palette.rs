@@ -80,7 +80,7 @@ fn search(all: &[Found], query: &str) -> Vec<Found> {
 
 impl Shell {
     pub fn find_file(self: &Rc<Self>, purpose: Purpose) {
-        let Some(root) = self.folder.get_untracked() else { return };
+        let Some(root) = self.sources.folder.get_untracked() else { return };
         let scope = self.scope.create_child();
         let query = scope.create_rw_signal(String::new());
         let all = scope.create_rw_signal(None::<Rc<Vec<Found>>>);

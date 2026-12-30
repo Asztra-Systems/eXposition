@@ -597,7 +597,7 @@ impl Shell {
         if shelf.has_unknown {
             return (Vec::new(), Some(entry::UNKNOWN.into()));
         }
-        let (Some(root), Some(session)) = (self.folder.get_untracked(), self.session.get_untracked()) else {
+        let (Some(root), Some(session)) = (self.sources.folder.get_untracked(), self.session.get_untracked()) else {
             return (Vec::new(), Some("Open the main document of the paper first.".into()));
         };
         let main = session.paper.path();
@@ -742,7 +742,7 @@ impl Shell {
             }
         };
         if !book.exists() {
-            let root = self.folder.get_untracked().ok_or("No project is open.")?;
+            let root = self.sources.folder.get_untracked().ok_or("No project is open.")?;
             let folder = book.parent().unwrap_or(&root);
             Project { root: &root }.new_file(folder, &name_of(book)).map_err(|error| error.to_string())?;
             self.tree.changed(&[folder]);

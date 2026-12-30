@@ -177,7 +177,7 @@ pub fn stage(frame: &Rc<Frame>) -> impl IntoView + use<> {
 }
 
 pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let folder = shell.folder;
+    let folder = shell.sources.folder;
     let (named, placed) = (shell.clone(), shell.clone());
     let name = text(move || match folder.get() {
         Some(folder) => explorer::folder_name(&folder),

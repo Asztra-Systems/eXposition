@@ -70,6 +70,7 @@ mod tiles;
 mod tracking;
 mod wayfinding;
 mod widgets;
+mod window;
 mod writing;
 
 use std::io::Cursor;
@@ -170,7 +171,7 @@ fn main() {
         if let Some(path) = &path {
             shell.open(path);
         }
-        shell::view(shell)
+        window::view(shell)
     });
 }
 

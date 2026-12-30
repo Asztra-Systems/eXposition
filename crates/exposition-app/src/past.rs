@@ -322,7 +322,7 @@ impl Shell {
     /// Look at the versions of the project, over the workspace.
     pub fn open_history(self: &Rc<Self>) {
         self.close_menu();
-        if self.past.with_untracked(Option::is_some) || self.folder.with_untracked(Option::is_none) {
+        if self.past.with_untracked(Option::is_some) || self.sources.folder.with_untracked(Option::is_none) {
             return;
         }
         let Some(timeline) = self.state.tracked() else { return };

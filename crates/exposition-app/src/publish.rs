@@ -268,7 +268,8 @@ impl Shell {
             let text = format!("{} is part of the paper. Choose another name.", file_name(&to));
             return self.ask(Question::new("Nothing was exported", text, "Close"));
         }
-        let project = self.folder.get_untracked().unwrap_or_else(|| main.parent().unwrap_or(&main).to_path_buf());
+        let project =
+            self.sources.folder.get_untracked().unwrap_or_else(|| main.parent().unwrap_or(&main).to_path_buf());
         // Whoever compiles the archive has to know.
         let compiler = taken.compiler.filter(|one| *one != Compiler::default());
         // What fails has only earlier pages, and may stop before it has read everything.

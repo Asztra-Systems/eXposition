@@ -83,7 +83,7 @@ impl Shell {
     /// Take the name that was typed. A name that cannot be used stays there to be
     /// corrected.
     pub fn finish_naming(self: &Rc<Self>, name: &str) {
-        let (Some(root), Some(naming)) = (self.folder.get_untracked(), self.tree.naming.get_untracked()) else {
+        let (Some(root), Some(naming)) = (self.sources.folder.get_untracked(), self.tree.naming.get_untracked()) else {
             return;
         };
         self.trouble.set(None);
@@ -182,7 +182,7 @@ impl Shell {
 
     /// `is_known` tells that the researcher agreed to lose what can be undone.
     fn relocate_knowing(self: &Rc<Self>, path: &Path, folder: &Path, name: &str, is_known: bool) {
-        let Some(root) = self.folder.get_untracked() else { return };
+        let Some(root) = self.sources.folder.get_untracked() else { return };
         self.trouble.set(None);
         self.note.set(None);
         let refuse = |reason: String| self.trouble.set(Some(reason));
@@ -391,7 +391,7 @@ impl Shell {
     }
 
     fn delete(self: &Rc<Self>, path: &Path) {
-        let Some(root) = self.folder.get_untracked() else { return };
+        let Some(root) = self.sources.folder.get_untracked() else { return };
         if self.is_deleting.get() {
             return self.trouble.set(Some("Something else is still being deleted.".into()));
         }
@@ -436,7 +436,7 @@ impl Shell {
     }
 
     fn deleted(self: &Rc<Self>, root: &Path, path: &Path, open: &Open, result: Result<(), ArrangeError>) {
-        let is_here = self.folder.with_untracked(|folder| folder.as_deref() == Some(root));
+        let is_here = self.sources.folder.with_untracked(|folder| folder.as_deref() == Some(root));
         let name = project::relative(root, path);
         let is_gone = matches!(result, Ok(()) | Err(ArrangeError::Lost(_)));
         if is_here && is_gone {

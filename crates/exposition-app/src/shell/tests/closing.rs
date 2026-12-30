@@ -347,7 +347,7 @@ fn leaving_a_project_asks_once_about_all_of_it() {
     assert_eq!(labels(&asked), ["Stay", "Discard and leave"]);
     assert!(asked.text.contains("closed/proof.tex") && asked.text.contains("your message to Lemma"), "{}", asked.text);
     desk.test.press(NamedKey::Escape);
-    assert_eq!(desk.test.shell.folder.get_untracked(), Some(desk.at("Book")));
+    assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(desk.at("Book")));
     assert_eq!(
         (desk.test.draft(), file(&desk, CHAPTER).text()),
         ("a question".into(), "Mine. A closed proof.\n".into())
@@ -361,7 +361,7 @@ fn leaving_a_project_asks_once_about_all_of_it() {
     desk.open(&other);
     desk.discard();
     desk.test.settle();
-    assert_eq!(desk.test.shell.folder.get_untracked(), Some(other));
+    assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(other));
     assert!(desk.asked().is_none() && desk.test.draft().is_empty());
     assert_eq!(block.on_disk(), "A closed proof.\n");
 }
@@ -376,7 +376,7 @@ fn nothing_is_discarded_unless_the_project_is_left() {
     desk.discard();
     desk.test.settle();
     assert!(desk.asked().is_none() && desk.test.shell.trouble.with_untracked(Option::is_some));
-    assert_eq!(desk.test.shell.folder.get_untracked(), Some(book));
+    assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(book));
     assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
     assert!(kept(&desk, CHAPTER).is_some(), "it is still open");
 
@@ -384,7 +384,7 @@ fn nothing_is_discarded_unless_the_project_is_left() {
     desk.open(&other);
     desk.discard();
     desk.test.settle();
-    assert_eq!(desk.test.shell.folder.get_untracked(), Some(other));
+    assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(other));
     assert_eq!((block.on_disk(), kept(&desk, CHAPTER)), ("A closed proof.\n".into(), None));
 }
 
@@ -402,7 +402,7 @@ fn a_file_that_comes_along_is_not_discarded() {
     desk.test.settle();
     desk.discard();
     desk.test.settle();
-    assert_eq!(desk.test.shell.folder.get_untracked(), Some(folder));
+    assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(folder));
     assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
     assert!(kept(&desk, CHAPTER).is_some() && kept(&desk, NOTES).is_none());
 }

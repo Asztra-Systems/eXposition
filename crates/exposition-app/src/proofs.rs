@@ -196,12 +196,11 @@ impl Shell {
             Ok(link) => link,
             Err(reason) => return self.tell(reason),
         };
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
-        let (shell, root, key) = (self.clone(), self.folder.get_untracked(), key.to_owned());
+        let turn = self.next_turn();
+        let (shell, root, key) = (self.clone(), self.sources.folder.get_untracked(), key.to_owned());
         let then = Cell::new(Some(then));
         let read = self.scope.create_sender(move |checked: Checked| {
-            let is_wanted = shell.asking.get() == turn && shell.folder.get_untracked() == root;
+            let is_wanted = shell.lean.asking.get() == turn && shell.sources.folder.get_untracked() == root;
             if let Some(then) = then.take().filter(|_| is_wanted) {
                 then(&shell, checked);
             }
@@ -344,7 +343,7 @@ impl Shell {
                 ));
             }
         };
-        let Some(folder) = self.folder.get_untracked() else { return };
+        let Some(folder) = self.sources.folder.get_untracked() else { return };
         let open = Effect::untrack(|| self.open_texts());
         // What was looked at last is likely meant, so it comes first.
         let front = self.lean.files.with_untracked(|all| all.last().map(|file| file.file.path()));
@@ -507,11 +506,10 @@ impl Shell {
             Ok(links) => links,
             Err(error) => return self.tell(error.to_string()),
         };
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
+        let turn = self.next_turn();
         let shell = self.clone();
         let read = self.scope.create_sender(move |all: Vec<Checked>| {
-            if shell.asking.get() != turn {
+            if shell.lean.asking.get() != turn {
                 return;
             }
             let hit = |checked: &Checked| {
@@ -618,8 +616,10 @@ impl Shell {
         let keys = self.statements_at(source, source.caret());
         let asked = source.clone();
         let act = move |shell: &Rc<Self>| shell.proof_at_caret(&asked);
-        let has_lean =
-            self.folder.with_untracked(|folder| folder.as_deref().is_some_and(|root| !near_roots(root).is_empty()));
+        let has_lean = self
+            .sources
+            .folder
+            .with_untracked(|folder| folder.as_deref().is_some_and(|root| !near_roots(root).is_empty()));
         if !keys.is_empty() || has_lean {
             menu = self.rows_for(menu, &keys, act);
         }

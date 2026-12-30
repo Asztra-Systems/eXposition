@@ -72,7 +72,7 @@ fn name_of(path: &Path) -> String {
 impl Shell {
     /// Where notes on papers go: to the project, or to reading by itself.
     pub fn notes_scope(&self) -> Scope {
-        self.folder.with_untracked(|folder| folder.as_deref().map(Scope::project).unwrap_or_default())
+        self.sources.folder.with_untracked(|folder| folder.as_deref().map(Scope::project).unwrap_or_default())
     }
 
     pub fn keep(&self) -> Keep {
@@ -86,7 +86,7 @@ impl Shell {
             .list
             .with_untracked(|list| list.iter().map(|source| (source.file.path(), source.file.text())).collect());
         Some(shelf::Desk {
-            root: self.folder.get_untracked()?,
+            root: self.sources.folder.get_untracked()?,
             main: self.session.get_untracked().map(|session| session.paper.path()),
             open: Arc::new(open),
             known: self.works.clone(),
@@ -96,10 +96,9 @@ impl Shell {
     /// Read all bibliographies that belong to a file. `then` hears of them unless
     /// something else was asked for since, or another project is open.
     pub fn read_shelf(self: &Rc<Self>, own: &Path, then: impl FnOnce(&Rc<Self>, Shelf) + 'static) {
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
+        let turn = self.next_turn();
         let asked = self.clone();
-        self.read_shelf_while(own, move || asked.asking.get() == turn, then);
+        self.read_shelf_while(own, move || asked.lean.asking.get() == turn, then);
     }
 
     /// The same for a list or a form, which want it for as long as they are there, whatever
@@ -115,7 +114,7 @@ impl Shell {
         let (shell, root, own) = (self.clone(), desk.root.clone(), own.to_path_buf());
         let then = Cell::new(Some(then));
         let read = self.scope.create_sender(move |shelf: Shelf| {
-            let is_wanted = is_wanted() && shell.folder.get_untracked().as_ref() == Some(&root);
+            let is_wanted = is_wanted() && shell.sources.folder.get_untracked().as_ref() == Some(&root);
             if let Some(then) = then.take().filter(|_| is_wanted) {
                 then(&shell, shelf);
             }
@@ -125,7 +124,7 @@ impl Shell {
 
     /// Whether there is a citation or an entry at an offset.
     pub fn cites(&self, source: &Rc<SourceView>, offset: usize) -> bool {
-        self.folder.with_untracked(Option::is_some) && !keys_at(source, offset).is_empty()
+        self.sources.folder.with_untracked(Option::is_some) && !keys_at(source, offset).is_empty()
     }
 
     /// Open the paper that is cited at an offset, or whose entry is there.
@@ -384,7 +383,7 @@ impl Shell {
     }
 
     fn choose_reference(self: &Rc<Self>, title: String, then: impl Fn(&Rc<Self>, &Path) + 'static) {
-        let root = self.folder.get_untracked();
+        let root = self.sources.folder.get_untracked();
         let mut dialog =
             FileDialog::new().title(title).allowed_types(vec![FileSpec { name: "PDF", extensions: &["pdf"] }]);
         if let Some(root) = &root {
@@ -392,7 +391,7 @@ impl Shell {
         }
         choose(dialog, self, move |shell, path| {
             // The dialog may be answered when another project is open.
-            if shell.folder.get_untracked() == root {
+            if shell.sources.folder.get_untracked() == root {
                 then(shell, path);
             }
         });
@@ -420,11 +419,12 @@ impl Shell {
     /// Read the bytes of a PDF to know it by. `then` is not called when another project
     /// is open by the time it was read, or another PDF was chosen.
     fn hash_file(self: &Rc<Self>, path: &Path, then: impl Fn(&Rc<Self>, ContentHash) + 'static) {
-        let (shell, root, name, path) = (self.clone(), self.folder.get_untracked(), name_of(path), path.to_path_buf());
+        let (shell, root, name, path) =
+            (self.clone(), self.sources.folder.get_untracked(), name_of(path), path.to_path_buf());
         let turn = self.choosing.get() + 1;
         self.choosing.set(turn);
         let read = self.scope.create_sender(move |hash: std::io::Result<ContentHash>| {
-            if shell.folder.get_untracked() != root || shell.choosing.get() != turn {
+            if shell.sources.folder.get_untracked() != root || shell.choosing.get() != turn {
                 return;
             }
             match hash {
@@ -469,7 +469,9 @@ impl Shell {
         let found = {
             let root = root.clone();
             self.scope.create_sender(move |before: PathBuf| {
-                if shell.folder.get_untracked().as_ref() == Some(&root) && shell.over.with_untracked(Option::is_none) {
+                if shell.sources.folder.get_untracked().as_ref() == Some(&root)
+                    && shell.over.with_untracked(Option::is_none)
+                {
                     shell.ask_about_notes(&before, &root);
                 }
             })
@@ -591,7 +593,7 @@ impl Shell {
         };
         let is_full =
             self.desk.stage.with_untracked(|stage| stage.as_ref().is_some_and(|one| Rc::ptr_eq(one, &paper.reader)));
-        if !is_full && self.region.get_untracked() != Some(Region::Tabs) {
+        if !is_full && self.region() != Some(Region::Tabs) {
             return false;
         }
         self.return_from(&paper);

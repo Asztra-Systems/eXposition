@@ -1,6 +1,7 @@
 //! The panes and the keyboard as a whole, in a window without a screen.
 
 use std::fs;
+use std::time::Duration;
 
 use floem::accessibility::tree_update;
 use floem::event::Event;
@@ -9,6 +10,8 @@ use floem::ui_events::keyboard::Code;
 use tempfile::TempDir;
 
 use super::*;
+use crate::paper::BuildState;
+use crate::window::view;
 
 mod bibliography;
 mod citing;
@@ -122,19 +125,6 @@ impl Test {
         self.shell.focus(region);
         self.settle();
     }
-}
-
-#[test]
-fn stepping_through_the_regions_skips_the_hidden_ones() {
-    use Region::*;
-    let shown = |region| !matches!(region, InfoView | Lemma);
-    let walk = |from, forward| next_region(from, forward, shown);
-    assert_eq!([walk(None, true), walk(None, false)], [Some(Files), Some(Pages)]);
-    assert_eq!([walk(Some(Tabs), true), walk(Some(Pages), true)], [Some(Pages), Some(Files)]);
-    assert_eq!([walk(Some(Pages), false), walk(Some(Files), false)], [Some(Tabs), Some(Pages)]);
-    // From a region that was hidden meanwhile, and with nothing to go to.
-    assert_eq!(walk(Some(Lemma), true), Some(Pages));
-    assert_eq!(next_region(Some(Tabs), true, |_| false), None);
 }
 
 #[test]
@@ -363,7 +353,7 @@ fn a_divider_leaves_the_keyboard_where_it_was() {
     assert_eq!(test.text(), format!("ab{PAPER}"));
     // A list has no caret, and the arrow keys are for it.
     test.focus(Region::Files);
-    let list = test.shell.stops.borrow()[&Region::Files];
+    let list = test.shell.keyboard.stop(Region::Files).unwrap();
     assert!(test.window.is_focused(list));
     test.window.click(divider + 20.0, 300.0);
     test.settle();

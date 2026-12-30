@@ -192,13 +192,12 @@ impl Shell {
 
     /// Ask where a label is used, and list that.
     pub fn look_up(self: &Rc<Self>, session: &Rc<Session>, label: Label) {
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
+        let turn = self.next_turn();
         let attention = session.viewer.reader.attention();
         let is_waited_for = {
             let session = session.clone();
             move |shell: &Rc<Self>| {
-                shell.asking.get() == turn
+                shell.lean.asking.get() == turn
                     && shell.over.with_untracked(Option::is_none)
                     && session.viewer.reader.attention() == attention
                     && shell.session.with_untracked(|now| now.as_ref().is_some_and(|now| Rc::ptr_eq(now, &session)))

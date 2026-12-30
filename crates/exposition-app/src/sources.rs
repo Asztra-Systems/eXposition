@@ -43,7 +43,7 @@ pub const CHANGED: &str = "This passage changed after these pages were built. Tr
 
 pub struct Sources {
     state: Arc<State>,
-    /// The project folder. Nothing outside it is opened from its pages.
+    /// The folder of the project. Without one there may still be a PDF. Nothing outside it is opened from its pages.
     pub folder: RwSignal<Option<PathBuf>>,
     /// In the order of their tabs, the main document first.
     pub list: ReadSignal<Vec<Rc<SourceView>>>,

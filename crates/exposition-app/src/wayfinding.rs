@@ -187,7 +187,7 @@ impl Shell {
     pub fn withdraw(&self, pressed: &KeyboardEvent) {
         use NamedKey::{Alt, AltGraph, CapsLock, Control, Meta, Shift};
         if !matches!(pressed.key, Key::Named(Alt | AltGraph | CapsLock | Control | Meta | Shift)) {
-            self.asking.set(self.asking.get() + 1);
+            self.next_turn();
         }
     }
 
@@ -207,7 +207,7 @@ impl Shell {
         let modifiers = pressed.modifiers;
         if let Key::Character(c) = &pressed.key
             && modifiers == BOTH
-            && self.folder.with_untracked(Option::is_some)
+            && self.sources.folder.with_untracked(Option::is_some)
         {
             match c.to_lowercase().as_str() {
                 "f" => {
@@ -289,7 +289,7 @@ impl Shell {
         let mut menu = Menu::default();
         let kind = source.kind.get_untracked();
         let is_bib = shelf::is_bib(&source.file.path());
-        if self.folder.with_untracked(Option::is_some) && (kind.is_manuscript() || is_bib) {
+        if self.sources.folder.with_untracked(Option::is_some) && (kind.is_manuscript() || is_bib) {
             let label = if is_bib { "Add a paper…" } else { "Cite a paper…" };
             menu = menu.row(label, "Ctrl+Shift+C", Self::find_citation);
         }
@@ -340,7 +340,7 @@ impl Shell {
         };
         let place = Effect::untrack(|| self.reference().map(read).or_else(|| self.front_source().map(written)))?;
         let is_revealed = self.panes.revealed.get_untracked();
-        Some(Spot { place, region: self.region.get_untracked(), is_revealed })
+        Some(Spot { place, region: self.region(), is_revealed })
     }
 
     /// Remember where the caret is before it goes elsewhere.
@@ -489,7 +489,7 @@ impl Shell {
         }
         // What is outside of the folder that is open belongs to where one comes from.
         let is_ours =
-            self.folder.with_untracked(|folder| folder.as_ref().is_none_or(|folder| path.starts_with(folder)))
+            self.sources.folder.with_untracked(|folder| folder.as_ref().is_none_or(|folder| path.starts_with(folder)))
                 && !path.iter().any(|part| part == ".lake");
         let opened = match &from {
             Some(from) if !is_ours => self.lean.open_in(path, &from.workspace),
@@ -508,7 +508,7 @@ impl Shell {
     pub fn before_proof(&self) -> BeforeProof {
         BeforeProof {
             spot: self.spot(),
-            region: self.region.get_untracked(),
+            region: self.region(),
             front: Effect::untrack(|| self.front_path()),
             is_revealed: self.panes.revealed.get_untracked(),
         }
@@ -563,13 +563,12 @@ impl Shell {
         // The end of a name is not in it any more.
         let last = text[word.clone()].char_indices().next_back().map_or(0, |(at, _)| at);
         let offset = offset.clamp(word.start, word.start + last);
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
+        let turn = self.next_turn();
         source.writing.dismiss_card();
         let (shell, asked, revision) = (self.clone(), source.clone(), source.file.log().revision());
         self.names_for(&source.file.path()).ask(query, &source.file.path(), offset, move |reply| {
             let front = Effect::untrack(|| shell.front_source()).filter(|front| Rc::ptr_eq(front, &asked));
-            let is_current = shell.asking.get() == turn && asked.file.log().revision() == revision;
+            let is_current = shell.lean.asking.get() == turn && asked.file.log().revision() == revision;
             if front.is_none() || !is_current {
                 return;
             }
@@ -590,9 +589,9 @@ impl Shell {
             if let [place] = places.as_slice() {
                 return shell.go_to(place);
             }
-            let (asking, source, turn) = (shell.clone(), source.clone(), shell.asking.get());
+            let (asking, source, turn) = (shell.clone(), source.clone(), shell.lean.asking.get());
             shell.names_for(&source.file.path()).clone().map(move |map| {
-                if asking.asking.get() != turn {
+                if asking.lean.asking.get() != turn {
                     return;
                 }
                 match choose(&places, &source.file.path(), &map) {
@@ -609,9 +608,9 @@ impl Shell {
 
     /// Open the file that is named at `word`, if one is.
     fn follow_file(self: &Rc<Self>, source: &Rc<SourceView>, word: Range<usize>) {
-        let (shell, asked, turn) = (self.clone(), source.clone(), self.asking.get());
+        let (shell, asked, turn) = (self.clone(), source.clone(), self.lean.asking.get());
         self.names_for(&source.file.path()).ask(Query::Links, &source.file.path(), 0, move |reply| {
-            if shell.asking.get() != turn {
+            if shell.lean.asking.get() != turn {
                 return;
             }
             let text = asked.file.text();
@@ -638,9 +637,9 @@ impl Shell {
             if places.is_empty() {
                 return source.writing.say(word, format!("Nothing in this project refers to `{name}`."));
             }
-            let (listing, path, turn) = (shell.clone(), source.file.path(), shell.asking.get());
+            let (listing, path, turn) = (shell.clone(), source.file.path(), shell.lean.asking.get());
             shell.names_for(&path.clone()).map(move |map| {
-                if listing.asking.get() == turn {
+                if listing.lean.asking.get() == turn {
                     listing.list_uses(&name, places, &map, &path);
                 }
             });
@@ -682,9 +681,9 @@ impl Shell {
             }
         }
         let texts = self.texts_of(known.keys());
-        let (shell, turn, kind) = (self.clone(), self.asking.get(), Kind::of(own));
+        let (shell, turn, kind) = (self.clone(), self.lean.asking.get(), Kind::of(own));
         let read = self.scope.create_sender(move |(hits, said, is_certain): (Vec<Hit>, String, bool)| {
-            if shell.asking.get() == turn {
+            if shell.lean.asking.get() == turn {
                 let title = if is_certain { &title } else { &uncertain };
                 shell.show_places(title.clone(), Rc::new(hits), said);
             }
@@ -733,13 +732,12 @@ impl Shell {
     /// List the sections, results and labelled equations of the paper in the
     /// order they are read, or those of a file that is not part of it.
     pub fn outline(self: &Rc<Self>, source: &Rc<SourceView>) {
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
+        let turn = self.next_turn();
         let (shell, source) = (self.clone(), source.clone());
         let names = self.names_for(&source.file.path()).clone();
         names.clone().map(move |map| {
             let is_current =
-                move |shell: &Rc<Self>| shell.asking.get() == turn && shell.over.with_untracked(Option::is_none);
+                move |shell: &Rc<Self>| shell.lean.asking.get() == turn && shell.over.with_untracked(Option::is_none);
             if !is_current(&shell) {
                 return;
             }
@@ -770,12 +768,11 @@ impl Shell {
         }
         let Some(session) = self.session.get_untracked() else { return };
         session.viewer.reader.leave_full();
-        let turn = self.asking.get() + 1;
-        self.asking.set(turn);
+        let turn = self.next_turn();
         let shell = self.clone();
         let names = self.names_for(&session.paper.path()).clone();
         names.clone().map(move |map| {
-            if shell.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
+            if shell.lean.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
                 return;
             }
             match names.is_blind() {
@@ -820,9 +817,9 @@ impl Shell {
             (None, Some(source)) => format!("Outline of {}", source.file.name()),
             (None, None) => return,
         };
-        let (shell, turn, source) = (self.clone(), self.asking.get(), source.cloned());
+        let (shell, turn, source) = (self.clone(), self.lean.asking.get(), source.cloned());
         let read = self.scope.create_sender(move |hits: Vec<Hit>| {
-            if shell.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
+            if shell.lean.asking.get() != turn || shell.over.with_untracked(Option::is_some) {
                 return;
             }
             if hits.iter().all(|hit| hit.sort == Sort::Proof) {

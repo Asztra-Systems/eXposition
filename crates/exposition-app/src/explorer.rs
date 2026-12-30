@@ -370,7 +370,7 @@ impl Shell {
 
     /// The menu of an entry, or that of the project folder.
     fn entry_menu(self: &Rc<Self>, entry: Option<&Entry>, at: Point) {
-        let Some(root) = self.folder.get_untracked() else { return };
+        let Some(root) = self.sources.folder.get_untracked() else { return };
         // The keyboard comes back here from the menu, and from what it asks.
         if let Some(area) = self.tree_area.get() {
             area.request_focus();
@@ -443,7 +443,7 @@ pub fn kind_icon(name: &str, kind: Kind) -> AnyView {
 }
 
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
-    let folder = shell.folder;
+    let folder = shell.sources.folder;
     let name = text(move || folder.get().map(|f| folder_name(&f)).unwrap_or_default());
     let [new_file, new_folder, find, refresh] = std::array::from_fn(|_| shell.clone());
     let header = Stack::horizontal()
@@ -573,7 +573,7 @@ fn row_view(shell: &Rc<Shell>, row: Row) -> AnyView {
             .then(|| Label::new("link").style(|s| s.color(theme::subtle()).font_size(11.0).flex_shrink(0.0))),
     );
     let tip = {
-        let (folder, path) = (shell.folder, entry.path.clone());
+        let (folder, path) = (shell.sources.folder, entry.path.clone());
         // About as many letters as the usual width has room for.
         let is_long = entry.name.chars().count() + 2 * depth > 24;
         move || {

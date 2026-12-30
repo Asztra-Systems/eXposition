@@ -83,7 +83,7 @@ impl Shell {
     /// Keys while a Lean file is in front. Returns whether it was one.
     pub fn lean_key(self: &Rc<Self>, pressed: &KeyboardEvent) -> bool {
         const BOTH: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
-        let is_there = self.is_in_tabs() || self.region.get_untracked() == Some(Region::InfoView);
+        let is_there = self.is_in_tabs() || self.region() == Some(Region::InfoView);
         let Some(file) = Effect::untrack(|| self.lean.front_file().filter(|_| self.is_lean() && is_there)) else {
             return false;
         };
@@ -147,12 +147,13 @@ impl Shell {
 
     /// Whether nothing else was asked for and nothing lies over the window.
     fn is_waiting(&self, turn: u64) -> bool {
-        self.asking.get() == turn && self.over.with_untracked(Option::is_none)
+        self.lean.asking.get() == turn && self.over.with_untracked(Option::is_none)
     }
 
-    fn next_turn(&self) -> u64 {
-        self.asking.set(self.asking.get() + 1);
-        self.asking.get()
+    /// Ask for something. What was asked for before is not waited for any more.
+    pub fn next_turn(&self) -> u64 {
+        self.lean.asking.set(self.lean.asking.get() + 1);
+        self.lean.asking.get()
     }
 
     /// List what a file declares, as Lean knows it, or as it is written until then.
