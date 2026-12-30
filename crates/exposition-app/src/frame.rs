@@ -1,13 +1,13 @@
 //! The frame of the window, which the system does not draw: the title bar with
 //! its View menu, the edges, and the place on the screen.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use floem::AnyView;
 use floem::kurbo::{Point, Rect};
 use floem::prelude::*;
-use floem::{AnyView, ViewId};
 
 use crate::explorer;
 use crate::menu::{self, Popup};
@@ -32,9 +32,8 @@ pub struct Frame {
     saved: Cell<Option<WindowPlace>>,
     /// Tells a timer whether the window has moved on.
     turn: Cell<u64>,
-    /// The open menu, and its rows.
+    /// The open menu.
     pub popup: RwSignal<Option<Popup>>,
-    pub rows: RefCell<Vec<ViewId>>,
 }
 
 impl Frame {
@@ -47,7 +46,6 @@ impl Frame {
             saved: Cell::default(),
             turn: Cell::default(),
             popup: scope.create_rw_signal(None),
-            rows: RefCell::default(),
         })
     }
 
@@ -103,17 +101,6 @@ impl Frame {
     pub fn below_view(width: f64) -> Point {
         let beside = 2.0 + 28.0 + 6.0 + QUIT + 6.0 + xvc_core::CAPTIONS;
         Point::new(width - beside - menu::WIDTH, theme::TITLE_BAR - 6.0)
-    }
-
-    /// Go to the next row of the open menu, or to the one before.
-    pub fn step_in_menu(&self, focused: Option<ViewId>, forward: bool) {
-        let rows = self.rows.borrow();
-        let count = rows.len().max(1);
-        let at = rows.iter().position(|row| Some(*row) == focused);
-        let next = at.map_or(0, |at| if forward { at + 1 } else { at + count - 1 } % count);
-        if let Some(row) = rows.get(next) {
-            row.request_focus();
-        }
     }
 }
 

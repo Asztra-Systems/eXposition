@@ -2,6 +2,7 @@
 
 use std::fs;
 
+use floem::accessibility::tree_update;
 use floem::event::Event;
 use floem::headless::HeadlessHarness;
 use floem::ui_events::keyboard::Code;
@@ -80,7 +81,11 @@ impl Test {
 
     fn press(&mut self, key: NamedKey) {
         // Floem tells by the code whether a button is pressed.
-        let code = if key == NamedKey::Enter { Code::Enter } else { Code::Unidentified };
+        let code = match key {
+            NamedKey::Enter => Code::Enter,
+            NamedKey::Tab => Code::Tab,
+            _ => Code::Unidentified,
+        };
         self.window.key_press(Key::Named(key), code, Modifiers::empty());
         self.settle();
     }
@@ -255,6 +260,19 @@ fn the_view_menu_gives_the_keyboard_back_however_it_is_closed() {
         typed += letter;
         assert_eq!(test.text(), format!("{typed}{PAPER}"));
     }
+}
+
+#[test]
+fn the_tab_key_stays_in_an_open_menu() {
+    let mut test = open();
+    test.shell.toggle_menu();
+    test.settle();
+    let focus = |test: &Test| tree_update(test.window.root_id()).focus;
+    let first = focus(&test);
+    test.press(NamedKey::ArrowUp);
+    assert_ne!(focus(&test), first);
+    test.press(NamedKey::Tab);
+    assert_eq!(focus(&test), first, "after the last row");
 }
 
 #[test]

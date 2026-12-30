@@ -812,7 +812,7 @@ impl Shell {
             return true;
         }
         let key = match &pressed.key {
-            Key::Named(key) => return !is_covered && self.named_key(focused, *key, pressed.modifiers),
+            Key::Named(key) => return !is_covered && self.named_key(*key, pressed.modifiers),
             Key::Character(key) if pressed.modifiers == Modifiers::CONTROL => key.to_lowercase(),
             _ => return false,
         };
@@ -843,7 +843,7 @@ impl Shell {
     }
 
     /// Keys that lead through the window, and Escape for what lies over it.
-    fn named_key(self: &Rc<Self>, focused: Option<ViewId>, key: NamedKey, modifiers: Modifiers) -> bool {
+    fn named_key(self: &Rc<Self>, key: NamedKey, modifiers: Modifiers) -> bool {
         let is_menu_open = self.frame.popup.with_untracked(Option::is_some);
         match key {
             NamedKey::F6 if modifiers.is_empty() || modifiers == Modifiers::SHIFT => {
@@ -857,9 +857,6 @@ impl Shell {
                 }
             }
             NamedKey::Escape if is_menu_open => _ = self.close_menu(),
-            NamedKey::ArrowDown | NamedKey::ArrowUp if is_menu_open => {
-                self.frame.step_in_menu(focused, key == NamedKey::ArrowDown);
-            }
             // What lies over the pages goes first while they have the keyboard.
             NamedKey::Escape
                 if self.panes.settings.get_untracked() && self.region.get_untracked() != Some(Region::Pages) =>

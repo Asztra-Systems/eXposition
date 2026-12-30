@@ -775,9 +775,6 @@ impl Past {
         let is_menu_open = shell.frame.popup.with_untracked(Option::is_some);
         match &pressed.key {
             Key::Named(NamedKey::Escape) if is_menu_open => _ = shell.close_menu(),
-            Key::Named(key @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) if is_menu_open => {
-                shell.frame.step_in_menu(focused, *key == NamedKey::ArrowDown);
-            }
             Key::Named(NamedKey::Escape) => self.escape(shell),
             Key::Named(NamedKey::Tab | NamedKey::F6) => {
                 shell.close_menu();

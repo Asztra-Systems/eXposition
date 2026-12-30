@@ -7,7 +7,7 @@ use floem::event::{Event, Phases, RouteKind};
 use floem::prelude::*;
 use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
-pub use xvc_core::Weight as Emphasis;
+pub use xvc_core::{Weight as Emphasis, menu_rule};
 use xvc_core::{pressable, weighty};
 
 use crate::theme::{self, StyleExt, Tone};
@@ -338,10 +338,6 @@ pub fn menu_row<C: Fn() -> bool + 'static>(
                 .hover(|s| s.background(theme::hover()))
                 .focus_ring()
         })
-}
-
-pub fn menu_rule() -> impl IntoView {
-    Empty::new().style(|s| s.width_full().height(1.0).margin_vert(5.0).background(theme::border()))
 }
 
 /// A button with an icon and a label.
