@@ -21,7 +21,7 @@ use crate::reader::reference::Reference;
 use crate::source::SourceView;
 
 /// A group that is narrower is of no use for a text or a paper.
-const RULES: Rules = Rules { least: Size::new(240.0, 120.0), has_bottom: false, may_split: true };
+const RULES: Rules = Rules { least: Size::new(240.0, 120.0), has_bottom: false };
 /// So many PDFs draw their pages at once. Each keeps pictures of the pages around the place that is read, and draws new
 /// ones while it is scrolled. Another one that would be seen says its name, and draws once somebody asks for it.
 const DRAWN: usize = 2;
