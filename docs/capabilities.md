@@ -759,6 +759,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Long papers by real authors. Those here were generated.
 - Manuscripts of many chapters by real authors. The long one here was generated, in English, and uses few packages. Projects on a slow disk.
 - Deleting something larger than the Recycle Bin, which could empty the one of whoever tries it. It is refused before Windows is asked.
+- Deleting to the real Recycle Bin since that is done together with Xvibecode. The automated tests have a stand-in.
 - Paths longer than 260 characters.
 - Release builds and installation.
 - Signing out or shutting down Windows during a request, and losing power.
