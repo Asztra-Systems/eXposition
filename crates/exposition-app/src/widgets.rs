@@ -1,13 +1,12 @@
 //! The small controls the interface is made of.
 
 use std::cell::Cell;
-use std::rc::Rc;
 
 use floem::event::{Event, Phases, RouteKind};
 use floem::prelude::*;
 use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
-pub use xvc_core::{Weight as Emphasis, menu_rule};
+pub use xvc_core::{Rows, Weight as Emphasis, menu_rule};
 use xvc_core::{pressable, weighty};
 
 use crate::theme::{self, StyleExt, Tone};
@@ -256,19 +255,6 @@ fn live_button(
         .semantics(move |node| node.set_label(name.get()))
         .style(|s| s.apply(pressable()).size(28.0, 28.0).justify_center().border_radius(7.0).focus_ring());
     with_live_tip(button, move || name.get())
-}
-
-/// The items of a long list, of which only those in view get views.
-pub struct Rows<T>(pub Rc<Vec<T>>);
-
-impl<T: Clone + 'static> VirtualVector<T> for Rows<T> {
-    fn total_len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn slice(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = T> {
-        self.0[range].iter().cloned()
-    }
 }
 
 /// One of a few choices beside each other.
