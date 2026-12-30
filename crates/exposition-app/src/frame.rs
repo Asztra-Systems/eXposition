@@ -156,8 +156,8 @@ pub fn stage(frame: &Rc<Frame>) -> impl IntoView + use<> {
         }
         let window = Window::current();
         if is_full {
-            // Cover the screen. Floem cannot ask the system for it.
-            let Some(screen) = window.monitor_bounds() else { return is_full };
+            // Floem cannot ask the system for it.
+            let Some(screen) = window.monitor_bounds().map(xvc_core::covering) else { return is_full };
             let is_maximized = window.is_maximized();
             before.set(Some((is_maximized, window.outer_bounds().filter(|_| !is_maximized))));
             if !is_maximized {
