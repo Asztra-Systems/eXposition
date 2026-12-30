@@ -1,6 +1,8 @@
 //! The window: its regions and status bar, which paper is open, and which panes
 //! are shown.
 
+mod closing;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Size;
 use floem::prelude::*;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
-use floem::{AnyView, Application, ViewId};
+use floem::{AnyView, ViewId};
 
 use crate::explorer::Tree;
 use crate::file::{OpenFile, SaveState};
@@ -27,7 +29,6 @@ use crate::finder::{self, Finder};
 use crate::frame::{self, Frame};
 use crate::layout::{self, Arrangement, Columns, FILES, Placement};
 use crate::lean::{Lean, LeanFile};
-use crate::link;
 use crate::menu::Menu;
 use crate::names::Names;
 use crate::over::{self, Over, Stops};
@@ -134,8 +135,6 @@ pub struct Shell {
     pub is_deleting: Cell<bool>,
     pub over: RwSignal<Option<Over>>,
     pub stops_over: Stops,
-    /// Whether the researcher was just told that closing loses changes.
-    warned: Cell<bool>,
     pub quitting: RwSignal<bool>,
 
     pub panes: Panes,
@@ -208,7 +207,6 @@ impl Shell {
             trouble,
             scope,
             state,
-            warned: Cell::new(false),
             quitting: scope.create_rw_signal(false),
             panes,
             preferences,
@@ -845,9 +843,9 @@ impl Shell {
         self.references.with_untracked(|all| all.iter().for_each(|reference| reference.reader.save_place()));
     }
 
-    /// A paper with a note that cannot be saved.
-    pub fn unsaved_notes(&self) -> Option<Rc<Reference>> {
-        self.references.with_untracked(|all| all.iter().find(|one| !one.reader.settle_notes()).cloned())
+    /// The papers with a note that cannot be saved.
+    fn unsaved_papers(&self) -> Vec<Rc<Reference>> {
+        self.references.get_untracked().into_iter().filter(|paper| !paper.reader.settle_notes()).collect()
     }
 
     /// Save everything, and return what cannot be saved.
@@ -855,69 +853,6 @@ impl Shell {
         let sources = self.sources.list.get_untracked().into_iter().map(|source| source.file.clone());
         let lean = self.lean.files.get_untracked().into_iter().map(|lean| lean.file.clone());
         sources.chain(lean).filter(|file| !file.settle()).collect()
-    }
-
-    /// Save everything. If something cannot be saved, show it and keep the
-    /// window open, unless this was said a moment ago.
-    fn may_close(self: &Rc<Self>) -> bool {
-        const PATIENCE: Duration = Duration::from_secs(6);
-        const WARNING: &str = "Your last changes are not saved. Close the window again to discard them.";
-        self.save_places();
-        self.frame.note();
-        self.record();
-        let unsaved = self.unsaved();
-        let noted = self.unsaved_notes();
-        if unsaved.is_empty() && noted.is_none() || self.warned.replace(true) {
-            return true;
-        }
-        let patient = self.clone();
-        Timer::after(PATIENCE, move || patient.warned.set(false));
-        if unsaved.is_empty()
-            && let Some(paper) = noted
-        {
-            self.panes.show(Some(paper.path.clone()));
-            const WARNING: &str = "A note is not saved. Close the window again to discard what you typed.";
-            self.trouble.set(Some(WARNING.into()));
-            return false;
-        }
-        // Bring up what stands in the way.
-        let is_main = Effect::untrack(|| self.is_main(&unsaved[0].path()));
-        self.panes.show((!is_main).then(|| unsaved[0].path()));
-        unsaved[0].save();
-        match self.session.get_untracked() {
-            Some(session) => session.tell(WARNING),
-            None => self.trouble.set(Some(WARNING.into())),
-        }
-        false
-    }
-
-    /// End this application and Lemma with it. Closing the window leaves Lemma
-    /// to finish what it is doing; this does not.
-    pub fn quit(self: &Rc<Self>) {
-        if self.quitting.get_untracked() || !self.may_close() {
-            return;
-        }
-        let set = |shell: &Self, quitting: bool| {
-            shell.quitting.set(quitting);
-            if let Some(session) = shell.session.get_untracked() {
-                session.conversation.set_quitting(quitting);
-                session.paper.set_quitting(quitting);
-            }
-        };
-        set(self, true);
-        let shell = self.clone();
-        let ended = self.scope.create_sender(move |()| {
-            // Something may have been typed while Lemma ended.
-            if shell.may_close() {
-                shell.end_stretch();
-                shell.lean.stop();
-                shell.retire_servers();
-                Application::quit();
-            } else {
-                set(&shell, false);
-            }
-        });
-        link::quit_lemma(self.state.clone(), ended);
     }
 
     // Sizes
@@ -1028,9 +963,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
         .children((menu::view(&shell), frame::stage(&shell.frame), over::view(&shell)))
         .on_event_cont(listener::WindowCloseRequested, move |cx, _| {
             if closing.may_close() {
-                closing.end_stretch();
-                closing.lean.stop();
-                closing.retire_servers();
+                closing.wind_up();
             } else {
                 cx.prevent_default();
             }

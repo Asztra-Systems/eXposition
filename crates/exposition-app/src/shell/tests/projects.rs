@@ -59,7 +59,7 @@ impl Desk {
         }
     }
 
-    fn book(&self, name: &str) -> PathBuf {
+    pub fn book(&self, name: &str) -> PathBuf {
         let path = |file: &str| format!("{name}/{file}");
         self.make(&[
             (&path("main.tex"), MAIN),
@@ -79,7 +79,7 @@ impl Desk {
         fs::read_to_string(self.at(path)).ok()
     }
 
-    fn front(&self) -> Option<PathBuf> {
+    pub fn front(&self) -> Option<PathBuf> {
         Effect::untrack(|| self.test.shell.front_path())
     }
 

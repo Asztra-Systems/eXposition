@@ -4,6 +4,9 @@ use exposition_workspace::files::ContentHash;
 use exposition_workspace::research::library::{Cited, Library, MarkKind, Scope};
 use exposition_workspace::research::shelf;
 
+use floem::views::editor::core::cursor::CursorAffinity;
+use floem::views::editor::core::editor::EditType;
+use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document as _;
 
 use super::projects::{Desk, desk, patiently};
@@ -579,6 +582,28 @@ fn a_note_that_cannot_be_saved_stays_open_until_it_can() {
     desk.test.press(NamedKey::Escape);
     assert_eq!(typed(&desk), "");
     assert_eq!(other.mark(number).unwrap().note, text);
+}
+
+#[test]
+fn the_window_does_not_close_over_a_note_that_is_not_saved() {
+    let (mut desk, other, number) = with_note_open();
+    write_elsewhere(&other, number, "From the other window");
+    desk.test.type_in("Not lost. ");
+    desk.open(&desk.at("Book/main.tex"));
+    for _ in 0..3 {
+        desk.request_close();
+        assert_eq!(asked(&desk), "A note on nash.pdf is not saved");
+        assert_eq!(desk.front(), Some(desk.at("nash.pdf")), "it is in view");
+    }
+    // More is written in it than there was when it was named.
+    let text = marks(&desk).card.get_untracked().unwrap().text;
+    text.edit_single(Selection::caret(0, CursorAffinity::Backward), "More. ", EditType::Other);
+    desk.discard();
+    assert_eq!(asked(&desk), "A note on nash.pdf is not saved");
+    assert!(typed(&desk).starts_with("More. "));
+    desk.discard();
+    assert!(desk.is_closed());
+    assert_eq!(other.mark(number).unwrap().note, "From the other window");
 }
 
 #[test]

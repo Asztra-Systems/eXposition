@@ -15,7 +15,7 @@ Started without a file or folder, the window begins with these:
 
 Nothing is compiled, and neither Lean nor Lemma is started, before you choose. The menu at the project's name has the same choices, the last few projects and **Close project**. If you cancel or if something cannot be opened, the project you have stays open.
 
-Leaving a project saves its files first. If a file cannot be saved, or if there is a message to Lemma that you have not sent, you are asked and can stay. Nothing of one project goes along to the next: no selection, no message, no pages.
+Leaving a project saves its files first. If something would be lost all the same, one question names it, and you can stay. Nothing of one project goes along to the next: no selection, no message, no pages.
 
 ### The main document
 
@@ -131,7 +131,9 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - Saves run in the background. If you type during a save, the newer text is saved next. A build that is running makes way for a save, and starts again with the new text.
 - A save replaces the file in one step, so another program never reads half a file. Line endings and a byte order mark are kept.
 - If another program changes an open file, you are asked as soon as you come back to the window, and autosave stops for it. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
-- Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
+- Closing the window, quitting and leaving a project save everything first. If something would be lost all the same, one question names it: each file and each PDF with a note that cannot be saved, and a message to Lemma that you have not sent. Of many files it names the first four and counts the rest.
+- In that question, **Stay** and Escape keep everything as it is. **Discard and close**, **Discard and quit** or **Discard and leave** tries to save once more, and asks again if something would be lost that was not named. Closing the window a second time, or double-clicking its button, answers nothing and discards nothing.
+- The window stays open while a restore writes files. If a form is open, such as that of a new paper, and something would be lost, the window says so. Finish the form or cancel it first.
 - A file can be open in one window at a time.
 - All of this holds for chapters, notes and Lean files as well. Ctrl+S and Ctrl+Z belong to the file that has the keyboard.
 
@@ -647,6 +649,6 @@ Each request is written down before it is sent, and Lemma writes down that it ac
 
 **A write was interrupted.** The file itself is compared with the text before and after the edit. If it holds the edit, that is recorded and not repeated. If it cannot be told whose text it is, the file stays as it is, the response says so, and no undo is offered.
 
-**You quit.** **Quit eXposition** stops the running request, its LaTeX run and both programs. The next time, the response says that you quit and what had been changed.
+**You quit.** **Quit eXposition** stops the running request, its LaTeX run and both programs. If something would be lost, you are asked before Lemma is told to end, and again about anything you typed while it did. The next time, the response says that you quit and what had been changed.
 
 While Lemma runs without a window, an icon in the notification area shows what it is doing. Its menu has **Open eXposition** and **Quit eXposition**.

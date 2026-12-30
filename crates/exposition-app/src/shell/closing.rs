@@ -1,0 +1,276 @@
+//! Closing the window, quitting and leaving a project. Everything is saved first. What cannot be is named in one
+//! question, and is lost only if the researcher says so there.
+
+use std::rc::Rc;
+
+use exposition_workspace::rehearsal::trace;
+use floem::Application;
+use floem::prelude::*;
+use floem::views::editor::text::Document;
+
+use super::Shell;
+use crate::conversation::Passage;
+use crate::file::OpenFile;
+use crate::link;
+use crate::menu::Act;
+use crate::over::{Over, Question};
+use crate::reader::reference::Reference;
+use crate::sources::Sources;
+
+/// How what is open goes away.
+#[derive(Clone)]
+enum Way {
+    /// The window closes, and Lemma finishes what it is doing.
+    Window,
+    /// Lemma ends too.
+    Application,
+    /// The window stays, and this comes next.
+    Project(Act),
+}
+
+impl Way {
+    /// What the researcher is about to do, and the button that does it all the same.
+    fn words(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Window => ("close the window", "Discard and close"),
+            Self::Application => ("quit", "Discard and quit"),
+            Self::Project(_) => ("leave", "Discard and leave"),
+        }
+    }
+}
+
+/// What is lost if what is open goes away now. It is kept as it was when it was looked at: who gives that up has not
+/// given up what is typed later.
+#[derive(Default)]
+struct Losses {
+    /// The files that cannot be saved, with their revisions.
+    files: Vec<(Rc<OpenFile>, u64)>,
+    /// The papers with a note that cannot be saved, and its text.
+    notes: Vec<(Rc<Reference>, String)>,
+    /// What was written to Lemma and not sent, and the passage beside it.
+    message: Option<(String, Option<Passage>)>,
+}
+
+impl Losses {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.notes.is_empty() && self.message.is_none()
+    }
+
+    /// Whether all of it was `given_up`, just as it is.
+    fn are_within(&self, given_up: &Self) -> bool {
+        let is_known = |(file, revision): &(Rc<OpenFile>, u64)| {
+            given_up.files.iter().any(|(known, at)| Rc::ptr_eq(known, file) && at == revision)
+        };
+        let is_known_note = |(paper, note): &(Rc<Reference>, String)| {
+            given_up.notes.iter().any(|(known, text)| Rc::ptr_eq(known, paper) && text == note)
+        };
+        self.files.iter().all(is_known)
+            && self.notes.iter().all(is_known_note)
+            && (self.message.is_none() || self.message == given_up.message)
+    }
+
+    fn title(&self, sources: &Sources) -> String {
+        match (self.files.as_slice(), self.notes.as_slice(), &self.message) {
+            ([(file, _)], [], None) => format!("{} is not saved", sources.name(&file.path())),
+            ([], [(paper, _)], None) => format!("A note on {} is not saved", paper.name),
+            ([], [], Some(_)) => "Leave the message to Lemma unsent?".into(),
+            _ => "Not everything is saved".into(),
+        }
+    }
+
+    /// All of it in words. Of many files only the first have their names there.
+    fn list(&self, sources: &Sources) -> String {
+        const FEW: usize = 4;
+        let mut lost = Vec::new();
+        let names: Vec<String> = self.files.iter().take(FEW).map(|(file, _)| sources.name(&file.path())).collect();
+        if !names.is_empty() {
+            let rest = match self.files.len() - names.len() {
+                0 => String::new(),
+                1 => " and 1 more file".into(),
+                rest => format!(" and {rest} more files"),
+            };
+            lost.push(format!("the last changes in {}{rest}", names.join(", ")));
+        }
+        lost.extend(self.notes.iter().map(|(paper, _)| format!("a note on {}", paper.name)));
+        if let Some((text, passage)) = &self.message {
+            let what = match passage {
+                None => "your message to Lemma",
+                Some(_) if text.is_empty() => "the passage you chose for Lemma",
+                Some(_) => "your message to Lemma with its passage",
+            };
+            lost.push(what.into());
+        }
+        lost.join(", ")
+    }
+}
+
+impl Shell {
+    /// Save everything, and see whether the window may close. If something would be lost, the researcher is asked.
+    /// However often this is called, only the answer to that question gives anything up.
+    pub(super) fn may_close(self: &Rc<Self>) -> bool {
+        if self.is_held_open() {
+            return false;
+        }
+        self.note_places();
+        let losses = self.losses();
+        if losses.is_empty() {
+            return true;
+        }
+        // Quitting asks by itself, once Lemma has ended.
+        if !self.quitting.get_untracked() {
+            self.ask_to_discard(Way::Window, losses);
+        }
+        false
+    }
+
+    /// End this application and Lemma with it. Closing the window leaves Lemma
+    /// to finish what it is doing; this does not.
+    pub fn quit(self: &Rc<Self>) {
+        if self.quitting.get_untracked() || self.is_held_open() {
+            return;
+        }
+        self.note_places();
+        self.go(Way::Application, &Losses::default());
+    }
+
+    /// Go on with `next` once nothing is lost by leaving what is open. The
+    /// researcher may stay.
+    pub fn leave_then(self: &Rc<Self>, next: impl Fn(&Rc<Self>) + 'static) {
+        self.go(Way::Project(Rc::new(next)), &Losses::default());
+    }
+
+    /// Save everything and go, unless something would be lost that was not `given_up`. Then that is asked about.
+    fn go(self: &Rc<Self>, way: Way, given_up: &Losses) {
+        let losses = self.losses();
+        if !losses.are_within(given_up) {
+            return self.ask_to_discard(way, losses);
+        }
+        match way {
+            Way::Window => {
+                self.discard(&losses);
+                self.wind_up();
+                Window::current().close();
+            }
+            Way::Application => self.end_with_lemma(losses),
+            Way::Project(next) => {
+                self.discard(&losses);
+                next(self);
+            }
+        }
+    }
+
+    /// End Lemma, which may take seconds, and then this application.
+    fn end_with_lemma(self: &Rc<Self>, given_up: Losses) {
+        let set = |shell: &Self, quitting: bool| {
+            shell.quitting.set(quitting);
+            if let Some(session) = shell.session.get_untracked() {
+                session.conversation.set_quitting(quitting);
+                session.paper.set_quitting(quitting);
+            }
+        };
+        set(self, true);
+        let shell = self.clone();
+        let ended = self.scope.create_sender(move |()| {
+            // Something may have been typed while Lemma ended.
+            shell.note_places();
+            let losses = shell.losses();
+            let is_held = shell.is_held_open();
+            if !is_held && losses.are_within(&given_up) {
+                shell.discard(&losses);
+                shell.wind_up();
+                return Application::quit();
+            }
+            set(&shell, false);
+            if !is_held {
+                shell.ask_to_discard(Way::Application, losses);
+            }
+        });
+        link::quit_lemma(self.state.clone(), ended);
+    }
+
+    /// Whether to close changes nothing now, because that is what is asked already, or because files are being written.
+    fn is_held_open(&self) -> bool {
+        let is_asked = |over: &Option<Over>| matches!(over, Some(Over::Question(asked)) if asked.is_about_closing);
+        self.over.with_untracked(is_asked) || self.is_writing()
+    }
+
+    /// Whether files are being written that nothing may interrupt. If so, it is said.
+    fn is_writing(&self) -> bool {
+        let is_writing = self.over.with_untracked(|over| over.as_ref().is_some_and(Over::is_writing));
+        if is_writing {
+            let reason = "Files are being written. Try again when that is done.";
+            match self.past.get_untracked() {
+                Some(past) => past.say(reason),
+                None => self.say(reason.into()),
+            }
+        }
+        is_writing
+    }
+
+    /// Save everything, and see what cannot be.
+    fn losses(&self) -> Losses {
+        let files = self.unsaved().into_iter().map(|file| {
+            let revision = file.revision.get_untracked();
+            (file, revision)
+        });
+        let notes = self.unsaved_papers().into_iter().map(|paper| {
+            let card = paper.reader.marks().and_then(|marks| marks.card.get_untracked());
+            let text = card.map(|card| String::from(&card.text.text())).unwrap_or_default();
+            (paper, text)
+        });
+        let session = self.session.get_untracked().filter(|session| session.has_draft());
+        let message =
+            session.map(|session| (session.conversation.draft_text(), session.conversation.attached.get_untracked()));
+        Losses { files: files.collect(), notes: notes.collect(), message }
+    }
+
+    /// Say what would be lost, bring it into view, and go only if the researcher gives it up.
+    fn ask_to_discard(self: &Rc<Self>, way: Way, losses: Losses) {
+        if self.is_writing() {
+            return;
+        }
+        let (act, label) = way.words();
+        let text = format!("If you {act} now, this is lost: {}. Everything else is saved.", losses.list(&self.sources));
+        if self.over.with_untracked(|over| over.as_ref().is_some_and(Over::is_form)) {
+            // The question would take its place, and what was typed there would be gone.
+            let reason = format!("Finish or cancel this first. {text}");
+            return match self.past.get_untracked() {
+                Some(past) => past.say(reason),
+                None => self.trouble.set(Some(reason)),
+            };
+        }
+        if let Some((file, _)) = losses.files.first() {
+            let is_main = Effect::untrack(|| self.is_main(&file.path()));
+            self.panes.show((!is_main).then(|| file.path()));
+        } else if let Some((paper, _)) = losses.notes.first() {
+            self.panes.show(Some(paper.path.clone()));
+        }
+        let mut question = Question::new(losses.title(&self.sources), text, "Stay");
+        if let Some((message, _)) = losses.message.as_ref().filter(|(message, _)| !message.is_empty()) {
+            question = question.quoting("To Lemma", message);
+        }
+        question.is_about_closing = !matches!(way, Way::Project(_));
+        self.ask(question.or(label, move |shell| shell.go(way.clone(), &losses)));
+    }
+
+    /// The researcher gave these up. Whatever a file has to know of that, it is told here.
+    fn discard(&self, losses: &Losses) {
+        for (file, _) in &losses.files {
+            trace("discarded", &file.document_id);
+        }
+    }
+
+    /// Keep where the window is, and where one is in everything that is open.
+    fn note_places(&self) {
+        self.save_places();
+        self.frame.note();
+        self.record();
+    }
+
+    /// End what goes with the window.
+    pub(super) fn wind_up(&self) {
+        self.end_stretch();
+        self.lean.stop();
+        self.retire_servers();
+    }
+}

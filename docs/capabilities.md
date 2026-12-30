@@ -11,6 +11,10 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Edit, autosave, reopen with the same text | Driven |
 | Keep line endings, byte order mark, and newer edits during a save | Test |
 | Never overwrite a file another program changed | Test, driven |
+| Before closing, quitting or leaving a project, name in one question every file, PDF with a note and message to Lemma that would be lost | Test |
+| Discard nothing on a second or third request to close, or on a double-click on the button | Test |
+| Save what can be saved by the time of the answer, and ask again about what was not named, also about what was typed while Lemma ended | Test |
+| Keep the window open while a restore writes files, or while a form is open and something else is not saved | Test |
 | Build with pdfLaTeX, XeLaTeX or LuaLaTeX and show the pages | Test, driven |
 | Keep the last good pages when a build fails, and list the errors | Test, driven |
 | Show them also when a paper that does not compile is opened | Test, driven |
@@ -699,6 +703,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - When the name of an environment is changed at its beginning, its end keeps the old one, which is then underlined.
 - Labels and environments made by your own macros are known only as far as TexLab understands them. What a macro numbers by itself cannot be told from the text, so the numbers may be old until the next build.
 - Text composed by an input method gets no closing brackets.
+- What is typed into a form that is still open, such as an entry for the bibliography, does not count as unsaved. If nothing else would be lost, the window closes without a question, and the form goes with it.
 - Undo history is lost when the application or the project closes. It also is when an open Lean file is renamed or moved, or when a file gets a name that is not text; you are asked first.
 - Mathematics in Lemma's messages is set in one line, with simple superscripts and subscripts. Fractions and displayed formulas are not supported. The equation in the demonstration is a picture made beforehand.
 - Mathematics in your own messages is shown as you typed it.
