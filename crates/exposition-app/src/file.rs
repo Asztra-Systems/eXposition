@@ -771,6 +771,8 @@ impl OpenFile {
         let more = self.saves.borrow_mut().finished(revision, matches!(result, Some(Ok(_))));
         match result {
             Some(Ok((text, hash))) => self.reached_disk(revision, text, hash, recorded),
+            // That is what the researcher was asked about, and has answered since this save began.
+            Some(Err(error)) if is_asked_about(&error) && lock(&self.on_disk).is_wanted => return self.save(),
             Some(Err(error)) => return self.not_saved(&error),
             None => {}
         }
@@ -1213,13 +1215,15 @@ fn write(
         }
     });
     // It is asked about again, unless this is only tried once more.
-    let is_answered = |error: &FileError| {
-        matches!(error, FileError::ChangedOnDisk(_))
-            || matches!(error, FileError::Io { source, .. } if source.kind() == ErrorKind::NotFound)
-    };
-    on_disk.is_wanted = is_wanted && written.as_ref().is_err_and(|error| !is_answered(error));
+    on_disk.is_wanted = is_wanted && written.as_ref().is_err_and(|error| !is_asked_about(error));
     (on_disk.hash, on_disk.revision) = (written?, revision);
     Ok(on_disk.hash)
+}
+
+/// Whether the researcher has to say what becomes of a file that could not be saved for this reason.
+fn is_asked_about(error: &FileError) -> bool {
+    matches!(error, FileError::ChangedOnDisk(_))
+        || matches!(error, FileError::Io { source, .. } if source.kind() == ErrorKind::NotFound)
 }
 
 /// The replacements of a delta, in the coordinates of the text before it.

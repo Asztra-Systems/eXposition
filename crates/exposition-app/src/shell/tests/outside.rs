@@ -320,6 +320,20 @@ fn a_file_that_is_gone_is_not_saved_until_it_is_there_again() {
 }
 
 #[test]
+fn a_file_that_is_to_be_written_again_is_not_given_up_by_an_earlier_save() {
+    let (mut desk, file) = with_proof(FIRST);
+    fs::remove_file(desk.at(PROOF)).unwrap();
+    file.write_in(&[(0..0, "Mine. ".into())]);
+    file.save();
+    // Time for that save to end. Nobody has heard of it yet.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!file.settle());
+    file.write_again();
+    desk.until("it is there again", |_| is(&file, SaveState::Saved));
+    assert_eq!(desk.read(PROOF).unwrap(), format!("Mine. {FIRST}"));
+}
+
+#[test]
 fn mine_can_be_kept_against_bytes_that_are_no_text() {
     let (mut desk, file) = with_proof(FIRST);
     let theirs = b"caf\xE9\n";
