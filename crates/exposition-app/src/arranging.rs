@@ -297,7 +297,7 @@ impl Shell {
         Err(format!("{} could not be saved, so nothing was changed.", self.sources.name(&file.path())))
     }
 
-    /// Close these. All of them are saved.
+    /// Close these. What cannot be saved stays open, and in front if it was there.
     fn close(self: &Rc<Self>, open: &Open) -> Closed {
         let order = self.sources.list.with_untracked(|list| list.iter().map(|one| one.file.path()).collect());
         let mut files = Vec::new();
@@ -305,6 +305,7 @@ impl Shell {
         files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
         files.extend(open.references.iter().map(|one| (one.path.clone(), None)));
         let front = Effect::untrack(|| self.front_path()).filter(|front| files.iter().any(|(path, _)| path == front));
+        let in_front = Effect::untrack(|| self.panes.front());
         Effect::batch(|| {
             if front.is_some() {
                 self.panes.bring_forward(None);
@@ -312,6 +313,9 @@ impl Shell {
             for document in open.documents() {
                 if let Err(reason) = self.panes.close(&document) {
                     self.trouble.set(Some(reason));
+                    if in_front == Some(document.number()) {
+                        self.panes.bring_forward(in_front);
+                    }
                 }
             }
         });
@@ -419,8 +423,10 @@ impl Shell {
         let name = project::relative(root, path);
         let is_gone = matches!(result, Ok(()) | Err(ArrangeError::Lost(_)));
         if is_here && is_gone {
-            // Some of it may have been closed meanwhile.
-            self.close(&self.open_below(path));
+            // Some of it may have been closed meanwhile. What was typed meanwhile is nowhere else, so it stays open.
+            let open = self.open_below(path);
+            open.files().for_each(|file| file.stay());
+            self.close(&open);
         } else {
             open.files().for_each(|file| file.stay());
         }
