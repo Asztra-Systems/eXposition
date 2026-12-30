@@ -405,6 +405,37 @@ fn a_text_that_gave_way_to_its_caret_begins_there_again() {
 }
 
 #[test]
+fn a_caret_in_a_row_that_is_cut_moves_nothing_at_another_size() {
+    for name in KINDS {
+        for at_foot in [false, true] {
+            let mut sheet = Sheet::scrolled(name, Some(8));
+            let caret = sheet.caret();
+            let y = |page: &Page| page.rows.iter().rfind(|row| row.at <= caret).unwrap().y;
+            let (page, place) = (sheet.page(), sheet.desk.pane(name).center());
+            // Six pixels of its row are out of sight.
+            let to = if at_foot { page.height - ROW + 6.0 } else { -6.0 };
+            sheet.desk.test.window.scroll_lines(place.x, place.y, 0.0, ((to - y(&page)) / 40.0) as f32);
+            sheet.desk.test.settle();
+            let before = sheet.page();
+            assert!((y(&before) - to).abs() < 0.1, "{name}: {} and not {to}", y(&before));
+            for height in [905.0, 880.0, 850.0, 900.0] {
+                let when = format!("{name}, {height} high, at the foot {at_foot}");
+                let page = sheet.after(|desk| _ = desk.test.window.set_size(1440.0, height));
+                if at_foot && height < 900.0 {
+                    assert!((y(&page) - (page.height - ROW + 6.0)).abs() < 0.1, "{when}: {}", y(&page));
+                } else {
+                    let count = page.rows.len().min(before.rows.len());
+                    assert_eq!(page.rows[..count], before.rows[..count], "{when}");
+                }
+            }
+            let wide = sheet.turn();
+            assert!(y(&wide) > -6.1 && y(&wide) < wide.height - ROW + 6.1, "{name}: {}", y(&wide));
+            assert_eq!(sheet.turn(), before, "{name}, at the foot {at_foot}");
+        }
+    }
+}
+
+#[test]
 fn another_height_alone_moves_nothing() {
     for name in KINDS {
         for row in [0, 1, 5, 12, 13, 14, 36, 37, 38] {

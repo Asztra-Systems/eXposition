@@ -316,8 +316,8 @@ pub struct Place {
     /// The same for what is in view instead, where the view had to give way to the caret at another size. Whoever
     /// clicks or writes there goes on there, and then it is the `top`.
     gave_way: Cell<Option<(usize, f64)>>,
-    /// The size when somebody last scrolled or moved the caret, and whether the caret was in view.
-    seen: Cell<Option<(Size, bool)>>,
+    /// The size when somebody last scrolled or moved the caret, and how much of the caret's row was out of view.
+    seen: Cell<Option<(Size, f64)>>,
     returning: Cell<bool>,
     /// Its room went while it was in sight, as in a window that is minimized.
     is_squeezed: Cell<bool>,
@@ -414,13 +414,13 @@ impl Place {
         self.look(editor);
     }
 
-    /// Note whether the caret is in view, unless what is known of it is about another size.
+    /// Note how the caret can be seen, unless what is known of it is about another size.
     fn look(&self, editor: &Editor) {
         let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
         if self.seen.get().is_none_or(|(size, _)| size == view.size()) {
-            let line = editor.vline_of_offset(caret.offset(), caret.affinity()).get() as f64;
-            let middle = (line + 0.5) * f64::from(editor.line_height(0));
-            self.seen.set(Some((view.size(), view.y0 < middle && middle < view.y1)));
+            let row = f64::from(editor.line_height(0));
+            let at = editor.vline_of_offset(caret.offset(), caret.affinity()).get() as f64 * row;
+            self.seen.set(Some((view.size(), (view.y0 - at).max(at + row - view.y1).max(0.0))));
         }
     }
 
@@ -538,14 +538,15 @@ impl Place {
         wrap(first, first);
         let now = editor.line_of_offset(editor.offset_of_vline(VLine((view.y0 / row) as usize)));
         wrap(now.min(first), first);
-        let was_seen = self.seen.get().is_some_and(|(size, was_seen)| was_seen && size != view.size());
-        let was_seen = was_seen && first.abs_diff(last) <= FAR;
-        if was_seen {
+        let cut = self.seen.get().filter(|(size, cut)| *size != view.size() && *cut < row / 2.0);
+        let cut = cut.filter(|_| first.abs_diff(last) <= FAR);
+        if cut.is_some() {
             wrap(first, last);
         }
         let top = |offset, affinity| editor.vline_of_offset(offset, affinity).get() as f64 * row;
         let (top, at) = (top(offset, CursorAffinity::Forward) + above, top(caret.offset(), caret.affinity()));
-        (top, if was_seen { top.max(at + row - view.height()).min(at) } else { top })
+        // No more of its row goes out of view than was out of it before.
+        (top, cut.map_or(top, |(_, cut)| top.max(at + row - cut - view.height()).min(at + cut)))
     }
 }
 
