@@ -105,6 +105,14 @@ impl Desk {
     fn is_searching(&self) -> bool {
         self.place_of("Match case, off").is_some()
     }
+
+    /// Have what another program wrote to a file on the disk noticed.
+    fn come_back_to(&mut self, path: &str, is_noticed: impl Fn(&SaveState) -> bool) {
+        let file = self.test.shell.sources.find(&self.at(path)).unwrap().file.clone();
+        self.test.shell.look_again();
+        self.until("it is noticed", |_| file.save_state.with_untracked(&is_noticed));
+        self.test.settle();
+    }
 }
 
 /// A chapter with Lean behind it, and a paper beside them.
@@ -555,4 +563,41 @@ fn everything_can_be_pressed_on_in_the_narrowest_group() {
     desk.test.control("h");
     assert!(desk.place_of("Replace all").is_some());
     assert_eq!(cut(&desk), [""; 0]);
+}
+
+#[test]
+fn what_is_said_can_be_read_in_the_narrowest_group() {
+    let mut desk = beside();
+    let name = "Book/Hairer_2014_A_theory_of_regularity_structures_for_singular_equations.pdf";
+    fs::write(desk.at(name), "no PDF").unwrap();
+    desk.split("proof.tex", "nash.pdf", Side::Right);
+    let cut = squeeze(&mut desk, "nash.pdf", "proof.tex");
+    let is_readable = |desk: &Desk, what: &str, name: &str| {
+        let (place, pane) = (desk.said(what), desk.pane(name));
+        assert!(place.width() >= 150.0 && pane.union(place) == pane, "{what}: {place} in {pane}");
+    };
+    let path = desk.at(CHAPTER);
+    patiently(|| fs::remove_file(&path));
+    desk.come_back_to(CHAPTER, |state| *state == SaveState::Missing);
+    is_readable(&desk, "is no longer on disk", "proof.tex");
+    assert_eq!(cut(&desk), [""; 0]);
+    fs::write(&path, "Theirs.\n").unwrap();
+    desk.press_in("proof.tex");
+    desk.test.type_in("Mine.");
+    desk.come_back_to(CHAPTER, |state| *state == SaveState::ChangedOnDisk);
+    is_readable(&desk, "changed on disk", "proof.tex");
+    assert_eq!(cut(&desk), [""; 0]);
+    // A PDF that is none, with a name that has nowhere to break.
+    desk.press_in("nash.pdf");
+    desk.open(&desk.at(name));
+    let name = name.strip_prefix("Book/").unwrap();
+    let to = desk.pane("proof.tex").center();
+    desk.hold(name, to);
+    desk.drop(to);
+    desk.until("it cannot be read", |desk| desk.place_of("Try again").is_some());
+    is_readable(&desk, "cannot be read.", name);
+    let close = desk.place_of(&format!("Close {name}")).unwrap();
+    assert!(desk.pane(name).contains(close.center()), "{close} in {}", desk.pane(name));
+    desk.click(close.center());
+    assert_eq!(desk.place_of(&format!("Close {name}")), None);
 }

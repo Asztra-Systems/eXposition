@@ -83,7 +83,7 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Following something from behind Lemma.** When Lemma has the whole work area, a double-click on the page, an error or another file shows the tabs for the moment. The arrangement that is remembered stays as it was.
 
-**Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row.
+**Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row. A name that is longer than the row is shortened.
 
 **Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. In a small window the list of files gives way first. The widths you chose come back when there is room again.
 

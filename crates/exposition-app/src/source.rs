@@ -12,6 +12,7 @@ use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::file::FileDialog;
 use floem::kurbo::{Point, Rect, Size, Vec2};
 use floem::prelude::*;
+use floem::taffy::FlexWrap;
 use floem::ui_events::keyboard::Modifiers;
 use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::Editor;
@@ -34,7 +35,7 @@ use crate::past::moment;
 use crate::popup;
 use crate::shell::Shell;
 use crate::source_style::SourceStyle;
-use crate::theme;
+use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, icon, keep_caret};
 use crate::writing::{self, Writing};
 
@@ -678,20 +679,28 @@ pub fn conflict(file: &Rc<OpenFile>) -> impl IntoView + use<> {
     Stack::vertical().children((now, earlier)).style(|s| s.width_full().flex_shrink(0.0))
 }
 
-/// A sentence across the pane, and what can be done.
+/// A sentence that is narrower cannot be read.
+const SENTENCE: f64 = 160.0;
+
+/// A sentence across the pane, and what can be done. That goes below it where they have no room beside each other.
 fn notice(file: &Rc<OpenFile>, message: String, choices: &[Choice]) -> impl IntoView + use<> {
     let choices = choices.iter().map(|(name, choose)| {
         let (name, choose, file) = (*name, *choose, file.clone());
         button(None, move || name.into(), Emphasis::Quiet, || true, move || choose(&file)).into_any()
     });
+    let choices = Stack::horizontal()
+        .children(choices.collect::<Vec<_>>())
+        .style(|s| s.max_width_full().gap(10.0).flex_wrap(FlexWrap::Wrap).justify_end());
     Stack::horizontal()
         .children((
             icon(icon::WARNING, 16.0, || theme::warning().text),
-            Label::new(message).style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).text_wrap()),
+            Label::new(message).style(|s| s.wrapped().flex_grow(1.0).flex_basis(0.0).min_width(SENTENCE)),
+            choices,
         ))
-        .children(choices.collect::<Vec<_>>())
         .style(|s| {
             s.width_full()
+                .flex_wrap(FlexWrap::Wrap)
+                .justify_end()
                 .gap(10.0)
                 .padding_horiz(14.0)
                 .padding_vert(6.0)

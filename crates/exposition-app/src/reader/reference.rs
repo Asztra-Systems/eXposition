@@ -174,7 +174,9 @@ pub fn reference_view<S: Fn() + 'static>(reference: &Rc<Reference>, show: S) -> 
     let again = button(Some(icon::REFRESH), || "Try again".into(), Emphasis::Plain, || true, move || again.load());
     let empty = Stack::vertical()
         .children((
-            message.style(|s| s.color(theme::muted()).max_width(420.0).line_height(1.5).text_wrap()),
+            Stack::new()
+                .children(message.style(|s| s.color(theme::muted()).wrapped().max_width(420.0).line_height(1.5)))
+                .style(|s| s.max_width_full()),
             Stack::new().children(again).style(move |s| s.apply_if(trouble.with(Option::is_none), |s| s.hide())),
         ))
         .style(move |s| {

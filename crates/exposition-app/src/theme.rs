@@ -6,9 +6,9 @@
 //! change of theme reaches everything that is open without making it anew.
 
 use floem::prelude::*;
-use floem::style::{BoxShadow, Style};
+use floem::style::{BoxShadow, Style, TextOverflow};
 use floem::taffy::Overflow;
-use floem::text::{FamilyOwned, FontWeight};
+use floem::text::{FamilyOwned, FontWeight, OverflowWrap, WordBreak};
 use serde::{Deserialize, Serialize};
 use xvc_core::{DARK, LIGHT, Palette, palette, set_palette};
 
@@ -241,6 +241,8 @@ pub trait StyleExt {
     fn floating(self) -> Self;
     fn ring(self, color: Color) -> Self;
     fn focus_ring(self) -> Self;
+    /// Text that goes on in the next line, also within a long name that has no space.
+    fn wrapped(self) -> Self;
     /// The box of an icon. It clips, since Floem counts the natural size of an
     /// SVG as content that can be scrolled to.
     fn icon(self, size: f64) -> Self;
@@ -274,6 +276,11 @@ impl StyleExt for Style {
         let ring = |s: Self| s.outline(2.0).outline_color(focus());
         let is_by_key = BY_KEY.with(|now| now.get());
         self.focus_visible(ring).apply_if(is_by_key, |s| s.focus(ring))
+    }
+
+    fn wrapped(self) -> Self {
+        let (overflow_wrap, word_break) = (OverflowWrap::Anywhere, WordBreak::Normal);
+        self.min_width(0.0).text_overflow(TextOverflow::Wrap { overflow_wrap, word_break })
     }
 
     fn icon(self, size: f64) -> Self {

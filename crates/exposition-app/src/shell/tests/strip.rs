@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use floem::accessibility::tree_update;
-use floem::accesskit::{NodeId, Role};
+use floem::accesskit::{Node, NodeId, Role};
 use floem::kurbo::{Affine, Point, Rect, Size};
 use floem::peniko::Brush;
 use floem::style::Background;
@@ -31,23 +31,41 @@ pub(super) struct Named {
 }
 
 impl Desk {
-    /// Everything with a role to press on, in the order in which it is read out.
-    pub(super) fn named(&self) -> Vec<Named> {
+    /// Everything that is read out, in that order, with its place in the window.
+    fn read_out(&self) -> Vec<(NodeId, Node, Rect)> {
         let tree = tree_update(self.test.window.root_id());
-        let (nodes, focus) = (tree.nodes.into_iter().collect::<HashMap<NodeId, _>>(), tree.focus);
+        let mut nodes = tree.nodes.into_iter().collect::<HashMap<NodeId, _>>();
         let root = tree.tree.unwrap().root;
         let (mut all, mut left) = (Vec::new(), vec![(root, Affine::IDENTITY)]);
         while let Some((id, parent)) = left.pop() {
-            let node = &nodes[&id];
+            let node = nodes.remove(&id).unwrap();
             let own = node.transform().map_or(Affine::IDENTITY, |own| Affine::new(own.as_coeffs()));
             let here = if id == root { parent } else { parent * own };
             left.extend(node.children().iter().rev().map(|child| (*child, here)));
-            if let (Role::Button | Role::Tab, Some(name), Some(place)) = (node.role(), node.label(), node.bounds()) {
+            if let Some(place) = node.bounds() {
                 let place = here.transform_rect_bbox(Rect::new(place.x0, place.y0, place.x1, place.y1));
-                all.push(Named { name: name.into(), place, has_keyboard: id == focus });
+                all.push((id, node, place));
             }
         }
         all
+    }
+
+    /// Everything with a role to press on.
+    pub(super) fn named(&self) -> Vec<Named> {
+        let focus = tree_update(self.test.window.root_id()).focus;
+        let named = |(id, node, place): (NodeId, Node, Rect)| {
+            let name = node.label().filter(|_| matches!(node.role(), Role::Button | Role::Tab))?.into();
+            Some(Named { name, place, has_keyboard: id == focus })
+        };
+        self.read_out().into_iter().filter_map(named).collect()
+    }
+
+    /// Where a sentence with these words is.
+    pub(super) fn said(&self, words: &str) -> Rect {
+        let is_it = |(_, node, _): &(NodeId, Node, Rect)| {
+            node.value().or(node.label()).is_some_and(|said| said.contains(words))
+        };
+        self.read_out().into_iter().find(is_it).unwrap_or_else(|| panic!("nothing says: {words}")).2
     }
 
     pub(super) fn place_of(&self, name: &str) -> Option<Rect> {

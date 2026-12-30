@@ -281,6 +281,7 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 | Open a chapter from the page without covering the PDF that is read | Test |
 | Draw two PDFs at a time, and a third one when it is asked for | Test. How fast pages turn with two of them was not measured |
 | Read a PDF, and search a text, in the narrowest group of 240 points | Test that every button is inside of it |
+| Read there what is said of a file that changed or is gone, or of a PDF that cannot be read, and close a tab with a long name | Test that the sentence and the buttons are inside of it |
 | Leave a tab where it was with Escape, and go on typing where you were: in the text, the search, a note or to Lemma | Test |
 | Keep the place that a tab was pulled to when its file is renamed or moved, also that of a PDF or a Lean file, and the page of the PDF | Test |
 | Keep a PDF open whose note cannot be saved, and go on with the note | Test |
