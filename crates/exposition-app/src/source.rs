@@ -311,6 +311,8 @@ pub struct Place {
     /// Where the first line in view starts, and how much of it is above.
     top: Cell<Option<(usize, f64)>>,
     returning: Cell<bool>,
+    /// Its room went while it was in sight, as in a window that is minimized.
+    is_squeezed: Cell<bool>,
     /// The place is from before there was an editor.
     is_given: Cell<bool>,
     /// Text comes from elsewhere just now.
@@ -343,6 +345,18 @@ impl Place {
                 Effect::untrack(|| place.stay(&edited, 1));
             }
         });
+        // Before the next one, which would note where Floem has scrolled to meanwhile.
+        let (place, sized) = (self.clone(), editor.clone());
+        Effect::new(move |before: Option<bool>| {
+            let has_room = sized.viewport.get().width() > NARROW;
+            if !has_room {
+                place.is_squeezed.set(place.is_squeezed.get() || (before == Some(true) && shown.get_untracked()));
+            } else if place.is_squeezed.take() && shown.get_untracked() {
+                place.returning.set(true);
+                Effect::untrack(|| place.go_back(&sized, 8));
+            }
+            has_room
+        });
         let (place, noted) = (self.clone(), editor.clone());
         Effect::new(move |_| {
             let view = noted.viewport.get();
@@ -368,6 +382,7 @@ impl Place {
     /// Something else decides where to scroll now.
     pub fn leave(&self) {
         self.returning.set(false);
+        self.is_squeezed.set(false);
     }
 
     /// Lines get another height or other places to wrap. The first one in view
@@ -407,13 +422,13 @@ impl Place {
     fn stay(self: &Rc<Self>, editor: &Editor, frames: u32) {
         const FAR: usize = 200;
         let returning = self.returning.get() && is_there(editor);
-        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.leave() };
+        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.returning.set(false) };
         let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
         let offset = offset.min(editor.text().len());
         let (first, last) = (editor.line_of_offset(offset), editor.line_of_offset(caret.offset()));
         if view.width() <= NARROW || first.abs_diff(last) > FAR {
             // The caret went elsewhere, as undo may do, and Floem goes along.
-            return self.leave();
+            return self.returning.set(false);
         }
         // The lines between the two have to be wrapped to know where they are.
         for line in first.min(last)..=first.max(last) {
@@ -427,7 +442,7 @@ impl Place {
         let target = target.max(at + 2.0 * row - view.height()).min(at - row).max(0.0);
         editor.scroll_to.set(Some(Vec2::new(0.0, target)));
         if frames == 0 {
-            return self.leave();
+            return self.returning.set(false);
         }
         let (place, editor) = (self.clone(), editor.clone());
         Timer::next_frame(move || place.stay(&editor, frames - 1));
@@ -436,7 +451,7 @@ impl Place {
     /// The size comes back within a few frames, and the wrapping with it.
     pub fn go_back(self: &Rc<Self>, editor: &Editor, frames: u32) {
         let returning = self.returning.get() && is_there(editor);
-        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.leave() };
+        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.returning.set(false) };
         let view = editor.viewport.get_untracked();
         if view.width() > NARROW {
             let offset = offset.min(editor.text().len());
@@ -447,7 +462,7 @@ impl Place {
             }
         }
         if frames == 0 {
-            return self.leave();
+            return self.returning.set(false);
         }
         let (place, editor) = (self.clone(), editor.clone());
         Timer::next_frame(move || place.go_back(&editor, frames - 1));

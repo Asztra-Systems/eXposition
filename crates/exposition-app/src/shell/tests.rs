@@ -306,6 +306,25 @@ fn a_divider_that_cannot_move_forgets_nothing() {
     assert_eq!(test.shell.panes.layout.get_untracked().files_width, squeezed - 30.0);
 }
 
+/// A window that is minimized has no size, and so its text wraps at every letter.
+#[test]
+fn a_window_that_is_minimized_comes_back_to_the_same_lines() {
+    let paragraph = "A familiar argument shows that a continuous function attains its bounds. ".repeat(4);
+    let mut test = open_with(&format!("{paragraph}\n\n").repeat(60));
+    let source = test.session().source.clone();
+    test.window.click(500.0, 400.0);
+    for lines in [0.0, 5.0, 40.0] {
+        test.window.scroll_lines(500.0, 400.0, 0.0, -lines);
+        test.settle();
+        let before = source.first_in_view();
+        test.window.set_size(0.0, 0.0);
+        test.settle();
+        test.window.set_size(1440.0, 900.0);
+        test.settle();
+        assert_eq!(source.first_in_view(), before, "{lines} lines further");
+    }
+}
+
 #[test]
 fn an_edit_leaves_the_text_where_it_is() {
     let paragraph =

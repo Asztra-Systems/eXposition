@@ -60,7 +60,7 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Enter, Shift+Enter | Send the message, or start a new line in it |
 | Ctrl+Space | Suggest names |
-| Enter, Tab, Escape | Take the suggestion, or close the list |
+| Tab, Escape | Take the suggestion, or close the list. Enter takes one that you went to with an arrow key |
 | F12, Ctrl+click | Go to the definition |
 | Alt+Left | Go back to where you came from |
 | Ctrl+T | Find a statement of the paper by number, title or label. In a Lean file, find a declaration |
@@ -186,7 +186,7 @@ If a version cannot be typeset, or there is no LaTeX or no Typst for it, you see
 
 ### Go back
 
-- **Restore file…** brings back one file. **Restore version…** brings back every file of that version that is different now.
+- **Restore file…** brings back one file. **Restore version…** brings back every file of that version that is different now. A file that was deleted and is there again under the same name is the same file, so what it was before can come back to its place.
 - Before anything is written, you see which files are replaced and which return. What is there now is kept as **Before restore**, so you can go forward again.
 - Nothing is deleted or moved. If the project has files that the version did not have, or files that were moved since, the window names them and offers a new folder instead. Single files can still be brought back.
 - An open file changes in its tab, as one step for undo. Its line endings may differ from today's; then it is opened anew. If it cannot be read, it stays open with the text it had, the window says why, and you are asked whose version stays.

@@ -695,8 +695,10 @@ impl Timeline {
             return Ok(None);
         }
         let mut next = self.tree_now(db)?;
-        for kept in next.values_mut().filter(|kept| kept.file == 0) {
-            kept.file = self.fresh(db)?;
+        let new: Vec<String> = next.iter().filter(|(_, kept)| kept.file == 0).map(|(key, _)| key.clone()).collect();
+        for key in new {
+            let file = self.number_at(db, &next, &next[&key].path)?;
+            next.entry(key).and_modify(|kept| kept.file = file);
         }
         let (mut by, mut runs, mut made) = (Authors::new(), Vec::new(), 0);
         for row in rows.iter().filter(|row| row.is_known()) {
@@ -726,12 +728,25 @@ impl Timeline {
         Ok(db.query_row(query, [self.number], |row| row.get(0))?)
     }
 
+    /// The number of a file that comes to a place where none is now. The one that was there last goes on, as after it was
+    /// deleted and written again, unless that one goes by another name by now.
+    fn number_at(&self, db: &Connection, tree: &Tree, path: &str) -> Result<i64> {
+        let query = "SELECT files.file FROM versions JOIN files ON files.version = versions.number
+                     WHERE versions.timeline = ?1 AND files.path = ?2 ORDER BY versions.number DESC LIMIT 1";
+        let last: Option<i64> =
+            db.prepare_cached(query)?.query_row(params![self.number, path], |row| row.get(0)).optional()?;
+        match last.filter(|last| tree.values().all(|kept| kept.file != *last)) {
+            Some(last) => Ok(last),
+            None => self.fresh(db),
+        }
+    }
+
     /// Put contents into a tree, as another version of the file or as a new one.
     pub(super) fn put(&self, db: &Connection, tree: &mut Tree, name: &str, packed: &Packed) -> Result<()> {
         let key = fold(name);
         let (file, path) = match tree.get(&key) {
             Some(known) => (known.file, known.path.clone()),
-            None => (self.fresh(db)?, name.to_owned()),
+            None => (self.number_at(db, tree, name)?, name.to_owned()),
         };
         let content = store(db, packed)?;
         tree.insert(key, Kept { path, file, content, hash: packed.hash, size: packed.size });

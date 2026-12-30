@@ -107,8 +107,8 @@ pub enum Report {
     /// Another program wrote it, and its lines end otherwise. This document cannot
     /// become that text, so the file has to be opened again.
     OtherLineEnds,
-    /// Something was done that is worth a word.
-    Done(String),
+    /// Its text is in another file too, which has these words for it.
+    Copied(String),
     Trouble(String),
 }
 
@@ -826,7 +826,8 @@ impl OpenFile {
         self.save_state.set(match error {
             FileError::ChangedOnDisk(_) => SaveState::ChangedOnDisk,
             FileError::Io { source, .. } if source.kind() == ErrorKind::NotFound => SaveState::Missing,
-            error => SaveState::Failed(error.to_string()),
+            // Its name is enough here. A long path would leave no room for what can be done.
+            error => SaveState::Failed(error.to_string().replace(&self.path().display().to_string(), &self.name())),
         });
         self.announce(Saving::Failed);
         self.keep_unsaved();
@@ -1050,7 +1051,7 @@ impl OpenFile {
         let (file, copy) = (self.clone(), to.display().to_string());
         let written = self.scope.create_sender(move |written: io::Result<()>| {
             file.report(match written {
-                Ok(()) => Report::Done(format!("A copy of {} is saved as {copy}.", file.name())),
+                Ok(()) => Report::Copied(format!("A copy of {} is saved as {copy}.", file.name())),
                 Err(error) => Report::Trouble(format!("The copy was not saved. {error}")),
             });
         });
