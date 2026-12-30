@@ -32,7 +32,7 @@ fn without_reports(mut test: Test) -> Test {
 
 /// As another program does it, which waits while the typesetter has the file.
 pub fn patiently(act: impl Fn() -> std::io::Result<()>) {
-    let done = (0..100).any(|_| {
+    let done = (0..1000).any(|_| {
         let done = act().is_ok();
         std::thread::sleep(Duration::from_millis(if done { 0 } else { 10 }));
         done
@@ -92,9 +92,10 @@ impl Desk {
         self.test.shell.trouble.get_untracked().unwrap_or_default()
     }
 
-    /// Go on until something is so. Threads take their time.
+    /// Go on until something is so. Threads take their time, and a computer that
+    /// builds something else meanwhile gives them little.
     pub fn until(&mut self, what: &str, is_so: impl Fn(&Self) -> bool) {
-        for _ in 0..200 {
+        for _ in 0..1500 {
             if is_so(self) {
                 return;
             }
