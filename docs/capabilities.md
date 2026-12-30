@@ -280,7 +280,7 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 | Type only into the document that was clicked, and go on after a gap between two was dragged: in the text, the search or to Lemma | Test |
 | Keep InfoView while the paper beside the Lean file is read, and the find bar above its text | Test |
 | Open a chapter from the page without covering the PDF that is read | Test |
-| Draw two PDFs at a time, and a third one when it is asked for | Test. How fast pages turn with two of them was not measured |
+| Draw two PDFs at a time, and a third one when it is asked for | Test. Measured with two PDFs of 90 pages beside each other: see Speed |
 | Read a PDF, and search a text, in the narrowest group of 240 points | Test that every button is inside of it |
 | Read there what is said of a file that changed or is gone, or of a PDF that cannot be read, and close a tab with a long name | Test that the sentence and the buttons are inside of it |
 | Close a tab, delete its file or have it read anew, and go on typing where you were: in the text, the search, a note or to Lemma | Test |
@@ -423,6 +423,24 @@ Only in the demonstration, which is not part of a build without debug assertions
 | Keep automated tests out of your own data folder: without a folder of their own, neither the automated window nor Lemma starts | Test, process test, driven |
 
 ## Speed
+
+**Start and memory.** Measured on 30 December 2026 with release builds on one Windows 11 machine with 16 logical processors and an RTX 5070 Ti, five starts each in turns with the sample paper. **Before** is the version that did not yet share its foundation with Xvibecode.
+
+| | Before | Now |
+|---|---|---|
+| From the start to the window | 637 ms | 276 ms |
+| To the paper on the screen | 736 ms | 569 ms |
+| Private memory, used or reserved, after 30 seconds of rest | 440 MB | 383 MB |
+| Of the working set, not shared with other programs | 262 MB | 219 MB |
+| Working set | 342 MB | 273 MB |
+| Handles and threads | 702 and 38 | 434 and 18 |
+| Private memory after three times through a PDF of 90 pages, one run each | 813 MB, the day before | 577 MB |
+
+Nearly all of the difference is the way to the graphics card. Before, the library that draws started every driver for Vulkan, Direct3D 12 and OpenGL and used one of them. Now eXposition first asks whether OpenGL can do what is needed, and then only that is started. Where it cannot, all is as before. Where both versions are made to use OpenGL, this one takes 11 MB more at rest and 33 MB more after the PDF, for asking the driver first. They take the same time: a letter is on the screen after 6 ms, a turn of the wheel in the 90 pages after 6 ms, the pages after a letter in 100 pages of LaTeX after 0.94 s and in 300 pages of Typst after 0.12 s.
+
+Two PDFs of 90 pages beside each other, both read: a turn of the wheel is on the screen after 6 ms, as with one, 95% within 12 ms instead of 7. The second one takes 170 to 190 MB more, which is why no more than two draw at once.
+
+The figures further down are from earlier versions, most of them from development builds. Their memory includes the other drivers.
 
 Measured on 25 December 2026 with a development build, on one Windows 11 machine with 16 logical processors, before Lemma became a program of its own. Times run from the start of LaTeX until the pages are linked to their source.
 
@@ -692,6 +710,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - It cannot be seen in the window how much room the history takes, and single versions cannot be deleted.
 - The first look at a project takes longer the more files it has, and more than in proportion: about ten seconds for 6,500 files. With the 20,000 it may look at, this was not measured.
 - While a file cannot be read after a restore was cut short, the question comes back each time the project is opened. It can be ended only when every file can be read.
+- A file that is deleted and later comes back with other capitals in its name counts as another file. Its earlier versions cannot be restored in its place, only into a new folder.
 - Versions of two projects cannot be compared, nor two earlier versions with each other. There are no branches, and nothing is merged.
 - Restoring brings back text and figures, not the conversation with Lemma.
 
@@ -787,7 +806,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Deleting something larger than the Recycle Bin, which could empty the one of whoever tries it. It is refused before Windows is asked.
 - Deleting to the real Recycle Bin since that is done together with Xvibecode. The automated tests have a stand-in.
 - Paths longer than 260 characters.
-- Release builds and installation.
+- Installation, and release builds on any computer but the one used here.
 - Signing out or shutting down Windows during a request, and losing power.
 - Two Windows accounts signed in at once.
 - A paper on a network drive or in a synchronised folder.
