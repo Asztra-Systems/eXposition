@@ -10,7 +10,8 @@ use floem::style::{BoxShadow, Style, TextOverflow};
 use floem::taffy::Overflow;
 use floem::text::{FamilyOwned, FontWeight, OverflowWrap, WordBreak};
 use serde::{Deserialize, Serialize};
-use xvc_core::{DARK, LIGHT, Palette, palette, set_palette};
+use xvc_core::{DARK, LIGHT, Palette, palette, rgba as clear, set_palette};
+pub use xvc_core::{GAP, STRIP as PANE_HEADER, rgb as hex};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -81,14 +82,6 @@ pub fn chat_size() -> f32 {
     14.5 * chat_scale() as f32
 }
 
-pub const fn hex(rgb: u32) -> Color {
-    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
-}
-
-const fn clear(rgb: u32, alpha: u8) -> Color {
-    Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha)
-}
-
 /// The one for the theme in use.
 pub fn pick<T>(dark: T, light: T) -> T {
     match appearance() {
@@ -145,7 +138,6 @@ colours! {
 
     strong: hex(0xffffff), hex(0x000000);
     disabled: hex(0x62656b), hex(0xa2a5ab);
-
 
     accent_active: hex(0x435e86), hex(0x385077);
     accent_subtle: hex(0x222b38), hex(0xe8edf4);
@@ -204,7 +196,8 @@ pub fn warning() -> Tone {
 }
 
 pub fn success() -> Tone {
-    pick(tone(0xb3d495, 0x222a1c, 0x3f5233), tone(0x30631b, 0xf1f6ec, 0xcddfc0))
+    let (plane, border) = pick((0x222a1c, 0x3f5233), (0xf1f6ec, 0xcddfc0));
+    Tone { text: palette().good, plane: hex(plane), border: hex(border) }
 }
 
 pub fn info() -> Tone {
@@ -217,9 +210,7 @@ pub fn neutral() -> Tone {
 
 // Measures.
 pub const TITLE_BAR: f64 = 46.0;
-pub const PANE_HEADER: f64 = 40.0;
 pub const STATUS_BAR: f64 = 26.0;
-pub const GAP: f64 = 8.0;
 
 /// The last of them has the signs of mathematics that the others lack.
 pub const SANS: &str = "eXposition Sans, Segoe UI Symbol";
@@ -323,6 +314,7 @@ mod tests {
             (|| warning().text, hex(0xe4cc8b), hex(0x725207)),
             (|| warning().plane, hex(0x2c271c), hex(0xf8f6f2)),
             (|| warning().border, hex(0x554d34), hex(0xe2dbcb)),
+            (|| success().text, hex(0xb3d495), hex(0x30631b)),
         ];
         for (n, (colour, dark, light)) in expected.into_iter().enumerate() {
             set_appearance(Appearance::Dark);

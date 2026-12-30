@@ -14,7 +14,14 @@ use crate::theme::{self, StyleExt, Tone};
 macro_rules! icons {
     ($($name:ident = $file:literal),* $(,)?) => {
         pub mod icon {
-            pub use xvc_core::{COPY_ICON as COPY, MINUS_ICON as MINUS, SQUARE_ICON as SQUARE};
+            pub use xvc_core::{
+                CHECK_ICON as CHECK, CHEVRON_DOWN_ICON as CHEVRON_DOWN, CHEVRON_RIGHT_ICON as CHEVRON_RIGHT,
+                CHEVRON_UP_ICON as CHEVRON_UP, CLOSE_ICON as X, COPY_ICON as COPY, FILE_PLUS_ICON as FILE_PLUS,
+                FOLDER_ICON as FOLDER, FOLDER_OPEN_ICON as FOLDER_OPEN, FOLDER_PLUS_ICON as FOLDER_PLUS,
+                HISTORY_ICON as HISTORY, MINUS_ICON as MINUS, PANEL_BOTTOM_ICON as PANEL_BOTTOM,
+                PANEL_LEFT_ICON as PANEL_LEFT, PLUS_ICON as PLUS, REFRESH_CW_ICON as REFRESH, SQUARE_ICON as SQUARE,
+                TRIANGLE_ALERT_ICON as WARNING,
+            };
             $(pub const $name: &str = include_str!(concat!("../assets/icons/", $file, ".svg"));)*
         }
     };
@@ -27,42 +34,27 @@ icons! {
     BOOK_OPEN = "book-open",
     BOOKMARK = "bookmark",
     BOT = "bot",
-    CHECK = "check",
-    CHEVRON_DOWN = "chevron-down",
-    CHEVRON_RIGHT = "chevron-right",
-    CHEVRON_UP = "chevron-up",
     CIRCLE_CHECK = "circle-check",
     CIRCLE_X = "circle-x",
     CONTENTS = "table-of-contents",
     EXPAND = "expand",
-    FILE_PLUS = "file-plus",
-    FOLDER = "folder",
-    FOLDER_OPEN = "folder-open",
-    FOLDER_PLUS = "folder-plus",
     HIGHLIGHTER = "highlighter",
-    HISTORY = "history",
     INFO = "info",
     LINK = "link",
     LOADER = "loader-circle",
     MAXIMIZE = "maximize-2",
     MINIMIZE = "minimize-2",
     NOTE = "note",
-    PANEL_BOTTOM = "panel-bottom",
-    PANEL_LEFT = "panel-left",
     PANEL_RIGHT = "panel-right",
     PAUSE = "pause",
     PENCIL = "pencil",
     PIN = "pin",
     PLAY = "play",
-    PLUS = "plus",
-    REFRESH = "refresh-cw",
     SEARCH = "search",
     SETTINGS = "settings",
     TEXT_SELECT = "text-select",
     TRASH = "trash-2",
     UNDO = "undo-2",
-    WARNING = "triangle-alert",
-    X = "x",
 }
 
 /// The icon of a file, in its own colours.
@@ -91,7 +83,7 @@ pub fn icon_of(
     size: f64,
     color: impl Fn() -> Color + 'static,
 ) -> impl IntoView {
-    Svg::new(svg).style(move |s| s.icon(size).color(color()))
+    xvc_core::icon(svg, size, move |_| color())
 }
 
 /// A view that may be left out.
