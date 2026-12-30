@@ -136,28 +136,6 @@ thread_local! {
     static CARET: Cell<Option<ViewId>> = const { Cell::new(None) };
 }
 
-thread_local! {
-    /// While Enter or the space bar is held: the view that had the focus when it went down,
-    /// if the key was meant for that view.
-    static HELD: Cell<Option<Option<ViewId>>> = const { Cell::new(None) };
-}
-
-/// Note where a key went down that clicks a button when it comes up. Floem clicks what
-/// has the focus by then, which can be a dialog that the same key has just opened.
-pub fn key_went_down(focused: Option<ViewId>) {
-    HELD.set(Some(focused));
-}
-
-/// The key is up. The click it makes comes right after.
-pub fn key_came_up() {
-    Timer::next_frame(|| HELD.set(None));
-}
-
-/// A click that follows is that of the pointer.
-pub fn pointer_went_down() {
-    HELD.set(None);
-}
-
 /// Give a field the keyboard once it is there, with the caret behind what is in it already.
 /// Floem leaves that before it.
 pub fn begin_behind(field: ViewId) {
@@ -168,11 +146,6 @@ pub fn begin_behind(field: ViewId) {
         // Only a field that has the keyboard takes a key.
         Timer::next_frame(move || field.route_event(Event::Key(pressed.into()), route));
     });
-}
-
-/// Whether a click on a button is not that of a key that was pressed elsewhere.
-pub fn is_meant_for(button: ViewId) -> bool {
-    HELD.get().is_none_or(|pressed| pressed == Some(button))
 }
 
 /// Whether a text that is being written has the caret.
@@ -203,7 +176,7 @@ pub fn keep_caret(editor: TextEditor) -> TextEditor {
 /// always moves Floem's focus, so the text asks for it again. The Tab key
 /// reaches the button as usual.
 pub fn press_button() -> Button {
-    Button::new().on_event_cont(listener::PointerDown, |_, _| give_caret_back())
+    xvc_core::press_button().on_event_cont(listener::PointerDown, |_, _| give_caret_back())
 }
 
 pub fn give_caret_back() {

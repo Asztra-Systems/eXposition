@@ -19,7 +19,7 @@ use crate::restoring::{self, NameForm, RecoverForm, Restoring};
 use crate::shell::Shell;
 use crate::start::{self, NewPaper};
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, is_meant_for, quiet_scroll};
+use crate::widgets::{Emphasis, button, quiet_scroll};
 
 #[derive(Clone)]
 pub enum Over {
@@ -327,15 +327,7 @@ fn quote(name: &str, text: &str) -> impl IntoView + use<> {
 
 /// A button with the view that gets the keyboard.
 pub fn stop_button(label: String, emphasis: Emphasis, action: impl Fn() + 'static) -> (AnyView, ViewId) {
-    let own = Rc::new(Cell::new(None));
-    let is_meant = own.clone();
-    let act = move || {
-        if is_meant.get().is_none_or(is_meant_for) {
-            action();
-        }
-    };
-    let view = button(None, move || label.clone(), emphasis, || true, act).into_view();
+    let view = button(None, move || label.clone(), emphasis, || true, action).into_view();
     let id = view.id();
-    own.set(Some(id));
     (view.into_any(), id)
 }

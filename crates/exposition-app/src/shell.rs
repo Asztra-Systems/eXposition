@@ -47,8 +47,8 @@ use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
 use crate::wayfinding::{BeforeProof, Trail, Ways};
 use crate::widgets::{
-    file_icon, give_caret_back, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, maybe, notice,
-    pointer_went_down, press_button, spacer, text, with_live_tip,
+    file_icon, give_caret_back, has_caret, icon, icon_button, icon_of, maybe, notice, press_button, spacer, text,
+    with_live_tip,
 };
 use crate::{demo, explorer, infoview, lean_editor, lemma, manuscript, menu, past_view, settings, source, start};
 
@@ -1027,11 +1027,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                     theme::set_by_key(true);
                 }
                 let focused = cx.window_state.focused_view();
-                let is_ours = keys.shortcut(focused, &e.event);
-                if matches!(e.event.code, Code::Enter | Code::NumpadEnter | Code::Space) && !e.event.repeat {
-                    key_went_down(focused.filter(|_| !is_ours));
-                }
-                if !is_ours {
+                if !keys.shortcut(focused, &e.event) {
                     return EventPropagation::Continue;
                 }
                 // What was offered for the text is not what is wanted now.
@@ -1048,16 +1044,11 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |_, _| {
                 theme::set_by_key(false);
-                pointer_went_down();
                 pressed.asking.set(pressed.asking.get() + 1);
                 is_marked.set(false);
                 EventPropagation::Continue
             },
         )
-        .on_event_with_config(listener::KeyUp, EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET }, |_, _| {
-            key_came_up();
-            EventPropagation::Continue
-        })
         .on_event(listener::KeyDown, move |cx, e| unclaimed.unclaimed(cx, &e.event))
         .style(|s| {
             s.size_full()
