@@ -137,6 +137,10 @@ pub struct Shell {
     pub over: RwSignal<Option<Over>>,
     pub stops_over: Stops,
     pub quitting: RwSignal<bool>,
+    /// What the researcher gave up, until it goes.
+    given_up: RefCell<closing::Losses>,
+    #[cfg(test)]
+    discarded: RefCell<Vec<PathBuf>>,
 
     pub panes: Panes,
     pub frame: Rc<Frame>,
@@ -209,6 +213,9 @@ impl Shell {
             scope,
             state,
             quitting: scope.create_rw_signal(false),
+            given_up: RefCell::default(),
+            #[cfg(test)]
+            discarded: RefCell::default(),
             panes,
             preferences,
             owner: RefCell::default(),
