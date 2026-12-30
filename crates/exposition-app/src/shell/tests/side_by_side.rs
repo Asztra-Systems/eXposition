@@ -1,6 +1,8 @@
 //! Several documents beside each other: which one a key, a click or another part of the window is about, and what
 //! has to stay where it is.
 
+use exposition_workspace::language::session::Place;
+use exposition_workspace::lean::positions::{Position, Span};
 use floem::kurbo::{Point, Rect, Vec2};
 use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::text::Document as _;
@@ -563,6 +565,56 @@ fn everything_can_be_pressed_on_in_the_narrowest_group() {
     desk.test.control("h");
     assert!(desk.place_of("Replace all").is_some());
     assert_eq!(cut(&desk), [""; 0]);
+}
+
+#[test]
+fn going_to_the_document_beside_and_back_is_no_step_of_the_way() {
+    let mut desk = beside();
+    let (alt, across) = (Modifiers::ALT, Modifiers::CONTROL.union(Modifiers::ALT));
+    desk.click(desk.tab("main.tex"));
+    let place = Position { line: 0, character: 3 };
+    desk.test.shell.go_to(&Place { file: desk.at(CHAPTER), span: Span { start: place, end: place } });
+    desk.test.settle();
+    let to_and_fro = |desk: &mut Desk, text: &str, times: usize| {
+        for _ in 0..times {
+            desk.press_in("nash.pdf");
+            desk.press_in(text);
+            desk.key(NamedKey::ArrowRight, across);
+            desk.key(NamedKey::ArrowLeft, across);
+        }
+    };
+    // More often than a way is long.
+    to_and_fro(&mut desk, "proof.tex", 51);
+    desk.key(NamedKey::ArrowLeft, alt);
+    assert_eq!(desk.used(), "main.tex");
+    // What is ahead is still there.
+    to_and_fro(&mut desk, "main.tex", 2);
+    for _ in 0..3 {
+        desk.press_in("nash.pdf");
+        desk.key(NamedKey::ArrowLeft, alt);
+        assert_eq!(desk.used(), "main.tex");
+    }
+    for name in ["nash.pdf", "proof.tex"] {
+        desk.key(NamedKey::ArrowRight, alt);
+        assert_eq!(desk.used(), name);
+    }
+    // From the paper there is a way to where something was written, and one back to it.
+    let chapter = desk.test.shell.sources.find(&desk.at(CHAPTER)).unwrap();
+    for _ in 0..3 {
+        chapter.select(3..7);
+        desk.press_in("nash.pdf");
+        desk.key(NamedKey::F12, Modifiers::CONTROL);
+        assert_eq!((desk.used().as_str(), chapter.selected()), ("proof.tex", 3..7));
+        desk.key(NamedKey::ArrowRight, alt);
+        assert_eq!(desk.used(), "nash.pdf");
+        desk.key(NamedKey::ArrowLeft, alt);
+        assert_eq!((desk.used().as_str(), chapter.selected()), ("proof.tex", 3..7));
+    }
+    // One went on from the paper then, so there it was a step.
+    for name in ["nash.pdf", "main.tex"] {
+        desk.key(NamedKey::ArrowLeft, alt);
+        assert_eq!(desk.used(), name);
+    }
 }
 
 #[test]

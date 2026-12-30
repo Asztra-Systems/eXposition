@@ -73,6 +73,9 @@ struct Spot {
     region: Option<Region>,
     /// Whether the conversation was not in the place of the tabs.
     is_revealed: bool,
+    /// It was left for a paper that was seen beside it. Going there and back is no step of the way, so there is only
+    /// one such spot, and it leads only from the one to the other.
+    is_beside: bool,
 }
 
 /// Where a statement was left for its proof, and how the window was then.
@@ -100,11 +103,34 @@ pub struct Ways {
     pub writing: bool,
 }
 
+impl Spot {
+    fn is_written(&self) -> bool {
+        matches!(self.place, Whereabouts::Written(_))
+    }
+}
+
+/// Leave out what one only looked at from beside, now that one is back there.
+fn pass_over(way: &mut Vec<Spot>, is_writing: bool) {
+    way.retain(|spot| !spot.is_beside || spot.is_written() != is_writing);
+}
+
+/// Have this spot be the next one on a way.
+fn add(way: &mut Vec<Spot>, spot: Spot) {
+    if spot.is_beside {
+        way.retain(|other| !other.is_beside);
+    } else {
+        // Whoever goes on from the paper has taken a step to it.
+        pass_over(way, spot.is_written());
+        way.iter_mut().for_each(|other| other.is_beside = false);
+    }
+    way.push(spot);
+    way.drain(..way.len().saturating_sub(LONGEST));
+}
+
 impl Trail {
     fn ways(&self) -> Ways {
-        let is_written = |spot: &Spot| matches!(spot.place, Whereabouts::Written(_));
         let (back, forward) = (!self.back.is_empty(), !self.forward.is_empty());
-        Ways { back, forward, writing: self.back.iter().any(is_written) }
+        Ways { back, forward, writing: self.back.iter().any(Spot::is_written) }
     }
 }
 
@@ -341,7 +367,7 @@ impl Shell {
         };
         let place = Effect::untrack(|| self.reference().map(read).or_else(|| self.front_source().map(written)))?;
         let is_revealed = self.panes.revealed.get_untracked();
-        Some(Spot { place, region: self.region(), is_revealed })
+        Some(Spot { place, region: self.region(), is_revealed, is_beside: false })
     }
 
     /// Remember where the caret is before it goes elsewhere.
@@ -349,9 +375,16 @@ impl Shell {
         if let Some(spot) = self.spot() {
             let mut trail = self.trail.borrow_mut();
             trail.forward.clear();
-            trail.back.push(spot);
-            let extra = trail.back.len().saturating_sub(LONGEST);
-            trail.back.drain(..extra);
+            add(&mut trail.back, spot);
+            self.ways.set(trail.ways());
+        }
+    }
+
+    /// Remember where the caret is before one turns to a paper beside it, to return to writing from there.
+    pub fn look_beside(&self) {
+        if let Some(spot) = self.spot().filter(Spot::is_written) {
+            let mut trail = self.trail.borrow_mut();
+            add(&mut trail.back, Spot { is_beside: true, ..spot });
             self.ways.set(trail.ways());
         }
     }
@@ -371,24 +404,27 @@ impl Shell {
     /// Return to where something was being written, in one step. What was read since is
     /// ahead then.
     pub fn return_to_writing(self: &Rc<Self>) {
-        self.walk(false, |spot| matches!(spot.place, Whereabouts::Written(_)));
+        self.walk(false, Spot::is_written);
     }
 
     /// Go to the next spot that is wanted and still there.
     fn walk(self: &Rc<Self>, forward: bool, is_wanted: impl Fn(&Spot) -> bool) {
         let mut here = self.spot();
-        let was_reading = here.as_ref().is_some_and(|here| matches!(here.place, Whereabouts::Read(_)));
+        let was_reading = here.as_ref().is_some_and(|here| !here.is_written());
         loop {
             let mut trail = self.trail.borrow_mut();
             let Trail { back, forward: ahead } = &mut *trail;
             let (from, to) = if forward { (ahead, back) } else { (back, ahead) };
+            if let Some(here) = &here {
+                pass_over(from, here.is_written());
+            }
             if !from.iter().any(&is_wanted) {
                 self.ways.set(trail.ways());
                 return;
             }
             let Some(spot) = from.pop() else { return };
             if !is_wanted(&spot) {
-                to.extend(here.replace(spot));
+                here.replace(spot).into_iter().for_each(|here| add(to, here));
                 continue;
             }
             // A file that is not there any more is passed over.
@@ -402,10 +438,12 @@ impl Shell {
                 Whereabouts::Read(read) => (self.is_open(&read.path) || read.path.is_file()).then_some(Arrival::Paper),
             };
             let Some(arrived) = arrived else { continue };
-            if forward { &mut trail.back } else { &mut trail.forward }.extend(here);
+            let Spot { place, region, is_revealed, is_beside } = spot;
+            if let Some(here) = here {
+                add(if forward { &mut trail.back } else { &mut trail.forward }, Spot { is_beside, ..here });
+            }
             self.ways.set(trail.ways());
             drop(trail);
-            let Spot { place, region, is_revealed } = spot;
             match (arrived, place) {
                 (Arrival::Source(source), Whereabouts::Written(written)) => {
                     // From a paper one returns to the window as it was.

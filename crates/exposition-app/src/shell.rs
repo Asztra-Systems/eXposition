@@ -498,10 +498,19 @@ impl Shell {
     pub fn choose(self: &Rc<Self>, number: u64) {
         let Some(document) = self.panes.document(number) else { return };
         if let OpenDocument::Reference(paper) = &document {
-            self.leave_for(&paper.path);
+            self.turn_to(paper);
         }
         self.panes.show(Some(number));
         self.focus(Region::Tabs);
+    }
+
+    /// Remember where one was before one turns to a paper, which may be seen beside that already.
+    pub fn turn_to(self: &Rc<Self>, paper: &Reference) {
+        if Effect::untrack(|| self.panes.is_in_front(paper.number)) {
+            self.look_beside();
+        } else {
+            self.leave_for(&paper.path);
+        }
     }
 
     /// Open a PDF for reading, or bring it to the front.

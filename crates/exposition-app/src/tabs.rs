@@ -90,7 +90,9 @@ impl Tabs {
     /// What this tab shows is what is worked with now. A paper is left for the text that it is beside.
     fn use_it(self, tab: Key) {
         if self.is_beside(tab) {
-            self.leave_for(tab);
+            if let (Some(shell), Some(OpenDocument::Reference(paper))) = (self.shell(), self.panes.document(tab)) {
+                shell.turn_to(&paper);
+            }
             self.panes.dock.show(tab);
         }
     }
