@@ -82,7 +82,12 @@ impl Finder {
         }
     }
 
-    fn focus(&self, field: usize) {
+    /// Which of the fields this view is.
+    pub fn field_with(&self, view: Option<ViewId>) -> Option<usize> {
+        view.and_then(|view| self.fields.borrow().iter().position(|field| *field == Some(view)))
+    }
+
+    pub fn focus(&self, field: usize) {
         let fields = self.fields.clone();
         // The bar may only be made now. What was looked for before is in it.
         Timer::next_frame(move || fields.borrow()[field].into_iter().for_each(begin_behind));

@@ -33,7 +33,7 @@ Opening other files does not change the main document. LaTeX runs in the folder 
 
 A project opens again as you left it: with its main document, its other texts and its PDFs, each in its place [beside the others](#beside-each-other), with the caret in each text, the page in each PDF, the folders that were open in the list, and the layout. If you were reading a PDF, it is in front again. A PDF is not read from the disk before you see it.
 
-- **What is gone** is left out without a word, except the main document. eXposition does not wait for a drive that does not answer: the tab of the PDF is there, and goes once it is known that the file is gone.
+- **What is gone** is left out without a word, except the main document. eXposition does not wait for a drive that does not answer: the tab of the PDF is there, and goes once it is known that the file is gone. A file on a drive that was not connected has to be opened again too.
 - **A text that another window has** is left out for now. It is open again the next time, with its caret.
 - **Lean files** are not opened again, since each would start Lean. A row that had nothing else does not come back.
 
@@ -83,7 +83,7 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Following something from behind Lemma.** When Lemma has the whole work area, a double-click on the page, an error or another file shows the tabs for the moment. The arrangement that is remembered stays as it was.
 
-**Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row. A name that is longer than the row is shortened.
+**Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it, and you go on typing where you were. If that was in this document, you go on in the one that comes up. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row. A name that is longer than the row is shortened.
 
 **Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. In a small window the list of files gives way first. The widths you chose come back when there is room again.
 

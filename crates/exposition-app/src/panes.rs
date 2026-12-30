@@ -370,23 +370,18 @@ impl Panes {
     }
 
     /// Close a document as it is. The caller has saved it, or was told that nobody wants what is not saved. The one
-    /// beside it comes to the front if it was there.
+    /// beside it comes to the front if it was there, which does not count as used for that.
     pub fn give_up(&self, document: &OpenDocument) {
-        let (number, used) = (document.number(), self.dock.current.get_untracked());
-        let beside = self.beside(document);
+        let (number, beside) = (document.number(), self.beside(document));
         Effect::batch(|| {
             if self.forget(document).is_none() {
                 return;
             }
             document.let_go();
             if let Some(beside) = beside {
-                self.dock.show(beside);
+                self.dock.uncover(beside);
             }
             self.dock.remove(&[number]);
-            // Another group may be the one that is worked in.
-            if let Some(used) = used.filter(|used| *used != number) {
-                self.dock.show(used);
-            }
         });
     }
 

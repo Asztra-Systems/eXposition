@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use floem::kurbo::Point;
 use floem::prelude::*;
-use xvc_core::{MENU_PADDING, MENU_RULE, menu_rule};
+use xvc_core::{Key, Layout, MENU_PADDING, MENU_RULE, menu_rule};
 
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
@@ -40,9 +40,15 @@ enum Part {
 #[derive(Default)]
 pub struct Menu {
     parts: Vec<Part>,
+    /// The tab that it is about, if it is about one.
+    tab: Option<Key>,
 }
 
 impl Menu {
+    pub fn of_tab(tab: Key) -> Self {
+        Self { tab: Some(tab), ..Self::default() }
+    }
+
     pub fn row(
         mut self,
         label: impl Into<String>,
@@ -111,6 +117,18 @@ impl Shell {
         let at = Point::new(fit(at.x, WIDTH, window.width), fit(at.y, menu.height(), window.height));
         self.keyboard.before_menu.take();
         self.frame.popup.set(Some(Popup { menu: Rc::new(menu), at }));
+    }
+
+    /// The menu of a tab goes away with it. The document can close by itself, or be read anew with another tab.
+    pub fn follow_tabs(self: &Rc<Self>) {
+        let (shell, popup, dock) = (Rc::downgrade(self), self.frame.popup, self.panes.dock);
+        self.scope.create_effect(move |_| {
+            let tab = popup.with(|popup| popup.as_ref()?.menu.tab);
+            let is_gone = tab.is_some_and(|tab| !dock.layout.with(Layout::tabs).contains(&tab));
+            if let Some(shell) = shell.upgrade().filter(|_| is_gone) {
+                Effect::untrack(|| shell.close_menu());
+            }
+        });
     }
 
     /// Close the menu and give the keyboard back. Returns whether one was open.

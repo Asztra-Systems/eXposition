@@ -302,10 +302,7 @@ impl Shell {
                 }
             }
         });
-        if !open.references.is_empty() {
-            // One of them may have had the keyboard.
-            self.focus(self.main_region());
-        }
+        self.catch_keyboard();
     }
 
     /// Have a document opened anew, now that its file is at `to`, in the place that its tab has.

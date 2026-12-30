@@ -307,8 +307,8 @@ impl TabHost for Tabs {
     fn menu(self, at: Point, tab: Key) {
         // The press goes on its way first.
         Timer::next_frame(move || {
-            let (Some(shell), Some(document)) = (self.shell(), self.panes.document(tab)) else { return };
-            let (mut menu, mut part) = (Menu::default(), 0);
+            let Some(shell) = self.shell().filter(|_| self.panes.document(tab).is_some()) else { return };
+            let (mut menu, mut part) = (Menu::of_tab(tab), 0);
             for (step, target) in self.panes.dock.moves(tab) {
                 let (own, label) = words_of(step);
                 if part != own {
@@ -317,7 +317,7 @@ impl TabHost for Tabs {
                 menu = menu.row(label, "", move |_| self.move_to(tab, target));
             }
             if self.panes.main.get_untracked() != Some(tab) {
-                menu = menu.rule().row("Close", "", move |shell| shell.close_document(&document));
+                menu = menu.rule().row("Close", "", move |_| self.close(tab));
             }
             if !menu.is_empty() {
                 let view = self.keyboard(&shell);

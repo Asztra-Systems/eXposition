@@ -113,11 +113,37 @@ impl Desk {
         self.click(self.place_of(&format!("Close {name}")).unwrap().center());
     }
 
+    /// Have something in the book deleted, and do something while its file waits to go.
+    fn delete(&mut self, name: &str, meanwhile: impl FnOnce(&mut Self)) {
+        let shell = self.test.shell.clone();
+        let timeline = shell.state.tracked().unwrap();
+        self.until("the project was gone through", |_| timeline.is_complete().unwrap());
+        let held = timeline.arrange();
+        self.begin_to_delete(name);
+        meanwhile(self);
+        drop(held);
+        self.until("it is over", |_| !shell.is_deleting.get());
+        self.test.settle();
+    }
+
     /// Have what another program wrote to a file on the disk noticed.
     fn come_back_to(&mut self, path: &str, is_noticed: impl Fn(&SaveState) -> bool) {
         let file = self.test.shell.sources.find(&self.at(path)).unwrap().file.clone();
         self.test.shell.look_again();
         self.until("it is noticed", |_| file.save_state.with_untracked(&is_noticed));
+        self.test.settle();
+    }
+
+    /// Have another program end the lines of a file otherwise. It is read anew then, as another document.
+    fn end_lines_otherwise(&mut self, path: &str) {
+        let (at, shell) = (self.at(path), self.test.shell.clone());
+        let file = shell.sources.find(&at).unwrap().file.clone();
+        self.until("it is saved", |_| file.save_state.get_untracked() == SaveState::Saved);
+        let text = fs::read_to_string(&at).unwrap();
+        let other = if text.contains('\r') { text.replace("\r\n", "\n") } else { text.replace('\n', "\r\n") };
+        patiently(|| fs::write(&at, &other));
+        shell.look_again();
+        self.until("it is read anew", |_| shell.sources.find(&at).unwrap().file.number != file.number);
         self.test.settle();
     }
 }
@@ -378,10 +404,7 @@ fn a_file_that_is_deleted_takes_nothing_else_out_of_its_place() {
     desk.split("notes.md", "nash.pdf", Side::Below);
     desk.click(desk.tab("proof.tex"));
     desk.press_in("notes.md");
-    desk.begin_to_delete("notes.md");
-    let shell = desk.test.shell.clone();
-    desk.until("it is over", |_| !shell.is_deleting.get());
-    desk.test.settle();
+    desk.delete("notes.md", |_| {});
     assert_eq!(desk.groups(), ["main.tex [proof.tex] One.lean", "[nash.pdf]"]);
 }
 
@@ -570,6 +593,146 @@ fn everything_can_be_pressed_on_in_the_narrowest_group() {
     desk.test.control("h");
     assert!(desk.place_of("Replace all").is_some());
     assert_eq!(cut(&desk), [""; 0]);
+}
+
+#[test]
+fn what_closes_elsewhere_changes_neither_the_search_nor_infoview() {
+    let mut desk = beside();
+    desk.open(&desk.at("Book/notes.md"));
+    desk.split("notes.md", "nash.pdf", Side::Right);
+    let into = |desk: &mut Desk, name: &str, other: &str| {
+        let to = desk.pane(other).center();
+        desk.hold(name, to);
+        desk.drop(to);
+    };
+    into(&mut desk, "main.tex", "notes.md");
+    desk.click(desk.tab("proof.tex"));
+    desk.click(desk.tab("notes.md"));
+    assert_eq!(desk.groups(), ["[proof.tex] One.lean", "[nash.pdf]", "[notes.md] main.tex"]);
+    let main = desk.text_of("Book/main.tex");
+    desk.press_in("proof.tex");
+    desk.test.control("h");
+    desk.test.type_in("e");
+    desk.press_in("nash.pdf");
+    desk.close_tab("notes.md");
+    assert_eq!((desk.groups()[2].as_str(), desk.used().as_str()), ("[main.tex]", "nash.pdf"));
+    desk.click(desk.place_of("Replace all").unwrap().center());
+    assert_eq!((desk.text_of(CHAPTER).as_str(), desk.text_of("Book/main.tex")), ("An opn proof.\n", main));
+    // The same for Lean.
+    desk.make(&[("Book/Two.lean", "-- Two.\n"), ("Book/Three.lean", "-- Three.\n")]);
+    for name in ["Two.lean", "Three.lean"] {
+        desk.open(&desk.at("Book").join(name));
+        into(&mut desk, name, "main.tex");
+    }
+    desk.click(desk.tab("One.lean"));
+    desk.press_in("nash.pdf");
+    assert_eq!(desk.groups(), ["proof.tex [One.lean]", "[nash.pdf]", "main.tex Two.lean [Three.lean]"]);
+    desk.close_tab("Three.lean");
+    assert_eq!(desk.groups()[2], "main.tex [Two.lean]");
+    let shell = desk.test.shell.clone();
+    assert_eq!(Effect::untrack(|| shell.lean.seen_file()).unwrap().file.name(), "One.lean");
+}
+
+#[test]
+fn a_tab_that_closes_leaves_the_keyboard_where_it_was() {
+    let ways: [fn(&mut Desk, &str); 2] = [Desk::close_tab, |desk, name| desk.choose_of(name, "Close")];
+    for close in ways {
+        let mut desk = mixed();
+        desk.test.control("f");
+        desk.test.type_in("o");
+        close(&mut desk, "One.lean");
+        desk.test.type_in("pen");
+        let chapter = desk.test.shell.sources.find(&desk.at(CHAPTER)).unwrap();
+        assert_eq!((chapter.selected(), desk.text_of(CHAPTER).as_str()), (3..7, "An open proof.\n"));
+        desk.test.control("j");
+        desk.test.type_in("Dear ");
+        close(&mut desk, "nash.pdf");
+        desk.test.type_in("all");
+        assert_eq!((desk.test.draft().as_str(), desk.text_of(CHAPTER).as_str()), ("Dear all", "An open proof.\n"));
+        // With what has it, it goes on to what comes up.
+        desk.press_in("proof.tex");
+        close(&mut desk, "proof.tex");
+        desk.test.type_in("% ");
+        assert!(desk.text_of("Book/main.tex").starts_with("% "));
+
+        let (mut desk, ..) = with_note_open();
+        desk.make(&[("Book/notes.md", "A note.\n")]);
+        desk.open(&desk.at("Book/notes.md"));
+        desk.click(desk.tab("nash.pdf"));
+        desk.reader("nash.pdf").write_note();
+        desk.test.settle();
+        desk.test.type_in("Half ");
+        close(&mut desk, "notes.md");
+        desk.test.type_in("a word");
+        assert!(desk.note("nash.pdf").contains("Half a word"), "{}", desk.note("nash.pdf"));
+    }
+    // The same for one that is deleted.
+    let mut desk = mixed();
+    desk.delete("nash.pdf", |desk| {
+        desk.test.control("j");
+        desk.test.type_in("Dear ");
+    });
+    desk.test.type_in("all");
+    assert_eq!((desk.test.draft().as_str(), desk.text_of(CHAPTER).as_str()), ("Dear all", "An open proof.\n"));
+    // Nor does it stay in what goes away with a tab.
+    let mut desk = mixed();
+    desk.click(desk.tab("One.lean"));
+    desk.test.focus(Region::InfoView);
+    desk.close_tab("One.lean");
+    desk.test.type_in("% ");
+    assert!(desk.text_of("Book/main.tex").starts_with("% "));
+}
+
+#[test]
+fn a_file_that_is_read_anew_takes_the_keyboard_from_nothing_else() {
+    let (mut desk, ..) = with_note_open();
+    desk.make(&[("Book/notes.md", "A note.\nOne.\n")]);
+    desk.open(&desk.at("Book/notes.md"));
+    desk.split("nash.pdf", "notes.md", Side::Right);
+    desk.reader("nash.pdf").write_note();
+    desk.test.settle();
+    desk.test.type_in("Half ");
+    desk.end_lines_otherwise("Book/notes.md");
+    desk.test.type_in("a word");
+    assert!(desk.note("nash.pdf").contains("Half a word"), "{}", desk.note("nash.pdf"));
+    // Who writes in it goes on there, and who looks for something in it goes on with that.
+    desk.click(desk.tab("notes.md"));
+    desk.test.type_in("My ");
+    desk.end_lines_otherwise("Book/notes.md");
+    desk.test.type_in("own ");
+    assert!(desk.text_of("Book/notes.md").starts_with("My own A note."), "{}", desk.text_of("Book/notes.md"));
+    desk.test.control("f");
+    desk.test.type_in("o");
+    desk.end_lines_otherwise("Book/notes.md");
+    desk.test.type_in("te");
+    let notes = desk.test.shell.sources.find(&desk.at("Book/notes.md")).unwrap();
+    let text = desk.text_of("Book/notes.md");
+    assert!(text.starts_with("My own A note."), "{text}");
+    assert_eq!(text.get(notes.selected()), Some("ote"));
+}
+
+#[test]
+fn the_menu_of_a_tab_goes_away_with_its_document() {
+    let mut desk = beside();
+    desk.open(&desk.at("Book/notes.md"));
+    desk.press_in("nash.pdf");
+    desk.click(desk.tab("proof.tex"));
+    let is_open = |desk: &Desk| desk.place_of("Split to the left").is_some();
+    desk.click_with(PointerButton::Secondary, desk.tab("notes.md"));
+    assert!(is_open(&desk));
+    let groups = desk.groups();
+    desk.end_lines_otherwise("Book/notes.md");
+    assert!(!is_open(&desk));
+    assert_eq!(desk.groups(), groups);
+    desk.test.type_in("Still ");
+    assert_eq!(desk.text_of(CHAPTER), "Still An open proof.\n");
+    // One that is on its way to the Recycle Bin.
+    desk.delete("notes.md", |desk| {
+        desk.click_with(PointerButton::Secondary, desk.tab("notes.md"));
+        assert!(is_open(desk));
+    });
+    assert!(!is_open(&desk));
+    assert_eq!(desk.groups(), ["main.tex [proof.tex] One.lean", "[nash.pdf]"]);
 }
 
 #[test]

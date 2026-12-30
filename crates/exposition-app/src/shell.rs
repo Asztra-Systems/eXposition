@@ -183,6 +183,7 @@ impl Shell {
         });
         shell.hear_of_writes();
         shell.follow_finder();
+        shell.follow_tabs();
         shell.remember();
         shell.record_changes();
         shell.begin_tracking();
@@ -482,6 +483,20 @@ impl Shell {
         }
     }
 
+    /// Something was closed, and what had the keyboard may have gone with it. Then it goes on to what is there now.
+    /// Otherwise it stays where it is.
+    pub fn catch_keyboard(self: &Rc<Self>) {
+        let shell = self.clone();
+        Timer::next_frame(move || {
+            let is_there = shell.keyboard.view.get().is_some_and(|view| view.is_valid());
+            match shell.region().filter(|region| Effect::untrack(|| shell.shows(*region))) {
+                Some(_) if is_there => {}
+                Some(Region::Tabs) | None => shell.focus(shell.main_region()),
+                Some(region) => shell.focus(region),
+            }
+        });
+    }
+
     fn step_region(self: &Rc<Self>, forward: bool) {
         if let Some(region) = self.keyboard.step(forward, |region| Effect::untrack(|| self.shows(region))) {
             self.focus(region);
@@ -569,7 +584,7 @@ impl Shell {
                 return paper.reader.write_note();
             }
         }
-        self.focus(self.main_region());
+        self.catch_keyboard();
     }
 
     /// The PDF that is worked with.

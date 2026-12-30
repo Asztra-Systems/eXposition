@@ -26,10 +26,10 @@ use crate::explorer::{choose, folder_name};
 use crate::file::OpenFile;
 use crate::opening::is_typeset;
 use crate::over::{Over, Question, sheet, stop_button};
-use crate::panes::OpenDocument;
+use crate::panes::{Kind, OpenDocument};
 use crate::paper::BuildState;
 use crate::past::{called, moment, people};
-use crate::shell::{Region, Shell};
+use crate::shell::Shell;
 use crate::start::shortened;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, icon, press_button, quiet_scroll, spacer, text};
@@ -369,9 +369,8 @@ impl Shell {
                 return false;
             }
         };
-        if self.is_in_tabs() {
-            self.focus(Region::Tabs);
-        }
+        // What one looks for in it has another field then too.
+        let field = self.finder.field_with(self.keyboard.view.get());
         // They know the file by the text it had.
         self.retire_servers();
         let session = self.session.get_untracked().filter(|session| session.source.file.number == old.number());
@@ -394,6 +393,11 @@ impl Shell {
                 _ => {}
             }
         });
+        let is_searched = || Effect::untrack(|| self.panes.seen(Kind::Source)) == Some(new.number());
+        match field.filter(|_| is_searched()) {
+            Some(field) => self.finder.focus(field),
+            None => self.catch_keyboard(),
+        }
         true
     }
 
