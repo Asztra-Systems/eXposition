@@ -64,7 +64,7 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Show links to other folders without entering or changing them | Test, driven |
 | Follow what another program writes into an open file when the window is used again, without writing anything, with the caret and the view at their text; ask if something in it is not saved | Test; the question also driven |
 | The same for an open Lean file, and for a file whose lines end otherwise afterwards | Test |
-| Say that an open file is gone, write it again only when told to, and never over one that came back | Test |
+| Say that an open file is gone, write it again only when told to, and never over one that came back; close it or restore it from the history if nothing in it was unsaved | Test |
 | Keep your text against a version that is no UTF-8 | Test |
 | Try a save again that failed, without a word from you | Test |
 | Keep text that cannot be saved, offer it when the file is opened again, and take the offer along when the file is renamed or moved here, Lean files too | Test |

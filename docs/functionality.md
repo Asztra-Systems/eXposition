@@ -141,7 +141,7 @@ You see its version as soon as you come back to the window, or after **Refresh**
 - **If something of yours is not saved yet**, you are asked instead, and autosave stops for this file. **Keep mine** writes your text. **Use theirs** takes the other version, which you can undo.
 - If the other version is no text in UTF-8, you are asked as well. It cannot be taken, but yours can be kept.
 - If the lines of the other version end otherwise, as after a conversion between Windows and Unix, the file is read again in the same place. Its undo history begins anew then. While Lemma works on this paper, that waits until you choose **Use theirs** later.
-- **If the file is gone**, nothing is saved until you decide, and an empty place is not filled without your word. **Write it again** puts it where it was, unless something else is there by now. Then you are asked about that. **Save a copy…** writes the text to another place. If the file comes back as it was, saving goes on by itself.
+- **If the file is gone**, nothing is saved until you decide, and an empty place is not filled without your word. **Write it again** puts it where it was, unless something else is there by now. Then you are asked about that. **Save a copy…** writes the text to another place. If you had changed nothing since it was last saved, you can also close its tab, or bring the file back from the [version history](#version-history). If the file comes back as it was, saving goes on by itself. That is noticed while you type and when you come back to the window.
 
 ### When a file cannot be saved
 

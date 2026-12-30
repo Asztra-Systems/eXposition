@@ -504,7 +504,12 @@ impl Shell {
                 Timer::next_frame(move || {
                     let is_kept = shell.state.tracked().is_some_and(|timeline| timeline.keeps(&path));
                     let kept = if is_kept { " The version before stays in the history." } else { "" };
-                    shell.say(format!("The first save will change how the lines of {name} end.{kept}"));
+                    let text = format!("The first save will change how the lines of {name} end.{kept}");
+                    if shell.following.borrow().is_empty() {
+                        shell.say(text);
+                    } else {
+                        shell.also.borrow_mut().push(text);
+                    }
                 });
             }
             Report::Done(text) => self.say(text),
@@ -524,7 +529,11 @@ impl Shell {
             let shell = self.clone();
             Timer::after(TOGETHER, move || {
                 let names = shell.following.take();
-                shell.say(format!("{} changed by another program. You see what is there now.", were(&names)));
+                let mut text = format!("{} changed by another program. You see what is there now.", were(&names));
+                for also in shell.also.take() {
+                    text += &format!(" {also}");
+                }
+                shell.say(text);
             });
         }
     }

@@ -113,6 +113,8 @@ pub struct Shell {
     pub note: RwSignal<Option<String>>,
     /// Files that follow another program, until that is said.
     pub following: RefCell<Vec<String>>,
+    /// What else has to be said then.
+    pub also: RefCell<Vec<String>>,
     pub scope: Scope,
     /// What this application and Lemma share, generated files included.
     pub state: Arc<State>,
@@ -208,6 +210,7 @@ impl Shell {
             past: scope.create_rw_signal(None),
             note: scope.create_rw_signal(None),
             following: RefCell::default(),
+            also: RefCell::default(),
             trouble,
             scope,
             state,
@@ -627,7 +630,7 @@ impl Shell {
     /// Close the tab of a source. What cannot be saved stays open.
     fn close_source(self: &Rc<Self>, source: &Rc<SourceView>) {
         self.trouble.set(None);
-        if !source.file.settle() {
+        if !source.file.settle() && !source.file.is_only_gone() {
             source.file.save();
             return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", source.file.name())));
         }

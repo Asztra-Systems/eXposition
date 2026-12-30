@@ -10,8 +10,9 @@ use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document;
 
-use super::projects::{Desk, desk};
+use super::projects::{Desk, desk, patiently};
 use super::*;
+use crate::file::SaveState;
 use crate::over::Over;
 use crate::past::{Past, Sight, Standing};
 use crate::restoring::Phase;
@@ -228,6 +229,42 @@ fn a_file_with_other_line_endings_is_opened_anew() {
         EditType::InsertChars,
     );
     desk.until("that is saved", |desk| desk.read("Book/main.tex").unwrap().starts_with("% x\r\n"));
+}
+
+#[test]
+fn files_that_are_gone_come_back_into_their_editors() {
+    let mut desk = book();
+    let first = desk.versions().remove(0);
+    let text = "Consider this interval.\n";
+    let paths = [OPEN, CLOSED];
+    let shell = desk.test.shell.clone();
+    for path in paths {
+        let path = desk.at(path);
+        desk.open(&path);
+    }
+    // The lines of one end otherwise by now, so it has to be opened anew.
+    patiently(|| fs::write(desk.at(CLOSED), text.replace('\n', "\r\n")));
+    shell.look_again();
+    desk.until("it is read again", |desk| desk.source(CLOSED).file.line_ending == "\r\n");
+    let is = |desk: &Desk, path: &str, state| desk.source(path).file.save_state.get_untracked() == state;
+    paths.iter().for_each(|path| patiently(|| fs::remove_file(desk.at(path))));
+    shell.look_again();
+    desk.until("both are missed", |desk| paths.iter().all(|path| is(desk, path, SaveState::Missing)));
+    desk.restore(&first, What::Project);
+    for path in paths {
+        let file = desk.source(path).file.clone();
+        assert_eq!((desk.read(path).unwrap().as_str(), file.text().as_str()), (text, text));
+        assert!(is(&desk, path, SaveState::Saved));
+        assert_eq!(file.never_saved.get_untracked(), None, "all of it was saved");
+        file.write_in(&[(0..0, "Now. ".into())]);
+        desk.until("it is saved there", |desk| desk.read(path).unwrap() == format!("Now. {text}"));
+    }
+    // What is only in the window is not given up for it.
+    patiently(|| fs::remove_file(desk.at(OPEN)));
+    desk.source(OPEN).file.write_in(&[(0..0, "Mine. ".into())]);
+    desk.until("it is missed", |desk| is(desk, OPEN, SaveState::Missing));
+    desk.asks_to_restore(&first, What::Project);
+    assert!(matches!(desk.phase(), Some(Phase::Refused(reason)) if reason.contains("cannot be saved now")));
 }
 
 #[test]

@@ -1,8 +1,10 @@
 //! Files that other programs write, take away or hold while they are open here, and
 //! text that cannot be saved because of it.
 
+use exposition_workspace::changes::ChangeSet;
 use exposition_workspace::files::ContentHash;
 use exposition_workspace::history::{Author, Happened};
+use exposition_workspace::runs::Run;
 use exposition_workspace::state::PaperId;
 use exposition_workspace::unsaved::{self, Unsaved};
 
@@ -424,6 +426,40 @@ fn lean_file(desk: &Desk, path: &str) -> Rc<OpenFile> {
 }
 
 #[test]
+fn a_file_that_is_gone_can_be_closed_if_nothing_in_it_was_unsaved() {
+    let mut desk = desk();
+    let lean = "Book/One.lean";
+    desk.make(&[("Book/main.tex", MAIN), (PROOF, FIRST), (lean, "-- One.\n")]);
+    let (folder, proof, one) = (desk.at("Book"), desk.at(PROOF), desk.at(lean));
+    [&folder, &one, &proof].into_iter().for_each(|path| desk.open(path));
+    let shell = desk.test.shell.clone();
+    let files = [lean_file(&desk, lean), file(&desk, PROOF)];
+    let take_away = |desk: &mut Desk| {
+        [&one, &proof].into_iter().for_each(|path| patiently(|| fs::remove_file(path)));
+        shell.look_again();
+        desk.until("both are missed", |_| files.iter().all(|file| is(file, SaveState::Missing)));
+    };
+    let close = |desk: &mut Desk| {
+        shell.close_source(&shell.sources.find(&proof).unwrap());
+        shell.close_lean(&one);
+        desk.test.settle();
+    };
+    take_away(&mut desk);
+    // What was typed is nowhere else.
+    files.iter().for_each(|file| file.write_in(&[(0..0, "Mine. ".into())]));
+    close(&mut desk);
+    assert!(shell.is_open(&one) && shell.is_open(&proof));
+    assert!(shell.trouble.get_untracked().unwrap().contains("could not be saved"));
+    files.iter().for_each(|file| file.write_again());
+    desk.until("both are there again", |_| files.iter().all(|file| is(file, SaveState::Saved)));
+    take_away(&mut desk);
+    close(&mut desk);
+    assert!(!shell.is_open(&one) && !shell.is_open(&proof));
+    assert_eq!(shell.trouble.get_untracked(), None);
+    assert!(!one.exists() && !proof.exists(), "nothing is put back");
+}
+
+#[test]
 fn text_that_is_offered_goes_along_with_a_file_that_has_to_be_opened_again() {
     let mut desk = desk();
     let first = "Lean/Part/One.lean";
@@ -487,6 +523,61 @@ fn text_that_was_kept_where_a_file_comes_to_is_not_lost() {
 }
 
 #[test]
+fn an_edit_of_lemmas_that_made_way_for_theirs_is_not_put_on_record_later() {
+    let (mut desk, file) = with_proof(FIRST);
+    let state = desk.test.shell.state.clone();
+    let run = Run::new(&desk.at(PROOF), "Correct this.".into(), None);
+    assert!(state.accept(&run).unwrap());
+    write(&desk, PROOF, "Theirs.\n");
+    file.write_in(&[(0..0, "Lemma's. ".into())]);
+    let told: Rc<RefCell<Vec<Result<(), String>>>> = Rc::default();
+    let hears = told.clone();
+    file.save_edit(&run.id, RwSignal::new(ChangeSet::default()), move |saved| hears.borrow_mut().push(saved));
+    desk.until("it asks", |_| is(&file, SaveState::ChangedOnDisk));
+    file.resolve_disk_change(true);
+    assert!(matches!(told.borrow()[..], [Err(_)]));
+    go_to_start(&mut desk);
+    desk.test.type_in("Mine. ");
+    desk.until("mine is saved", |desk| desk.read(PROOF).unwrap() == "Mine. Theirs.\n");
+    desk.until("that is known", |_| is(&file, SaveState::Saved));
+    assert_eq!(state.run(&run.id).unwrap().unwrap().edit, None);
+    let timeline = state.tracked().unwrap();
+    timeline.close().unwrap();
+    assert!(timeline.versions().unwrap().iter().all(|version| version.runs.is_empty()));
+}
+
+#[test]
+fn a_file_that_a_save_missed_is_seen_again_while_one_goes_on_typing() {
+    let (mut desk, file) = with_proof(FIRST);
+    let path = desk.at(PROOF);
+    patiently(|| fs::remove_file(&path));
+    desk.test.type_in("Mine. ");
+    desk.until("it is missed", |_| is(&file, SaveState::Missing));
+    write(&desk, PROOF, FIRST);
+    desk.test.type_in("More. ");
+    desk.until("it is saved", |_| is(&file, SaveState::Saved));
+    assert_eq!((desk.read(PROOF).unwrap(), kept(&desk, PROOF)), (format!("Mine. More. {FIRST}"), None));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_still_holds_is_followed_once_it_can_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (mut desk, file) = with_proof(FIRST);
+    write(&desk, PROOF, "Theirs.\n");
+    let held = RefCell::new(None);
+    patiently(|| {
+        held.replace(Some(fs::OpenOptions::new().read(true).share_mode(0).open(desk.at(PROOF))?));
+        Ok(())
+    });
+    desk.test.shell.look_again();
+    wait(&mut desk);
+    assert_eq!(file.text(), FIRST);
+    drop(held);
+    desk.until("it follows", |_| file.text() == "Theirs.\n");
+}
+
+#[test]
 fn lines_that_end_in_two_ways_stay_so_when_text_is_brought_back() {
     let mut desk = desk();
     let mixed = "One.\r\nTwo.\nThree.\n";
@@ -506,4 +597,16 @@ fn lines_that_end_in_two_ways_stay_so_when_text_is_brought_back() {
     desk.until("both are saved", |desk| [PROOF, turned].iter().all(|path| is(&file(desk, path), SaveState::Saved)));
     assert_eq!(desk.read(PROOF).unwrap(), "One.\r\nTwo.\nThree.\nFour.\r\n");
     assert_eq!(desk.read(turned).unwrap(), "One.\r\nTwo.\r\nThree.\r\n");
+}
+
+#[test]
+fn old_line_ends_that_another_program_wrote_are_told_of_with_its_change() {
+    let (mut desk, _file) = with_proof(FIRST);
+    write(&desk, PROOF, "One.\rTwo.\r");
+    desk.test.shell.look_again();
+    desk.until("it is read again", |desk| file(desk, PROOF).text() == "One.\nTwo.\n");
+    wait(&mut desk);
+    let said = desk.test.shell.note.get_untracked().unwrap();
+    assert!(said.contains("proof.tex was changed by another program"), "{said}");
+    assert!(said.contains("how the lines of proof.tex end") && said.contains("history"), "{said}");
 }

@@ -133,9 +133,15 @@ impl Shell {
         self.over.with_untracked(|over| matches!(over, Some(Over::Restore(now)) if Rc::ptr_eq(now, restoring)))
     }
 
+    /// Save everything, and return what a restore would lose. A file that is only gone
+    /// loses nothing, and may be why somebody wants it back.
+    fn at_risk(&self) -> Vec<Rc<OpenFile>> {
+        self.unsaved().into_iter().filter(|file| !file.is_only_gone()).collect()
+    }
+
     /// See what would be done. `before` is what was shown already.
     fn look_at_plan(self: &Rc<Self>, restoring: &Rc<Restoring>, before: Option<Rc<Plan>>) {
-        if let Some(file) = self.unsaved().first() {
+        if let Some(file) = self.at_risk().first() {
             let name = self.sources.name(&file.path());
             let reason = format!("{name} cannot be saved now, so nothing can be restored over it. See to it first.");
             return restoring.phase.set(Phase::Refused(reason));
@@ -200,7 +206,7 @@ impl Shell {
         if !self.is_asking(restoring) || restoring.is_writing() {
             return;
         }
-        if !self.unsaved().is_empty() {
+        if !self.at_risk().is_empty() {
             return self.look_at_plan(restoring, Some(plan.clone()));
         }
         restoring.turn.set(restoring.turn.get() + 1);
@@ -261,6 +267,10 @@ impl Shell {
                 Some(bytes) => {
                     let restored = files::decode(bytes);
                     if !restored.is_some_and(|restored| file.take_over(&restored, Author::Restored)) {
+                        if file.is_only_gone() {
+                            // What is open next would offer it.
+                            file.forget_unsaved();
+                        }
                         file.stay();
                         again.push(path);
                     }
