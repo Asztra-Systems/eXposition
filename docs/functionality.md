@@ -109,7 +109,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 
 - The list shows the folder of the project, folders first. LaTeX byproducts, and files and folders whose name begins with a dot, are left out. That includes `.git` and `.lake`.
 - LaTeX, Typst and Lean files, `.md`, `.txt` and `.bib` can be edited, and PDFs can be read. Everything else is shown in grey. It is never read, but can be shown in File Explorer.
-- What another program changed in the folder appears when you come back to the window, or after **Refresh**.
+- What another program changed in the folder and in the files that are open appears when you come back to the window, or after **Refresh**. [Saving](#saving) says what happens if you have changed the same file.
 - Rest the pointer on a file or a tab for its path.
 - **Ctrl+P** finds files by parts of the name or path, such as `open pro` for `chapters/open/proof.tex`. Escape returns to where you were.
 
@@ -130,10 +130,26 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - The text is saved 400 ms after you stop typing, and at least about every 2 seconds while you keep typing.
 - Saves run in the background. If you type during a save, the newer text is saved next. A build that is running makes way for a save, and starts again with the new text.
 - A save replaces the file in one step, so another program never reads half a file. Line endings and a byte order mark are kept.
-- If another program changes an open file, you are asked as soon as you come back to the window, and autosave stops for it. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
-- Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
+- Closing the window saves first. If that fails, the window stays open and says so. Closing it again leaves the file as it is on disk, and what was not saved is offered when you open it the next time.
 - A file can be open in one window at a time.
 - All of this holds for chapters, notes and Lean files as well. Ctrl+S and Ctrl+Z belong to the file that has the keyboard.
+
+### When another program writes an open file
+
+You see its version as soon as you come back to the window, or after **Refresh**, and the foot of the file list says so for a while. This is one edit, which you can undo, and nothing is written. The caret, the selection and the view stay at their text. The paper is typeset again.
+
+- **If something of yours is not saved yet**, you are asked instead, and autosave stops for this file. **Keep mine** writes your text. **Use theirs** takes the other version, which you can undo.
+- If the other version is no text in UTF-8, you are asked as well. It cannot be taken, but yours can be kept.
+- If the lines of the other version end otherwise, as after a conversion between Windows and Unix, the file is read again in the same place. Its undo history begins anew then. While Lemma works on this paper, that waits until you choose **Use theirs** later.
+- **If the file is gone**, nothing is saved until you decide, and an empty place is not filled without your word. **Write it again** puts it where it was, unless something else is there by now. Then you are asked about that. **Save a copy…** writes the text to another place. If the file comes back as it was, saving goes on by itself.
+
+### When a file cannot be saved
+
+The reason is above the text. It is tried again after 2 seconds, then less and less often up to every 30 seconds, as soon as you come back to the window, and with **Try again**.
+
+As long as your text cannot reach its file, for this reason or because you are asked, it is kept in your own data folder as often as it would be saved. When you open the file again after a crash, a line above it offers what was never saved, with the time it is from. **Bring it back** puts it into the file as one edit, so that undo shows what was on disk. **Discard** deletes it. It stays there until you have chosen, also when you go on writing. If you rename or move the file here while the offer is open, it goes along.
+
+A file whose lines end with a single carriage return, as on very old computers, can be read. The first save makes other line ends of them, which is said when the file is opened. The version before stays in the history.
 
 ## Version history
 

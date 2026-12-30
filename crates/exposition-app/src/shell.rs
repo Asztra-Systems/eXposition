@@ -111,6 +111,8 @@ pub struct Shell {
     pub trouble: RwSignal<Option<String>>,
     /// Something about the files that is worth knowing and no trouble.
     pub note: RwSignal<Option<String>>,
+    /// Files that follow another program, until that is said.
+    pub following: RefCell<Vec<String>>,
     pub scope: Scope,
     /// What this application and Lemma share, generated files included.
     pub state: Arc<State>,
@@ -205,6 +207,7 @@ impl Shell {
             tracking: Tracking::default(),
             past: scope.create_rw_signal(None),
             note: scope.create_rw_signal(None),
+            following: RefCell::default(),
             trouble,
             scope,
             state,
@@ -1203,7 +1206,8 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let files = Stack::new()
         .keyed_children(
             move || files.get(),
-            |lean| lean.file.path(),
+            // One that is read again has the same path.
+            |lean| (lean.file.document_id.clone(), lean.file.path()),
             move |lean| {
                 let path = lean.file.path();
                 let shown = Memo::new(move |_| open.get() && front.with(|front| front.as_ref() == Some(&path)));
@@ -1428,7 +1432,7 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let files = Stack::horizontal()
         .keyed_children(
             move || files.get(),
-            |lean| lean.file.path(),
+            |lean| (lean.file.document_id.clone(), lean.file.path()),
             move |file: Rc<LeanFile>| {
                 let path = file.file.path();
                 let (shown, chosen, closed) = (path.clone(), path.clone(), path);

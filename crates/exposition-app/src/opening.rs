@@ -16,15 +16,16 @@ use exposition_workspace::project::{self, Kind, Main};
 use floem::prelude::*;
 
 use crate::demo;
-use crate::file::{OpenError, Saving};
+use crate::file::{OpenError, OpenFile, Report, SaveState, Saving};
 use crate::manuscript;
 use crate::over::Question;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
+use crate::restoring::were;
 use crate::session::Session;
 use crate::shell::{Region, Shell};
 use crate::source::SourceView;
-use crate::sources::Sources;
+use crate::sources::{OnReport, Sources};
 
 /// What to do in a folder once it is open.
 #[derive(Clone, Default)]
@@ -414,8 +415,12 @@ impl Shell {
     pub fn look_again(self: &Rc<Self>) {
         self.tree.refresh(self.scope);
         self.look_through();
-        for source in self.sources.list.get_untracked() {
-            source.file.look_at_disk();
+        for file in self.open_files() {
+            // Whoever comes back may have seen to what was in the way.
+            if matches!(file.save_state.get_untracked(), SaveState::Failed(_)) {
+                file.save();
+            }
+            file.look_at_disk();
         }
         for paper in self.references.get_untracked() {
             paper.look();
@@ -463,6 +468,65 @@ impl Shell {
                 None => shell.see_whether_it_is_a_paper(&file.path()),
             }
         });
+        let shell = Rc::downgrade(self);
+        let reported: OnReport =
+            Rc::new(move |file, report| shell.upgrade().is_some_and(|shell| shell.heard_of(file, report)));
+        self.sources.on_report(reported.clone());
+        self.lean.on_report(reported);
+    }
+
+    /// See to what a file reports. Returns whether that could be done.
+    fn heard_of(self: &Rc<Self>, file: &Rc<OpenFile>, report: Report) -> bool {
+        let (name, path) = (file.name(), file.path());
+        match report {
+            Report::Followed => self.say_that_it_follows(name),
+            Report::OtherLineEnds => {
+                let session = self.session.get_untracked();
+                let is_main = session.as_ref().is_some_and(|session| Rc::ptr_eq(&session.source.file, file));
+                if let Some(session) = session.as_ref().filter(|_| is_main)
+                    && session.conversation.busy.get_untracked()
+                {
+                    let reason = "It can be read again when Lemma is done.";
+                    self.trouble.set(Some(format!("The lines of {name} end otherwise on disk now. {reason}")));
+                    return false;
+                }
+                // They know the file by the text it had.
+                self.retire_servers();
+                self.open_anew(&path);
+                if let Some(session) = session.filter(|_| !is_main) {
+                    session.paper.other_written(is_typeset(&path));
+                }
+                self.say_that_it_follows(name);
+            }
+            Report::OldLineEnds => {
+                let shell = self.clone();
+                // Its project may still be on its way.
+                Timer::next_frame(move || {
+                    let is_kept = shell.state.tracked().is_some_and(|timeline| timeline.keeps(&path));
+                    let kept = if is_kept { " The version before stays in the history." } else { "" };
+                    shell.say(format!("The first save will change how the lines of {name} end.{kept}"));
+                });
+            }
+            Report::Done(text) => self.say(text),
+            Report::Trouble(text) => self.trouble.set(Some(text)),
+        }
+        true
+    }
+
+    /// Say for a while which files follow another program, all of them at once.
+    fn say_that_it_follows(self: &Rc<Self>, name: String) {
+        const TOGETHER: Duration = Duration::from_millis(300);
+        let mut following = self.following.borrow_mut();
+        if !following.contains(&name) {
+            following.push(name);
+        }
+        if following.len() == 1 {
+            let shell = self.clone();
+            Timer::after(TOGETHER, move || {
+                let names = shell.following.take();
+                shell.say(format!("{} changed by another program. You see what is there now.", were(&names)));
+            });
+        }
     }
 
     /// Where nothing was a paper yet, the first document at the top is one.

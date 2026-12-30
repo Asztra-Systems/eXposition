@@ -13,7 +13,7 @@ use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::text::Document;
 
-use super::projects::{Desk, desk};
+use super::projects::{Desk, desk, patiently};
 use super::*;
 use crate::file::SaveState;
 use crate::over::Question;
@@ -350,6 +350,21 @@ fn a_running_build_does_not_keep_the_text_from_being_saved() {
         // What was asked for by hand is done for the newer text.
         desk.until("it is shown", |desk| words(desk) == format!("{text}1") && !is_busy(desk) && !is_outdated(desk));
     }
+}
+
+#[test]
+fn what_another_program_wrote_is_typeset_without_being_asked_for() {
+    let Some(mut desk) = paper("One.") else { return };
+    let main = desk.at("Book/main.tex");
+    patiently(|| fs::write(&main, whole("Two.")));
+    desk.test.shell.look_again();
+    desk.until("the new pages are shown", |desk| words(desk) == "Two.1" && !is_busy(desk));
+    assert_eq!(desk.read("Book/main.tex").unwrap(), whole("Two."));
+    // Its lines end otherwise, so it is another document now.
+    patiently(|| fs::write(&main, whole("Three.").replace('\n', "\r\n")));
+    desk.test.shell.look_again();
+    let has_pages = |desk: &Desk| desk.test.session().paper.build.with_untracked(Option::is_some);
+    desk.until("those are shown too", |desk| has_pages(desk) && words(desk) == "Three.1" && !is_busy(desk));
 }
 
 /// The build gave way to a save that did not get there.

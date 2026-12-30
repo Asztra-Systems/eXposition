@@ -34,6 +34,7 @@ use crate::infoview::{self, InfoView};
 use crate::inspect::Inspector;
 use crate::lean_editor::LeanView;
 use crate::session::Panes;
+use crate::sources::OnReport;
 
 /// How long a server gets to end by itself.
 const GOODBYE: Duration = Duration::from_millis(1500);
@@ -268,6 +269,7 @@ pub struct Lean {
     pub asking: Rc<Cell<u64>>,
     /// The size of the window, which popups stay inside of.
     pub window: RwSignal<Size>,
+    on_report: RefCell<Option<OnReport>>,
 }
 
 impl Lean {
@@ -286,6 +288,7 @@ impl Lean {
             trouble,
             asking: Rc::default(),
             window: scope.create_rw_signal(Size::new(1440.0, 900.0)),
+            on_report: RefCell::default(),
         });
         infoview::follow(&lean, scope);
         lean
@@ -302,6 +305,10 @@ impl Lean {
     }
 
     // Files
+
+    pub fn on_report(&self, reported: OnReport) {
+        self.on_report.replace(Some(reported));
+    }
 
     /// Open a file, or bring it to the front.
     pub fn open(self: &Rc<Self>, path: &Path) -> Option<Rc<LeanFile>> {
@@ -357,6 +364,9 @@ impl Lean {
             }
             return Ok(lean);
         }
+        if let Some(reported) = self.on_report.borrow().clone() {
+            lean.file.on_report(move |file, report| reported(file, report));
+        }
         let (this, path) = (Rc::downgrade(&lean), path.to_path_buf());
         lean.file.on_edit(move |splices, after| {
             if let Some(lean) = this.upgrade() {
@@ -400,6 +410,24 @@ impl Lean {
         self.files.update(|files| files.retain(|file| file.file.path() != *path));
         let (this, workspace) = (self.clone(), lean.workspace.clone());
         Timer::after(VISIT, move || this.end_unused(&workspace));
+    }
+
+    /// Read a file again that is another text now. Its tab and its place stay.
+    pub fn open_anew(self: &Rc<Self>, lean: &Rc<LeanFile>) {
+        let (path, workspace, front) = (lean.file.path(), &lean.workspace, self.front.get_untracked());
+        let (before, left) = (lean.file.text(), lean.view.left());
+        let at = self.files.with_untracked(|files| files.iter().position(|one| Rc::ptr_eq(one, lean)));
+        self.put_away(lean);
+        let new = match self.scope.enter(|| self.load(&path, workspace, false)) {
+            Ok(new) => new,
+            Err(error) => return self.trouble.set(Some(error.to_string())),
+        };
+        new.view.start_at(left.in_other(&before, &new.file.text()));
+        self.files.update(|files| {
+            files.retain(|one| !Rc::ptr_eq(one, &new));
+            files.insert(at.unwrap_or(files.len()).min(files.len()), new);
+        });
+        self.front.set(front);
     }
 
     /// Close every tab, whatever is not saved.

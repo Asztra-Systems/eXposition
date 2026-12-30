@@ -9,6 +9,7 @@ use exposition_workspace::passage::floor_boundary;
 use exposition_workspace::project::Kind;
 use floem::ViewId;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
+use floem::file::FileDialog;
 use floem::kurbo::{Point, Rect, Size, Vec2};
 use floem::prelude::*;
 use floem::ui_events::keyboard::Modifiers;
@@ -17,7 +18,7 @@ use floem::views::editor::Editor;
 use floem::views::editor::command::Command;
 use floem::views::editor::core::command::EditCommand;
 use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
-use floem::views::editor::core::selection::Selection;
+use floem::views::editor::core::selection::{SelRegion, Selection};
 use floem::views::editor::core::xi_rope::Transformer;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::{Styling, WrapMethod};
@@ -26,14 +27,16 @@ use floem::views::editor::visual_line::VLine;
 use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 use serde::{Deserialize, Serialize};
 
+use crate::differences::Differences;
 use crate::file::{OpenFile, SaveState};
 use crate::glow::Glow;
+use crate::past::moment;
 use crate::popup;
 use crate::shell::Shell;
 use crate::source_style::SourceStyle;
 use crate::theme;
 use crate::undo;
-use crate::widgets::{Emphasis, button, icon, keep_caret, maybe};
+use crate::widgets::{Emphasis, button, icon, keep_caret};
 use crate::writing::{self, Writing};
 
 /// A passage in the coordinates of the revision it was found in.
@@ -53,6 +56,15 @@ pub struct Left {
     pub caret: usize,
     pub top: usize,
     pub above: f64,
+}
+
+impl Left {
+    /// The same lines in a text that is another as a whole.
+    pub fn in_other(self, before: &str, after: &str) -> Self {
+        let differences = Differences::all(before, after);
+        let place = |place: usize| differences.place(floor_boundary(before, place));
+        Self { caret: place(self.caret), top: place(self.top), ..self }
+    }
 }
 
 /// An editor goes with its view, and Floem lets go of all that it holds. What
@@ -121,8 +133,7 @@ impl SourceView {
 
     pub fn left(&self) -> Left {
         let Some(editor) = self.editor() else { return self.start.get().unwrap_or_default() };
-        let (top, above) = self.place.top.get().unwrap_or_default();
-        Left { caret: editor.cursor.with_untracked(|cursor| cursor.offset()), top, above }
+        self.place.left(editor.cursor.with_untracked(|cursor| cursor.offset()))
     }
 
     /// Put the caret and the view where they start.
@@ -131,7 +142,7 @@ impl SourceView {
         let caret = |selection| Cursor::new(CursorMode::Insert(selection), None, None);
         if let Some(left) = self.start.take() {
             editor.cursor.set(caret(Selection::caret(floor_boundary(&text, left.caret), CursorAffinity::Forward)));
-            self.place.start_at(floor_boundary(&text, left.top), left.above.max(0.0));
+            self.place.start_at(Left { top: floor_boundary(&text, left.top), above: left.above.max(0.0), ..left });
         }
         if let Some(range) = self.placeholder.take().filter(|range| range.end <= text.len()) {
             editor.cursor.set(caret(Selection::region(range.start, range.end, CursorAffinity::Backward)));
@@ -303,11 +314,19 @@ pub struct Place {
     returning: Cell<bool>,
     /// The place is from before there was an editor.
     is_given: Cell<bool>,
+    /// Text comes from elsewhere just now.
+    is_carried: Cell<bool>,
 }
 
 impl Place {
-    fn start_at(&self, top: usize, above: f64) {
-        self.top.set(Some((top, above)));
+    /// Where the view is, with this caret.
+    pub fn left(&self, caret: usize) -> Left {
+        let (top, above) = self.top.get().unwrap_or_default();
+        Left { caret, top, above }
+    }
+
+    pub fn start_at(&self, left: Left) {
+        self.top.set(Some((left.top, left.above)));
         self.is_given.set(true);
         // Until then nothing else is noted.
         self.returning.set(true);
@@ -317,7 +336,7 @@ impl Place {
         // Floem says so once it has scrolled to the caret, and before it paints.
         let (place, edited) = (self.clone(), editor.clone());
         document.add_on_update(move |update| {
-            let Some((offset, above)) = place.top.get() else { return };
+            let Some((offset, above)) = place.top.get().filter(|_| !place.is_carried.get()) else { return };
             let follow = |at, delta| Transformer::new(delta).transform(at, false);
             place.top.set(Some((update.deltas().fold(offset, follow), above)));
             if shown.try_get_untracked() == Some(true) {
@@ -360,6 +379,30 @@ impl Place {
         self.go_back(editor, 8);
     }
 
+    /// Text comes from elsewhere, and `after` tells where each place of it is then.
+    /// The caret, what is selected and the first line in view stay with their text.
+    pub fn carry(self: &Rc<Self>, editor: &Editor, change: &dyn Fn(), after: &dyn Fn(usize) -> usize) {
+        if !is_there(editor) {
+            return change();
+        }
+        let (mut cursor, top) = (editor.cursor.get_untracked(), self.top.get());
+        self.is_carried.set(true);
+        change();
+        self.is_carried.set(false);
+        self.top.set(top.map(|(offset, above)| (after(offset), above)));
+        if let CursorMode::Insert(selection) = &mut cursor.mode {
+            let mut moved = Selection::new();
+            for region in selection.regions() {
+                moved.add_region(SelRegion::new(after(region.start), after(region.end), region.affinity, None));
+            }
+            *selection = moved;
+            if editor.cursor.with_untracked(|now| now.mode != cursor.mode) {
+                editor.cursor.set(cursor);
+            }
+        }
+        self.hold(editor, || {});
+    }
+
     /// Keep the first line in view where it is after an edit, or move only as
     /// far as the caret needs.
     fn stay(self: &Rc<Self>, editor: &Editor, frames: u32) {
@@ -392,7 +435,7 @@ impl Place {
     }
 
     /// The size comes back within a few frames, and the wrapping with it.
-    fn go_back(self: &Rc<Self>, editor: &Editor, frames: u32) {
+    pub fn go_back(self: &Rc<Self>, editor: &Editor, frames: u32) {
         let returning = self.returning.get() && is_there(editor);
         let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.leave() };
         let view = editor.viewport.get_untracked();
@@ -502,6 +545,8 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
     source.begin(editor.editor());
     let document = file.document();
     source.place.keep(editor.editor().clone(), &document, shown);
+    let (carried, place) = (editor.editor().clone(), source.place.clone());
+    file.on_replace(move |change, after| place.carry(&carried, change, after));
     let styling = move || Rc::new(SourceStyle::new(document.clone(), kind.get_untracked()));
     let (named, place, again) = (editor.editor().clone(), source.place.clone(), styling.clone());
     Effect::new(move |before| {
@@ -573,63 +618,86 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
     })
 }
 
-/// Something else wrote the file, or it could not be written.
+type Choice = (&'static str, fn(&Rc<OpenFile>));
+
+/// Something else wrote the file, it could not be written, or there is text of it
+/// that never was.
 pub fn conflict(file: &Rc<OpenFile>) -> impl IntoView + use<> {
-    let state = file.save_state;
-    let paper = file.clone();
+    let (state, never_saved) = (file.save_state, file.never_saved);
     let trouble = Memo::new(move |_| match state.get() {
         SaveState::Saved | SaveState::Unsaved => None,
         other => Some(other),
     });
-    Stack::new()
+    let (paper, before) = (file.clone(), file.clone());
+    let now = Stack::new()
         .children(move || {
-            let Some(trouble) = trouble.get() else { return Vec::new() };
-            let changed = trouble == SaveState::ChangedOnDisk;
-            let message = match trouble {
-                SaveState::Failed(reason) => format!("Not saved. {reason}"),
-                _ => format!("{} changed on disk. Autosave is paused.", paper.name()),
+            let name = paper.name();
+            let (message, choices): (_, &[Choice]) = match trouble.get() {
+                None | Some(SaveState::Saved | SaveState::Unsaved) => return Vec::new(),
+                Some(SaveState::ChangedOnDisk) => (
+                    format!("{name} changed on disk. Autosave is paused."),
+                    &[
+                        ("Use theirs", |file| file.resolve_disk_change(true)),
+                        ("Keep mine", |file| file.resolve_disk_change(false)),
+                    ],
+                ),
+                Some(SaveState::Missing) => (
+                    format!("{name} is no longer on disk. Autosave is paused."),
+                    &[("Write it again", OpenFile::write_again), ("Save a copy…", choose_copy)],
+                ),
+                Some(SaveState::Failed(reason)) => (format!("Not saved. {reason}"), &[("Try again", OpenFile::save)]),
             };
-            let (theirs, mine, again) = (paper.clone(), paper.clone(), paper.clone());
-            vec![
-                Stack::horizontal()
-                    .children((
-                        icon(icon::WARNING, 16.0, || theme::warning().text),
-                        Label::new(message).style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).text_wrap()),
-                    ))
-                    .children(maybe(changed.then(|| {
-                        button(
-                            None,
-                            || "Use theirs".into(),
-                            Emphasis::Quiet,
-                            || true,
-                            move || theirs.resolve_disk_change(true),
-                        )
-                    })))
-                    .children(maybe(changed.then(|| {
-                        button(
-                            None,
-                            || "Keep mine".into(),
-                            Emphasis::Quiet,
-                            || true,
-                            move || mine.resolve_disk_change(false),
-                        )
-                    })))
-                    .children(maybe(
-                        (!changed).then(|| {
-                            button(None, || "Try again".into(), Emphasis::Quiet, || true, move || again.save())
-                        }),
-                    ))
-                    .style(|s| {
-                        s.width_full()
-                            .gap(10.0)
-                            .padding_horiz(14.0)
-                            .padding_vert(6.0)
-                            .items_center()
-                            .background(theme::warning().plane)
-                            .border_bottom(1.0)
-                            .border_color(theme::warning().border)
-                    }),
-            ]
+            vec![notice(&paper, message, choices)]
         })
-        .style(|s| s.width_full().flex_shrink(0.0))
+        .style(|s| s.width_full());
+    let earlier = Stack::new()
+        .children(move || {
+            let Some(kept) = never_saved.with(|text| text.as_ref().map(|text| text.kept)) else { return Vec::new() };
+            let message = format!("{} has text of {} that was never saved.", before.name(), moment(kept));
+            vec![notice(
+                &before,
+                message,
+                &[("Bring it back", OpenFile::bring_back), ("Discard", OpenFile::discard_never_saved)],
+            )]
+        })
+        .style(|s| s.width_full());
+    Stack::vertical().children((now, earlier)).style(|s| s.width_full().flex_shrink(0.0))
+}
+
+/// A sentence across the pane, and what can be done.
+fn notice(file: &Rc<OpenFile>, message: String, choices: &[Choice]) -> impl IntoView + use<> {
+    let choices = choices.iter().map(|(name, choose)| {
+        let (name, choose, file) = (*name, *choose, file.clone());
+        button(None, move || name.into(), Emphasis::Quiet, || true, move || choose(&file)).into_any()
+    });
+    Stack::horizontal()
+        .children((
+            icon(icon::WARNING, 16.0, || theme::warning().text),
+            Label::new(message).style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).text_wrap()),
+        ))
+        .children(choices.collect::<Vec<_>>())
+        .style(|s| {
+            s.width_full()
+                .gap(10.0)
+                .padding_horiz(14.0)
+                .padding_vert(6.0)
+                .items_center()
+                .background(theme::warning().plane)
+                .border_bottom(1.0)
+                .border_color(theme::warning().border)
+        })
+}
+
+/// Ask where a copy of the text goes.
+fn choose_copy(file: &Rc<OpenFile>) {
+    let (path, file) = (file.path(), file.clone());
+    let mut dialog = FileDialog::new().title("Save a copy").default_name(file.name());
+    if let Some(folder) = path.parent().filter(|folder| folder.is_dir()) {
+        dialog = dialog.force_starting_directory(folder);
+    }
+    dialog.save(move |chosen| {
+        if let Some(path) = chosen.and_then(|chosen| chosen.paths().first().cloned()) {
+            file.save_copy(path);
+        }
+    });
 }

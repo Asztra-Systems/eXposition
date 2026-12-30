@@ -18,7 +18,7 @@ use exposition_workspace::state::State;
 use exposition_workspace::tex::Source;
 use floem::prelude::*;
 
-use crate::file::{LAST_WRITE, OpenError, OpenFile, Saving};
+use crate::file::{LAST_WRITE, OpenError, OpenFile, Report, Saving};
 use crate::reader::is_same;
 use crate::source::SourceView;
 
@@ -29,6 +29,8 @@ type OnWritten = Rc<dyn Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash)>;
 type OnSaving = Rc<dyn Fn(&Path, Saving)>;
 /// An edit of a file: what changed, the text after it, and its revision.
 type OnEdited = Rc<dyn Fn(&Path, &[Splice], &str, u64)>;
+/// What the window has to hear of a file. Returns whether that was seen to.
+pub type OnReport = Rc<dyn Fn(&Rc<OpenFile>, Report) -> bool>;
 
 /// No source that a person writes is as large as this.
 const LARGEST: u64 = 16 << 20;
@@ -46,6 +48,7 @@ pub struct Sources {
     on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
     on_edited: RefCell<Vec<OnEdited>>,
+    on_report: RefCell<Option<OnReport>>,
 }
 
 impl Sources {
@@ -57,6 +60,7 @@ impl Sources {
             on_saving: RefCell::default(),
             on_written: RefCell::default(),
             on_edited: RefCell::default(),
+            on_report: RefCell::default(),
         })
     }
 
@@ -71,6 +75,10 @@ impl Sources {
 
     pub fn on_written(&self, written: impl Fn(&Rc<OpenFile>, u64, Arc<str>, ContentHash) + 'static) {
         self.on_written.replace(Some(Rc::new(written)));
+    }
+
+    pub fn on_report(&self, reported: OnReport) {
+        self.on_report.replace(Some(reported));
     }
 
     /// A path as it is shown here.
@@ -115,6 +123,9 @@ impl Sources {
                 written(&file, revision, text, hash);
             }
         });
+        if let Some(reported) = self.on_report.borrow().clone() {
+            file.on_report(move |file, report| reported(file, report));
+        }
         let source = SourceView::new(file, Kind::of(path));
         let (this, edited) = (Rc::downgrade(&source), self.on_edited.borrow().clone());
         source.file.on_edit(move |splices, after| {
