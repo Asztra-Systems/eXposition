@@ -306,7 +306,7 @@ fn a_tab_can_be_moved_along_the_row_and_is_there_again_next_time() {
     let mut desk = desk.again();
     desk.open(&desk.at("Book"));
     desk.test.control("m");
-    assert_eq!(desk.names(), ["main.tex", "notes.md", "proof.tex"]);
+    assert_eq!(desk.names(), ["main.tex", "notes.md", "proof.tex", "nash.pdf"]);
     assert_eq!(desk.front(), Some(desk.at("Book/notes.md")));
 }
 

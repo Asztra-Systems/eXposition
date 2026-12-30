@@ -22,6 +22,7 @@ use crate::over::Question;
 use crate::panes::OpenDocument;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
+use crate::reader::reference::Reference;
 use crate::restoring::were;
 use crate::session::Session;
 use crate::shell::{Region, Shell};
@@ -179,6 +180,7 @@ impl Shell {
         self.record();
         self.discard(kept);
         self.last_source.take();
+        self.busy.take();
         self.unread.take();
         self.forget_trail();
         Effect::batch(|| {
@@ -260,7 +262,13 @@ impl Shell {
             }
             let front = known.front.as_deref().and_then(|front| known.path(front));
             let front = front.and_then(|front| self.sources.find(&front)).or(source);
-            self.panes.bring_forward(front.map(|front| front.file.number));
+            // While a paper is worked with, nothing else tells which text was the last.
+            self.last_source.replace(front.as_ref().map(|front| front.file.path()));
+            let paper = self.panes.paper_in_use();
+            self.panes.bring_forward(paper.or(front.map(|front| front.file.number)));
+            if let Some(paper) = paper {
+                self.panes.draw(paper);
+            }
         });
         self.track(Some(folder));
         self.look_for_lost_notes(folder);
@@ -275,8 +283,8 @@ impl Shell {
         self.focus(self.main_region());
     }
 
-    /// Open the sources that were open, as they were left. One that is gone, or
-    /// that another window has, is passed over.
+    /// Open the sources and the PDFs that were open, as they were left and where they were. What is gone is passed over,
+    /// and so is a source that another window has. Lean files stay closed, since each would start its server.
     fn bring_back(self: &Rc<Self>, known: &Project, main: Option<&Rc<SourceView>>) {
         if let Some(main) = main.filter(|main| self.sources.find(&main.file.path()).is_none()) {
             self.panes.open(OpenDocument::Source(main.clone()));
@@ -285,14 +293,47 @@ impl Shell {
             let Some(path) = known.path(&tab.path) else { continue };
             if let Some(main) = main.filter(|main| is_same(&main.file.path(), &path)) {
                 main.start_at(tab.left);
-            } else if path.is_file()
-                && Kind::of(&path).is_source()
-                && self.sources.find(&path).is_none()
-                && let Ok(source) = self.sources.open_own(&path)
-            {
-                source.start_at(tab.left);
+            } else if path.is_file() && Kind::of(&path).is_source() && self.sources.find(&path).is_none() {
+                match self.sources.open_own(&path) {
+                    Ok(source) => source.start_at(tab.left),
+                    Err(_) => self.busy.borrow_mut().push((path, tab.left)),
+                }
             }
         }
+        for path in known.work_area.pdfs.iter().filter_map(|name| known.path_anywhere(name)) {
+            if self.document_at(&path).is_none() {
+                self.bring_back_paper(&path);
+            }
+        }
+        let number = |name: &str| Some(self.document_at(&known.path_anywhere(name)?)?.number());
+        let others = self.panes.arrange(&known.work_area.layout, number);
+        // The main document comes first, unless it has the place that it had as the main document.
+        let was_main = known.main.as_deref().and_then(|main| known.path(main));
+        let has_place = |main: &Rc<SourceView>| {
+            !others.contains(&main.file.number) && was_main.is_some_and(|was| is_same(&was, &main.file.path()))
+        };
+        if let Some(main) = main.filter(|main| !has_place(main)) {
+            self.panes.order_sources(|one| !Rc::ptr_eq(one, main));
+        }
+    }
+
+    /// Give a PDF its tab again. Nothing of it is read before it is seen, and nobody waits to hear whether it is there:
+    /// if it is not, the tab goes once that is known.
+    fn bring_back_paper(self: &Rc<Self>, path: &Path) {
+        let paper = Reference::unread(self.scope, self.desk.clone(), path, self.keep());
+        self.host_reference(&paper);
+        self.panes.open(OpenDocument::Reference(paper.clone()));
+        let (shell, number) = (Rc::downgrade(self), paper.number);
+        paper.when_gone(move || {
+            let Some(shell) = shell.upgrade() else { return };
+            let Some(paper) = shell.panes.document(number) else { return };
+            let was_used = Effect::untrack(|| shell.panes.in_use()) == Some(number);
+            shell.panes.give_up(&paper);
+            // What lies over the window gives the keyboard back by itself.
+            if was_used && !shell.is_covered() {
+                shell.keep_keyboard();
+            }
+        });
     }
 
     /// Build the paper from this source from now on.
@@ -551,6 +592,8 @@ impl Shell {
             if let Some(source) = shell.front_source() {
                 shell.last_source.replace(Some(source.file.follow_path()));
             }
+            // One that is opened after all is like any other from then on, and can be closed for good.
+            shell.busy.borrow_mut().retain(|(path, _)| shell.sources.find(path).is_none());
             let count = shell.recording.get() + 1;
             shell.recording.set(count);
             Timer::after(Duration::from_millis(800), move || {
@@ -569,16 +612,18 @@ impl Shell {
         let name = |path: &Path| project::relative(&folder, path);
         let main = self.session.get_untracked().map(|session| session.paper.path());
         let last = self.last_source.borrow().clone();
-        let tabs = self.panes.sources_by_tab();
+        let tabs = self.panes.sources_by_tab().into_iter().map(|one| (one.file.path(), one.left()));
+        let tabs = tabs.chain(self.busy.borrow().clone());
         self.projects.keep(Project {
             main: main
                 .clone()
                 .or_else(|| self.vanished.get_untracked())
                 .or_else(|| self.unread.borrow().clone())
                 .map(|main| name(&main)),
-            tabs: tabs.iter().map(|one| Tab { path: name(&one.file.path()), left: one.left() }).collect(),
+            tabs: tabs.map(|(path, left)| Tab { path: name(&path), left }).collect(),
             front: last.filter(|last| main.as_ref() != Some(last)).map(|last| name(&last)),
             open: self.tree.open_folders().iter().map(|path| name(path)).collect(),
+            work_area: self.panes.write(|path| name(path)),
             folder,
         });
     }

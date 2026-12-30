@@ -179,11 +179,14 @@ impl TabHost for Tabs {
                 Stack::new().children(lean_editor::view(lean, shown, open_menu)).style(|s| s.size_full()).into_any()
             }
             OpenDocument::Reference(reference) => {
-                let (visible, waits, stage) = (reference.reader.visible, reference.waits, shell.desk.stage);
+                let (paper, stage) = (reference.clone(), shell.desk.stage);
                 Effect::new(move |_| {
                     let (is_shown, is_drawn) = (shown.get(), panes.is_drawn(tab));
-                    visible.set(is_shown && is_drawn);
-                    waits.set(is_shown && !is_drawn);
+                    paper.reader.visible.set(is_shown && is_drawn);
+                    paper.waits.set(is_shown && !is_drawn);
+                    if is_shown && is_drawn {
+                        Effect::untrack(|| paper.come_into_view());
+                    }
                 });
                 let reader = Rc::downgrade(&reference.reader);
                 // What fills the screen is what is worked with.

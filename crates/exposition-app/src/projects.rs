@@ -4,6 +4,10 @@
 //! They are kept in one small file of this user, never in the projects. Nothing
 //! in it is needed to open one. The pages keep their place in `reading.json` and
 //! the panes theirs in `preferences.json`.
+//!
+//! Where the tabs were, and which PDFs were among them, is in the same file but not
+//! in the projects there. A version that knows nothing of it reads all else as it
+//! always did, and leaves this alone when it writes.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +22,9 @@ use crate::source::Left;
 /// The projects used longest ago are forgotten beyond this many.
 const KEPT: usize = 100;
 
+/// Where the file has the work areas, each with the folder of its project.
+const WORK_AREAS: &str = "work_areas";
+
 /// Everything but the folder is a path below it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,6 +35,30 @@ pub struct Project {
     /// The source in front, if it is not the main document.
     pub front: Option<String>,
     pub open: Vec<String>,
+    /// Kept beside the projects and not in them.
+    #[serde(skip)]
+    pub work_area: WorkArea,
+}
+
+/// The PDFs that were open, and where all of the tabs were.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WorkArea {
+    /// Paths below the folder. A PDF from elsewhere has its whole path.
+    pub pdfs: Vec<String>,
+    /// What [`Dock::write`](xvc_core::Dock::write) makes of it. The names in it are the paths of the sources and
+    /// the PDFs as they are kept beside it.
+    pub layout: String,
+}
+
+impl WorkArea {
+    /// What can be made out of it. If the layout makes no sense, the PDFs are still known.
+    fn read(kept: &Value) -> Self {
+        let pdfs = kept.get("pdfs").and_then(Value::as_array).into_iter().flatten();
+        Self {
+            pdfs: pdfs.filter_map(Value::as_str).map(String::from).collect(),
+            layout: kept.get("layout").and_then(Value::as_str).unwrap_or_default().into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -42,6 +73,12 @@ impl Project {
     pub fn path(&self, below: &str) -> Option<PathBuf> {
         let path = self.folder.join(below);
         (!below.is_empty() && project::is_within(&self.folder, &path)).then_some(path)
+    }
+
+    /// The same for a file that may be elsewhere.
+    pub fn path_anywhere(&self, name: &str) -> Option<PathBuf> {
+        // It is shown as the system writes it.
+        (!name.is_empty()).then(|| self.folder.join(name).components().collect())
     }
 }
 
@@ -63,7 +100,9 @@ impl Projects {
     fn projects(all: &Map<String, Value>) -> Vec<Project> {
         let projects = all.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
         let read = projects.into_iter().filter_map(|one| serde_json::from_value::<Project>(one).ok());
-        read.filter(|one| one.folder.is_absolute()).collect()
+        let work_area = |of: &Project| all.get(WORK_AREAS)?.get(of.folder.to_str()?).map(WorkArea::read);
+        let whole = |one| Project { work_area: work_area(&one).unwrap_or_default(), ..one };
+        read.filter(|one| one.folder.is_absolute()).map(whole).collect()
     }
 
     /// Another window may have written since, so the file is read again first.
@@ -73,10 +112,15 @@ impl Projects {
         let mut projects = before.clone();
         change(&mut projects);
         projects.drain(..projects.len().saturating_sub(KEPT));
-        if projects != before
-            && let Ok(projects) = serde_json::to_value(projects)
-        {
+        if projects == before {
+            return;
+        }
+        let is_kept = |one: &&Project| one.work_area != WorkArea::default();
+        let work_area = |of: &Project| Some((of.folder.to_str()?.into(), serde_json::to_value(&of.work_area).ok()?));
+        let work_areas: Map<String, Value> = projects.iter().filter(is_kept).filter_map(work_area).collect();
+        if let Ok(projects) = serde_json::to_value(projects) {
             all.insert("projects".into(), projects);
+            all.insert(WORK_AREAS.into(), Value::Object(work_areas));
             self.kept.write(&all);
         }
     }
@@ -198,6 +242,28 @@ mod tests {
         assert_eq!(projects.find(&folder("two")), None, "what was forgotten does not come back by itself");
         projects.moved(&folder("three"), &folder("elsewhere"));
         assert!(projects.find(&folder("three")).is_none() && projects.find(&folder("elsewhere")).is_some());
+    }
+
+    #[test]
+    fn a_work_area_goes_where_its_project_goes() {
+        let state = tempfile::tempdir().unwrap();
+        let folder = |name: &str| state.path().join("papers").join(name);
+        let projects = Projects::in_folder(state.path());
+        let elsewhere = state.path().join("nash.pdf");
+        for name in ["one", "two"] {
+            projects.opened(&folder(name));
+            let pdfs = vec!["b/tao.pdf".into(), project::relative(&folder(name), &elsewhere)];
+            let work_area = WorkArea { pdfs, layout: format!("tabs 1 0 used\n{name}.tex\n") };
+            projects.keep(Project { folder: folder(name), work_area, ..Project::default() });
+        }
+        projects.moved(&folder("one"), &folder("three"));
+        projects.forget(&folder("two"));
+        projects.opened(&folder("two"));
+        let three = projects.find(&folder("three")).unwrap();
+        assert_eq!(three.work_area.layout, "tabs 1 0 used\none.tex\n");
+        let pdfs: Vec<_> = three.work_area.pdfs.iter().map(|name| three.path_anywhere(name).unwrap()).collect();
+        assert_eq!(pdfs, [folder("three").join("b").join("tao.pdf"), elsewhere]);
+        assert_eq!(projects.find(&folder("two")).unwrap().work_area, WorkArea::default(), "it was forgotten");
     }
 
     #[test]

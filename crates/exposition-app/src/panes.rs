@@ -5,7 +5,7 @@
 //! of them, so that what is open and what has a tab is always the same, and nothing is forgotten that has to be told
 //! of it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use floem::kurbo::Size;
@@ -16,6 +16,7 @@ use xvc_core::{Dock, Group, GroupKey, Layout, Rules, Target};
 use crate::file::OpenFile;
 use crate::layout::Arrangement;
 use crate::lean::LeanFile;
+use crate::projects::WorkArea;
 use crate::reader::reference::Reference;
 use crate::source::SourceView;
 
@@ -183,6 +184,13 @@ impl Panes {
     /// is one as long as anything is open.
     pub fn in_use(&self) -> Option<u64> {
         self.dock.current.get()
+    }
+
+    /// The same if it is a PDF.
+    pub fn paper_in_use(&self) -> Option<u64> {
+        // Not from what follows the tabs, which may not have done so yet.
+        let number = self.dock.layout.with_untracked(|layout| layout.in_use().front)?;
+        self.references.with_untracked(|all| all.iter().any(|one| one.number == number)).then_some(number)
     }
 
     /// Whether this document is in front of its group, also while something lies over all of them.
@@ -385,6 +393,42 @@ impl Panes {
             self.drawn.update(|drawn| drawn.iter_mut().filter(|one| **one == before).for_each(|one| *one = number));
             self.dock.swap(before, number);
         });
+    }
+
+    /// Write down where the tabs are, and which of them are PDFs. `name` says what a path is called there. Lean files are
+    /// left out.
+    pub fn write(&self, name: impl Fn(&Path) -> String) -> WorkArea {
+        let paper =
+            |tab| if let Some(OpenDocument::Reference(paper)) = self.document(tab) { Some(paper) } else { None };
+        let tabs = self.dock.layout.with_untracked(Layout::tabs);
+        let layout = self.dock.write(|tab| {
+            let path = match self.document(tab)? {
+                OpenDocument::Source(source) => source.file.path(),
+                OpenDocument::Reference(paper) => paper.path.clone(),
+                OpenDocument::Lean(_) => return None,
+            };
+            // Each has a line of its own.
+            Some(name(&path)).filter(|name| !name.contains(['\n', '\r']))
+        });
+        WorkArea { pdfs: tabs.into_iter().filter_map(paper).map(|paper| name(&paper.path)).collect(), layout }
+    }
+
+    /// Arrange what is open as it was written down. `known` finds the number of a document by its name in the text. If
+    /// the text makes no sense, everything stays where it is. Returns what is not in the text, and is where a new one
+    /// would be.
+    pub fn arrange(&self, text: &str, known: impl FnMut(&str) -> Option<u64>) -> Vec<u64> {
+        let mut others = self.dock.layout.with_untracked(Layout::tabs);
+        Effect::batch(|| {
+            if !self.dock.read(text, known) {
+                return others.clear();
+            }
+            others.retain(|tab| self.dock.layout.with_untracked(|layout| layout.group_of(*tab).is_none()));
+            for tab in &others {
+                let document = self.document(*tab).expect("a document that is open");
+                self.dock.add(*tab, self.place_for(document.kind()), false);
+            }
+        });
+        others
     }
 
     /// Put the sources in this order, in the places that they have among the other tabs of their groups. Those that are

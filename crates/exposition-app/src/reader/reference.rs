@@ -3,6 +3,7 @@
 //! Only this one file is read, and nothing is written to it or beside it.
 
 use std::cell::Cell;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,10 +41,19 @@ pub struct Reference {
     stamp: Cell<Option<Stamp>>,
     /// Counts the times it was read. A late one is dropped.
     loads: Cell<u64>,
+    /// It is being read just now.
+    is_reading: Cell<bool>,
 }
 
 impl Reference {
     pub fn open(scope: Scope, desk: Desk, path: &Path, keep: Keep) -> Rc<Self> {
+        let reference = Self::unread(scope, desk, path, keep);
+        reference.load();
+        reference
+    }
+
+    /// One whose file is not read before its pages can be seen.
+    pub fn unread(scope: Scope, desk: Desk, path: &Path, keep: Keep) -> Rc<Self> {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let reference = Rc::new(Self {
             number: xvc_core::next_id(),
@@ -55,10 +65,34 @@ impl Reference {
             trouble: scope.create_rw_signal(None),
             stamp: Cell::new(None),
             loads: Cell::new(0),
+            is_reading: Cell::new(false),
         });
         reference.reader.keep_marks(keep);
-        reference.load();
         reference
+    }
+
+    /// Its pages can be seen, so read the file unless that was begun before.
+    pub fn come_into_view(self: &Rc<Self>) {
+        if self.loads.get() == 0 {
+            self.load();
+        }
+    }
+
+    /// Call `gone` if there is no such file any more. That is found out on a thread, since a drive that is not there
+    /// can take long to say so.
+    pub fn when_gone(&self, gone: impl FnOnce() + 'static) {
+        let path = self.path.clone();
+        let tell = self.reader.scope.create_sender(move |is_gone| {
+            if is_gone {
+                gone();
+            }
+        });
+        std::thread::spawn(move || {
+            tell(match std::fs::metadata(path) {
+                Ok(data) => !data.is_file(),
+                Err(error) => error.kind() == ErrorKind::NotFound,
+            });
+        });
     }
 
     /// Give the keyboard to the pages, or to what brings them.
@@ -75,11 +109,20 @@ impl Reference {
         self.reader.close();
     }
 
-    /// Look whether the file seems to be another one than was read, and read it then.
+    /// Look whether the file seems to be another one than was read, and read it then. The window does not wait for that
+    /// either.
     pub fn look(self: &Rc<Self>) {
-        if self.stamp.get() != stamp(&self.path) && self.path.is_file() {
-            self.load();
+        let (load, known, path) = (self.loads.get(), self.stamp.get(), self.path.clone());
+        if load == 0 || self.is_reading.get() {
+            return;
         }
+        let this = self.clone();
+        let tell = self.reader.scope.create_sender(move |is_another| {
+            if is_another && this.loads.get() == load {
+                this.load();
+            }
+        });
+        std::thread::spawn(move || tell(stamp(&path) != known && path.is_file()));
     }
 
     /// Read the file. All of it is read each time: a file can be replaced by one of the
@@ -90,11 +133,13 @@ impl Reference {
         let (this, path) = (self.clone(), self.path.clone());
         let load = self.loads.get() + 1;
         self.loads.set(load);
+        self.is_reading.set(true);
         let known = self.reader.shown.with_untracked(|shown| Some(shown.as_ref()?.document.fingerprint.clone()));
         let read = self.reader.scope.create_sender(move |(now, result): (_, Result<Option<Arc<Document>>, String>)| {
             if this.loads.get() != load {
                 return;
             }
+            this.is_reading.set(false);
             match result {
                 Ok(document) => {
                     this.stamp.set(now);

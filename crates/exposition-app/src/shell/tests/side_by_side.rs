@@ -26,7 +26,7 @@ impl Desk {
     }
 
     /// The tabs of each group in their order, with the one in front in brackets.
-    fn groups(&self) -> Vec<String> {
+    pub(super) fn groups(&self) -> Vec<String> {
         let groups: Vec<_> =
             self.test.shell.panes.dock.layout.with_untracked(|layout| {
                 layout.groups().into_iter().map(|one| (one.tabs.clone(), one.front)).collect()
@@ -40,7 +40,7 @@ impl Desk {
     }
 
     /// Where the group of a tab is in the window.
-    fn pane(&self, name: &str) -> Rect {
+    pub(super) fn pane(&self, name: &str) -> Rect {
         let (dock, tab) = (self.test.shell.panes.dock, self.number(name));
         let key = dock.layout.with_untracked(|layout| layout.group_of(tab).unwrap().key);
         let origin = dock.work.get_untracked().unwrap().visual_rect().origin().to_vec2();
@@ -48,7 +48,7 @@ impl Desk {
     }
 
     /// Pull a tab so far to one side of what this one shows that it gets a group of its own there.
-    fn split(&mut self, name: &str, beside: &str, side: Side) {
+    pub(super) fn split(&mut self, name: &str, beside: &str, side: Side) {
         let pane = self.pane(beside);
         let (width, height) = (pane.width() * 0.4, pane.height() * 0.4);
         let by = match side {
@@ -62,7 +62,7 @@ impl Desk {
     }
 
     /// Press on what a document shows.
-    fn press_in(&mut self, name: &str) {
+    pub(super) fn press_in(&mut self, name: &str) {
         self.click(self.pane(name).center());
     }
 
@@ -72,7 +72,7 @@ impl Desk {
     }
 
     /// What is worked with.
-    fn used(&self) -> String {
+    pub(super) fn used(&self) -> String {
         self.name_of(self.test.shell.panes.dock.current.get_untracked().unwrap())
     }
 
@@ -91,12 +91,12 @@ impl Desk {
         card.map(|card| String::from(&card.text.text())).unwrap_or_default()
     }
 
-    fn reader(&self, name: &str) -> Rc<Reader> {
+    pub(super) fn reader(&self, name: &str) -> Rc<Reader> {
         let papers = self.test.shell.references.get_untracked();
         papers.iter().find(|one| one.name == name).unwrap().reader.clone()
     }
 
-    fn drawn(&self) -> Vec<String> {
+    pub(super) fn drawn(&self) -> Vec<String> {
         let papers = self.test.shell.references.get_untracked();
         let is_drawn = |one: &&Rc<Reference>| one.reader.visible.get_untracked();
         papers.iter().filter(is_drawn).map(|one| one.name.clone()).collect()
@@ -108,7 +108,7 @@ impl Desk {
 }
 
 /// A chapter with Lean behind it, and a paper beside them.
-fn beside() -> Desk {
+pub(super) fn beside() -> Desk {
     let mut desk = mixed();
     desk.split("nash.pdf", "proof.tex", Side::Right);
     assert_eq!(desk.groups(), ["main.tex [proof.tex] One.lean", "[nash.pdf]"]);

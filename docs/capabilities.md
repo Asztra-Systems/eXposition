@@ -270,6 +270,10 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 | Hide and show files, Lemma, typeset paper and InfoView in any order, with something always left | Test for every order of four steps, driven |
 | Pull a tab to another place in the row, where it is again when the project is opened next time | Test |
 | Put documents beside each other by pulling a tab to a side or by its menu, and into one row again with **Reset Layout** | Test |
+| Open a project again with the same texts and PDFs beside each other, each with the room it had, the caret and the page, and the paper in front that was read last | Test |
+| Leave out files that are gone without a word and without waiting, start no Lean, and keep a text in the record that another window has | Test, also with a drive letter that is not there. A network drive that takes long to answer was not tried |
+| Use the same data folder with the version before: it finds its main document, texts, carets and folders, and what it does not know is still there afterwards | Test, with the way in which that version reads and writes |
+| Bring back every text and PDF, in one row, if what is kept about their places is damaged | Test |
 | Move a PDF with a half-written note to another place: same note, same caret, same undo | Test |
 | Go to the next tab and to the document beside with the keys | Test |
 | Type only into the document that was clicked, and go on after a gap between two was dragged: in the text, the search or to Lemma | Test |
@@ -692,7 +696,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - A scanned page has no text to search or select. There is no text recognition.
 - PDFs with a password cannot be opened.
 - Links to other documents and to websites do nothing, on purpose.
-- Open PDFs are not opened again with a project, but each remembers its place.
+- A PDF that was opened without a project is not opened again by itself, but it remembers its place.
 - A PDF is held in memory as a whole while it is open.
 - Animation, sound, video and scripts in a PDF are ignored.
 
@@ -740,7 +744,9 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 **Interface**
 - Settings are the theme and the text size. The theme does not follow Windows.
 - Files are moved with the menu, not by dragging, and one at a time. There is no undo for it, but deleted files can be restored from the Recycle Bin.
-- After a project was moved and found again with **Locate…**, its tabs come back, but its layout and its place on the pages start anew.
+- After a project was moved and found again with **Locate…**, its tabs come back where they were, but which parts of the window are shown, and the place on the pages, start anew.
+- Open Lean files are not opened again with a project.
+- A text that another window had when the project was opened comes back the next time among the other texts, not in the place that it had.
 - The files are always on the left and the typeset paper on the right. Parts cannot be moved elsewhere or into windows of their own.
 - Shortcuts cannot be changed.
 - Two windows share the preferences. What was changed last counts at the next start.

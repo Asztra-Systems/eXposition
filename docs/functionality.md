@@ -31,7 +31,13 @@ Opening other files does not change the main document. LaTeX runs in the folder 
 
 ### Coming back
 
-A project opens again with its main document, its source tabs in their order, the caret in each, the folders that were open in the list, the layout and the place on the pages. Files that are gone are left out. PDFs and Lean files are not opened again, and neither is what you had not sent to Lemma. The undo history is not kept.
+A project opens again as you left it: with its main document, its other texts and its PDFs, each in its place [beside the others](#beside-each-other), with the caret in each text, the page in each PDF, the folders that were open in the list, and the layout. If you were reading a PDF, it is in front again. A PDF is not read from the disk before you see it.
+
+- **What is gone** is left out without a word, except the main document. eXposition does not wait for a drive that does not answer: the tab of the PDF is there, and goes once it is known that the file is gone.
+- **A text that another window has** is left out for now. It is open again the next time, with its caret.
+- **Lean files** are not opened again, since each would start Lean. A row that had nothing else does not come back.
+
+What you had not sent to Lemma does not come back, and neither does the undo history.
 
 ## The window
 
@@ -103,12 +109,14 @@ Pull a tab to the left, right, upper or lower side of what is shown, and let go.
 
 - **For each paper:** which parts are shown, how large they are, and where InfoView is. Two papers with the same file name are kept apart. A new paper starts with the usual arrangement. Lean files without a paper share one.
 - **For the application:** the theme, the text size, and the window's place, size and whether it was maximized. It never opens minimized, in full screen or where no monitor can show it.
-- **For each project:** see [Coming back](#coming-back).
-- **Not remembered:** open PDFs and Lean files, and which tabs were beside each other. The tabs come back in one row.
+- **For each project:** what is open, what stands beside what, and how much room each has. See [Coming back](#coming-back).
+- **Not remembered:** open Lean files.
 
 **View**, then **Reset Layout**, gives the paper in front the usual arrangement, puts all tabs into one row and leaves everything else alone. **Restore appearance defaults** in Settings is for the theme and the text size.
 
 The layouts and settings are in `preferences.json` in your data folder, the projects in `projects.json`. If a part of it makes no sense, that part starts anew. If a whole file is damaged, it is kept beside the new one as `preferences.damaged-1.json`, and the window says so once. If it cannot be written, everything else goes on.
+
+If it is unclear where the tabs were, the texts and PDFs come back in one row. An earlier version of eXposition can use the same data folder. It finds the main document, the texts with their carets and the open folders, opens no PDFs, and leaves alone what it does not know. What you opened or closed there is open or closed here.
 
 ### Settings
 

@@ -41,7 +41,7 @@ use crate::projects::{Project, Projects};
 use crate::reader::reference::Reference;
 use crate::reader::{Desk, Views, is_same};
 use crate::session::Session;
-use crate::source::SourceView;
+use crate::source::{Left, SourceView};
 use crate::sources::Sources;
 use crate::theme;
 use crate::tracking::Tracking;
@@ -98,6 +98,9 @@ pub struct Shell {
     pub last_source: RefCell<Option<PathBuf>>,
     /// The main document that was chosen, when it could not be read.
     pub unread: RefCell<Option<PathBuf>>,
+    /// Sources that were open last time and are there, but could not be opened with the project. Another window may
+    /// have them. They stay in the record as they were left.
+    pub busy: RefCell<Vec<(PathBuf, Left)>>,
     pub recording: Cell<u64>,
     pub tracking: Tracking,
     /// The versions of the project, while they are looked at.
@@ -161,6 +164,7 @@ impl Shell {
             missing: scope.create_rw_signal(Vec::new()),
             last_source: RefCell::default(),
             unread: RefCell::default(),
+            busy: RefCell::default(),
             recording: Cell::default(),
             tracking: Tracking::default(),
             past: scope.create_rw_signal(None),

@@ -111,7 +111,7 @@ impl Desk {
     }
 
     /// The same, with something done to the folder of the state before.
-    fn again_after(self, meanwhile: impl FnOnce(&Path)) -> Self {
+    pub fn again_after(self, meanwhile: impl FnOnce(&Path)) -> Self {
         assert!(self.test.shell.may_close());
         self.anew(meanwhile)
     }
