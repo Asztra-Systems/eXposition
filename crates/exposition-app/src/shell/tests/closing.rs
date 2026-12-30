@@ -7,6 +7,7 @@ use super::projects::{Desk, desk, patiently};
 use super::*;
 use crate::conversation::Passage;
 use crate::file::SaveState;
+use crate::opening::Wanted;
 use crate::over::Question;
 use crate::restoring::Phase;
 
@@ -324,6 +325,48 @@ fn leaving_a_project_asks_once_about_all_of_it() {
     assert_eq!(desk.test.shell.folder.get_untracked(), Some(other));
     assert!(desk.asked().is_none() && desk.test.draft().is_empty());
     assert_eq!(block.on_disk(), "A closed proof.\n");
+}
+
+#[test]
+fn nothing_is_discarded_unless_the_project_is_left() {
+    let (mut desk, block) = blocked();
+    let (book, other, elsewhere) = (desk.at("Book"), desk.book("Other"), desk.at("Elsewhere"));
+    let is_discarded = |desk: &Desk| !desk.test.shell.discarded.borrow().is_empty();
+    desk.open(&other);
+    // By the time of the answer it cannot be opened.
+    fs::rename(&other, &elsewhere).unwrap();
+    desk.discard();
+    desk.test.settle();
+    assert!(desk.asked().is_none() && desk.test.shell.trouble.with_untracked(Option::is_some));
+    assert_eq!(desk.test.shell.folder.get_untracked(), Some(book));
+    assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
+    assert!(!is_discarded(&desk), "it is still open");
+
+    fs::rename(&elsewhere, &other).unwrap();
+    desk.open(&other);
+    desk.discard();
+    desk.test.settle();
+    assert_eq!(desk.test.shell.folder.get_untracked(), Some(other));
+    assert_eq!(*desk.test.shell.discarded.borrow(), [desk.at(CHAPTER)]);
+    assert_eq!(block.on_disk(), "A closed proof.\n");
+}
+
+#[test]
+fn a_file_that_comes_along_is_not_discarded() {
+    let mut desk = book();
+    desk.open(&desk.at(NOTES));
+    for path in [CHAPTER, NOTES] {
+        fs::write(desk.at(path), "Theirs.\n").unwrap();
+        file(&desk, path).write_in(&[(0..0, "Mine. ".into())]);
+    }
+    let folder = desk.at("Book/closed");
+    desk.test.shell.enter(&folder, Wanted { main: Some(desk.at(CHAPTER)), ..Wanted::default() });
+    desk.test.settle();
+    desk.discard();
+    desk.test.settle();
+    assert_eq!(desk.test.shell.folder.get_untracked(), Some(folder));
+    assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
+    assert_eq!(*desk.test.shell.discarded.borrow(), [desk.at(NOTES)]);
 }
 
 #[test]

@@ -15,6 +15,7 @@ use crate::link;
 use crate::menu::Act;
 use crate::over::{Over, Question};
 use crate::reader::reference::Reference;
+use crate::source::SourceView;
 use crate::sources::Sources;
 
 /// How what is open goes away.
@@ -42,7 +43,7 @@ impl Way {
 /// What is lost if what is open goes away now. It is kept as it was when it was looked at: who gives that up has not
 /// given up what is typed later.
 #[derive(Default)]
-struct Losses {
+pub(super) struct Losses {
     /// The files that cannot be saved, with their revisions.
     files: Vec<(Rc<OpenFile>, u64)>,
     /// The papers with a note that cannot be saved, and its text.
@@ -147,14 +148,16 @@ impl Shell {
         }
         match way {
             Way::Window => {
-                self.discard(&losses);
+                self.given_up.replace(losses);
                 self.wind_up();
                 Window::current().close();
             }
             Way::Application => self.end_with_lemma(losses),
             Way::Project(next) => {
-                self.discard(&losses);
+                self.given_up.replace(losses);
                 next(self);
+                // The next one may not open. Then this one stays, and all of it with it.
+                self.given_up.take();
             }
         }
     }
@@ -176,7 +179,7 @@ impl Shell {
             let losses = shell.losses();
             let is_held = shell.is_held_open();
             if !is_held && losses.are_within(&given_up) {
-                shell.discard(&losses);
+                shell.given_up.replace(losses);
                 shell.wind_up();
                 return Application::quit();
             }
@@ -253,10 +256,14 @@ impl Shell {
         self.ask(question.or(label, move |shell| shell.go(way.clone(), &losses)));
     }
 
-    /// The researcher gave these up. Whatever a file has to know of that, it is told here.
-    fn discard(&self, losses: &Losses) {
-        for (file, _) in &losses.files {
+    /// What was given up goes now. Whatever a file has to know of that, it is told here, before it is closed. One that
+    /// is `kept` goes on in the next project as it is.
+    pub fn discard(&self, kept: Option<&Rc<SourceView>>) {
+        let is_kept = |file: &Rc<OpenFile>| kept.is_some_and(|kept| Rc::ptr_eq(&kept.file, file));
+        for (file, _) in self.given_up.take().files.iter().filter(|(file, _)| !is_kept(file)) {
             trace("discarded", &file.document_id);
+            #[cfg(test)]
+            self.discarded.borrow_mut().push(file.path());
         }
     }
 
@@ -269,6 +276,7 @@ impl Shell {
 
     /// End what goes with the window.
     pub(super) fn wind_up(&self) {
+        self.discard(None);
         self.end_stretch();
         self.lean.stop();
         self.retire_servers();

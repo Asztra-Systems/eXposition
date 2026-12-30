@@ -14,6 +14,7 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Before closing, quitting or leaving a project, name in one question every file, PDF with a note and message to Lemma that would be lost | Test |
 | Discard nothing on a second or third request to close, or on a double-click on the button | Test |
 | Save what can be saved by the time of the answer, and ask again about what was not named, also about what was typed while Lemma ended | Test |
+| When the next project cannot be opened after all, or a file goes along to it, discard nothing that stays open | Test |
 | Keep the window open while a restore writes files, or while a form is open and something else is not saved | Test |
 | Build with pdfLaTeX, XeLaTeX or LuaLaTeX and show the pages | Test, driven |
 | Keep the last good pages when a build fails, and list the errors | Test, driven |

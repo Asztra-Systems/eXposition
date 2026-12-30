@@ -187,6 +187,7 @@ impl Shell {
         self.end_stretch();
         self.save_places();
         self.record();
+        self.discard(kept);
         self.last_source.take();
         self.unread.take();
         self.forget_trail();
