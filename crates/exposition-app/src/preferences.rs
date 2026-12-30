@@ -4,8 +4,6 @@
 //! Nothing here is needed to open or to save a paper. What cannot be read gets
 //! its usual value, and what cannot be written is let go.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use floem::kurbo::Rect;
@@ -13,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::kept::Kept;
 use crate::layout::Arrangement;
 use crate::reader::is_same;
 use crate::theme::{Appearance, CODE_SIZE};
@@ -92,34 +91,24 @@ struct PaperLayout {
 }
 
 pub struct Preferences {
-    file: PathBuf,
+    pub kept: Kept,
 }
 
 impl Preferences {
     pub fn in_folder(folder: &Path) -> Self {
-        Self { file: folder.join("preferences.json") }
-    }
-
-    /// Everything in the file. `None` if there is one that cannot be read now.
-    fn all(&self) -> Option<Map<String, Value>> {
-        match fs::read(&self.file) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_default()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Some(Map::new()),
-            Err(_) => None,
-        }
+        Self { kept: Kept::new(folder.join("preferences.json")) }
     }
 
     fn part<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
-        serde_json::from_value(self.all()?.remove(name)?).ok()
+        serde_json::from_value(self.kept.read::<Map<String, Value>>()?.remove(name)?).ok()
     }
 
     /// Another window may have written since, so only this part changes.
     fn set(&self, name: &str, part: impl Serialize) {
-        let (Some(mut all), Ok(part)) = (self.all(), serde_json::to_value(part)) else { return };
+        let all: Option<Map<String, Value>> = self.kept.read();
+        let (Some(mut all), Ok(part)) = (all, serde_json::to_value(part)) else { return };
         all.insert(name.to_owned(), part);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&all) {
-            replace(&self.file, &bytes);
-        }
+        self.kept.write(&all);
     }
 
     pub fn look(&self) -> Look {
@@ -180,16 +169,10 @@ impl Preferences {
     }
 }
 
-/// Write a whole file at once, or leave the old one.
-pub fn replace(file: &Path, bytes: &[u8]) {
-    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-    if fs::write(&draft, bytes).is_err() || fs::rename(&draft, file).is_err() {
-        let _ = fs::remove_file(&draft);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

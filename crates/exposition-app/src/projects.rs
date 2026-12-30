@@ -5,15 +5,13 @@
 //! in it is needed to open one. The pages keep their place in `reading.json` and
 //! the panes theirs in `preferences.json`.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use exposition_workspace::project::{self, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::preferences::replace;
+use crate::kept::Kept;
 use crate::reader::is_same;
 use crate::source::Left;
 
@@ -48,21 +46,17 @@ impl Project {
 }
 
 pub struct Projects {
-    file: PathBuf,
+    pub kept: Kept,
 }
 
 impl Projects {
     pub fn in_folder(folder: &Path) -> Self {
-        Self { file: folder.join("projects.json") }
+        Self { kept: Kept::new(folder.join("projects.json")) }
     }
 
     /// Everything in the file. `None` if there is one that cannot be read now.
     fn all(&self) -> Option<Map<String, Value>> {
-        match fs::read(&self.file) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_default()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Some(Map::new()),
-            Err(_) => None,
-        }
+        self.kept.read()
     }
 
     /// The latest last. One that cannot be read is left out.
@@ -83,13 +77,7 @@ impl Projects {
             && let Ok(projects) = serde_json::to_value(projects)
         {
             all.insert("projects".into(), projects);
-            self.write(&all);
-        }
-    }
-
-    fn write(&self, all: &Map<String, Value>) {
-        if let Ok(bytes) = serde_json::to_vec_pretty(all) {
-            replace(&self.file, &bytes);
+            self.kept.write(&all);
         }
     }
 
@@ -152,7 +140,7 @@ impl Projects {
     pub fn set_place_for_papers(&self, place: &Path) {
         let Some(mut all) = self.all() else { return };
         all.insert("papers_in".into(), Value::String(place.to_string_lossy().into_owned()));
-        self.write(&all);
+        self.kept.write(&all);
     }
 
     /// What the last new paper was written in.
@@ -165,12 +153,14 @@ impl Projects {
         let Some(mut all) = self.all() else { return };
         let name = if language == Kind::Typst { "typst" } else { "latex" };
         all.insert("papers_as".into(), Value::String(name.into()));
-        self.write(&all);
+        self.kept.write(&all);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

@@ -106,11 +106,17 @@ impl Desk {
 
     /// Another window with the same state, as after coming back.
     pub fn again(self) -> Self {
+        self.again_after(|_| ())
+    }
+
+    /// The same, with something done to the folder of the state before.
+    fn again_after(self, meanwhile: impl FnOnce(&Path)) -> Self {
         let Test { window: open, shell, folder, .. } = self.test;
         assert!(shell.may_close());
         shell.sources.close_all_but(None);
         let state = shell.state.clone();
         drop((open, shell));
+        meanwhile(&folder.path().join("state"));
         Self { test: without_reports(window(folder, state, None)) }
     }
 }
@@ -135,6 +141,27 @@ fn a_chapter_is_edited_on_its_own_and_built_with_its_paper() {
     // Undo is about the text in front and no other.
     desk.test.control("z");
     assert_eq!(desk.test.shell.sources.find(&book.join("open/proof.tex")).unwrap().file.text(), "Not An open proof.\n");
+}
+
+#[test]
+fn a_damaged_record_is_kept_and_the_window_says_so_once() {
+    let mut desk = desk();
+    let book = desk.book("Book");
+    desk.open(&book);
+    let mut desk = desk.again_after(|state| {
+        for name in ["projects.json", "preferences.json"] {
+            fs::write(state.join(name), "{\"look\": ").unwrap();
+        }
+    });
+    let said = desk.trouble();
+    assert!(said.contains("preferences.damaged-1.json and projects.damaged-1.json were damaged"), "{said}");
+    for name in ["projects", "preferences"] {
+        let kept = desk.test.folder.path().join("state").join(format!("{name}.damaged-1.json"));
+        assert_eq!(fs::read_to_string(kept).unwrap(), "{\"look\": ");
+    }
+    desk.open(&book);
+    assert_eq!(desk.tabs(), ["main.tex"], "everything works all the same");
+    assert_eq!(desk.again().trouble(), "");
 }
 
 #[test]

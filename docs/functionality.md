@@ -90,7 +90,7 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **View**, then **Reset Layout**, gives the paper in front the usual arrangement and leaves everything else alone. **Restore appearance defaults** in Settings is for the theme and the text size.
 
-The layouts and settings are in `preferences.json` in your data folder, the projects in `projects.json`. If a part of it cannot be read, that part starts anew. If it cannot be written, everything else goes on.
+The layouts and settings are in `preferences.json` in your data folder, the projects in `projects.json`. If a part of it makes no sense, that part starts anew. If a whole file is damaged, it is kept beside the new one as `preferences.damaged-1.json`, and the window says so once. If it cannot be written, everything else goes on.
 
 ### Settings
 

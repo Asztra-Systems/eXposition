@@ -266,6 +266,7 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 | Remember theme, text size, place, size and maximized state of the window | Test, driven |
 | Open on a monitor that can show the window when the remembered place is gone, and at a normal size after closing it minimized | Test, driven |
 | Start with what can be read of damaged preferences, and keep what a newer version wrote | Test, driven |
+| Keep a damaged file of preferences, projects or places under another name, and say so once | Test |
 | Shrink to 980 by 620 and return to the widths chosen before | Test, driven |
 | Change theme and text size with caret, selection and undo history kept | Test, driven |
 | Type at once after closing Settings or the menu | Test, driven; the menu also by hand |

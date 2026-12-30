@@ -19,6 +19,7 @@ mod glow;
 mod hover;
 mod infoview;
 mod inspect;
+mod kept;
 mod layout;
 mod lean;
 mod lean_editor;

@@ -27,6 +27,7 @@ use crate::explorer::Tree;
 use crate::file::{OpenFile, SaveState};
 use crate::finder::{self, Finder};
 use crate::frame::{self, Frame};
+use crate::kept::{self, Kept};
 use crate::layout::{self, Arrangement, Columns, FILES, Placement};
 use crate::lean::{Lean, LeanFile};
 use crate::menu::Menu;
@@ -228,6 +229,18 @@ impl Shell {
         shell.begin_tracking();
         shell.load_recents();
         shell
+    }
+
+    /// Whatever is open by now has taken what it could from the small files of
+    /// this user.
+    fn say_what_was_damaged(&self) {
+        let views = self.desk.views.clone();
+        views.find(Path::new(""));
+        let all = [Some(&self.preferences.kept), Some(&self.projects.kept), views.kept.as_ref()];
+        let aside: Vec<PathBuf> = all.into_iter().flatten().filter_map(Kept::take_aside).collect();
+        if let Some(told) = kept::told(&aside) {
+            self.trouble.set(Some(told));
+        }
     }
 
     /// Without a main document to fall back on, closing a file brings up another.
@@ -953,6 +966,7 @@ impl Shell {
 }
 
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
+    shell.say_what_was_damaged();
     let (closing, keys, focused, unclaimed) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
     let pressed = shell.clone();
     let (size, is_marked) = (shell.lean.window, shell.is_marked);

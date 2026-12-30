@@ -3,13 +3,12 @@
 //! They are kept in one small file of this user, outside the papers. A paper
 //! whose content has changed only gets its zoom and layout back.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::Place;
-use crate::preferences::replace;
+use crate::kept::Kept;
 
 /// The papers used longest ago are forgotten beyond this many.
 const KEPT: usize = 300;
@@ -35,53 +34,49 @@ pub fn is_same(one: &Path, other: &Path) -> bool {
 
 pub struct Views {
     /// Nothing for readers whose places are not worth keeping.
-    file: Option<PathBuf>,
+    pub kept: Option<Kept>,
 }
 
 impl Views {
     pub fn in_folder(folder: &Path) -> Self {
-        Self { file: Some(folder.join("reading.json")) }
+        Self { kept: Some(Kept::new(folder.join("reading.json"))) }
     }
 
     /// For pages that are only looked at. Nothing is kept of them.
     pub fn nowhere() -> Self {
-        Self { file: None }
+        Self { kept: None }
     }
 
     pub fn is_nowhere(&self) -> bool {
-        self.file.is_none()
+        self.kept.is_none()
     }
 
     /// The last one is the latest. An entry that cannot be read is left out.
-    fn all(&self) -> Vec<Left> {
-        let read = self
-            .file
-            .as_ref()
-            .and_then(|file| fs::read(file).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        let entries: Vec<serde_json::Value> = read.unwrap_or_default();
-        entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect()
+    /// `None` if they cannot be read now.
+    fn all(&self) -> Option<Vec<Left>> {
+        let entries: Vec<serde_json::Value> = self.kept.as_ref()?.read()?;
+        Some(entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
     }
 
     pub fn find(&self, path: &Path) -> Option<Left> {
-        self.all().into_iter().rev().find(|left| is_same(&left.path, path))
+        self.all()?.into_iter().rev().find(|left| is_same(&left.path, path))
     }
 
     /// Another window may have written since, so only this entry changes. A
     /// place that cannot be saved is not worth a message.
     pub fn save(&self, path: &Path, fingerprint: &str, place: Place) {
-        let Some(file) = &self.file else { return };
-        let mut all = self.all();
+        let (Some(kept), Some(mut all)) = (&self.kept, self.all()) else { return };
         all.retain(|left| !is_same(&left.path, path));
         all.push(Left { path: path.to_path_buf(), fingerprint: fingerprint.to_owned(), place });
         all.drain(..all.len().saturating_sub(KEPT));
-        let Ok(bytes) = serde_json::to_vec(&all) else { return };
-        replace(file, &bytes);
+        kept.write(&all);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::super::placement::{Fit, Layout, Spot};
     use super::*;
 
@@ -105,7 +100,7 @@ mod tests {
         for index in 0..KEPT + 5 {
             views.save(Path::new(&format!("{index}.pdf")), "", place(0));
         }
-        assert_eq!(views.all().len(), KEPT);
+        assert_eq!(views.all().unwrap().len(), KEPT);
         fs::write(folder.join("reading.json"), "[{\"path\": 3}, 7").unwrap();
         assert_eq!(views.find(one), None);
         views.save(one, "a", place(2));
