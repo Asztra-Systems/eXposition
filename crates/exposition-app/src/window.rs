@@ -13,7 +13,7 @@ use crate::paper::{BuildState, Paper};
 use crate::shell::{Region, Shell};
 use crate::tabs::Tabs;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{give_caret_back, icon, icon_button, icon_of, notice, press_button, spacer, text, with_live_tip};
+use crate::widgets::{icon, icon_button, icon_of, notice, press_button, spacer, text, with_live_tip};
 use crate::{explorer, frame, infoview, lemma, manuscript, menu, motion, over, past_view, settings, start};
 
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
@@ -35,8 +35,23 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             }
         })
         .on_event_cont(listener::LayoutChanged, move |_, e| size.set(e.new_box.size()))
-        .on_event_cont(listener::FocusGained, move |cx, _| gained.keyboard.view.set(cx.window_state.focused_view()))
-        .on_event_cont(listener::FocusLost, move |cx, _| lost.keyboard.view.set(cx.window_state.focused_view()))
+        // On the way down, since a field keeps these to itself.
+        .on_event_with_config(
+            listener::FocusGained,
+            EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+            move |cx, _| {
+                gained.keyboard.view.set(cx.window_state.focused_view());
+                EventPropagation::Continue
+            },
+        )
+        .on_event_with_config(
+            listener::FocusLost,
+            EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+            move |cx, _| {
+                lost.keyboard.view.set(cx.window_state.focused_view());
+                EventPropagation::Continue
+            },
+        )
         .on_event_cont(listener::WindowGainedFocus, move |_, _| {
             focused.look_again();
             motion::follow_system();
@@ -79,6 +94,8 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                 theme::set_by_key(false);
                 pressed.next_turn();
                 pressed.keyboard.unmark();
+                // Floem has moved it by now, but has not told of it.
+                pressed.keyboard.before_press.set(Some((pressed.keyboard.view.get(), pressed.region())));
                 EventPropagation::Continue
             },
         )
@@ -444,7 +461,7 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
             Stack::new().children(build).style(move |s| s.apply_if(open.session().is_none(), |s| s.hide())),
             Stack::new()
                 .children(infoview::summary(&shell.lean))
-                .style(move |s| s.apply_if(!lean.is_lean(), |s| s.hide())),
+                .style(move |s| s.apply_if(lean.lean.front_file().is_none(), |s| s.hide())),
             saved.style(|s| s.color(theme::subtle())),
             lemma,
             trouble,
@@ -479,22 +496,35 @@ fn region(shell: &Rc<Shell>, region: Region, view: impl IntoView + 'static) -> S
     };
     Stack::new()
         .children(view)
-        .on_event_cont(listener::FocusGained, move |_, _| now.set(Some(region)))
+        // On the way down, since a field keeps it to itself.
+        .on_event_with_config(
+            listener::FocusGained,
+            EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+            move |_, _| {
+                now.set(Some(region));
+                EventPropagation::Continue
+            },
+        )
         .on_event_cont(listener::PointerDown, move |_, _| now.set(Some(region)))
 }
 
-/// The gap between two regions. `moved` is told how far it was brought from where it is. The
-/// caret stays in the text that has it, and without one the keyboard returns to its region.
+/// The gap between two regions. `moved` is told how far it was brought from where it is. What had
+/// the keyboard keeps it, also while the divider is held.
 fn divider(shell: &Rc<Shell>, is_row: bool, name: &'static str, moved: impl Fn(&Shell, f64) + 'static) -> Stack {
-    let (dragged, let_go) = (shell.clone(), shell.clone());
+    let (dragged, pressed, let_go) = (shell.clone(), shell.clone(), shell.clone());
     let place = Stack::new();
     let id = place.view_id();
     let drag = move |to: Point| {
         let by = to - id.visual_rect_no_clip().center();
         moved(&dragged, if is_row { by.x } else { by.y });
     };
-    let grip = xvc_core::grip(is_row, name, drag, move || let_go.keep_keyboard())
-        .on_event_cont(listener::PointerDown, |_, _| give_caret_back());
+    let let_go = move || {
+        if let_go.keyboard.view.get().is_none() {
+            let_go.give_keyboard_back();
+        }
+    };
+    let grip = xvc_core::grip(is_row, name, drag, let_go)
+        .on_event_cont(listener::PointerDown, move |_, _| pressed.return_keyboard());
     place.children(grip).style(move |s| if is_row { s.height_full() } else { s.width_full() }.flex_shrink(0.0))
 }
 

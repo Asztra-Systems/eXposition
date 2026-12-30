@@ -33,7 +33,7 @@ use crate::file::{OpenError, OpenFile};
 use crate::infoview::{self, InfoView};
 use crate::inspect::Inspector;
 use crate::lean_editor::LeanView;
-use crate::panes::{OpenDocument, Panes};
+use crate::panes::{Kind, OpenDocument, Panes};
 use crate::sources::OnReport;
 
 /// How long a server gets to end by itself.
@@ -304,10 +304,19 @@ impl Lean {
         lean
     }
 
-    /// The file in front.
+    /// The file that is worked with.
     pub fn front_file(&self) -> Option<Rc<LeanFile>> {
-        let front = self.panes.in_use()?;
-        self.files.with(|files| files.iter().find(|lean| lean.file.number == front).cloned())
+        self.file(self.panes.in_use()?)
+    }
+
+    /// The file that was used last of those that can be seen, also while a paper beside it is worked with. InfoView is
+    /// about it.
+    pub fn seen_file(&self) -> Option<Rc<LeanFile>> {
+        self.file(self.panes.seen(Kind::Lean)?)
+    }
+
+    fn file(&self, number: u64) -> Option<Rc<LeanFile>> {
+        self.files.with(|files| files.iter().find(|lean| lean.file.number == number).cloned())
     }
 
     fn tab(&self, path: &Path) -> Option<Rc<LeanFile>> {
@@ -329,10 +338,9 @@ impl Lean {
     fn show(self: &Rc<Self>, path: &Path, workspace: &Rc<Workspace>) -> Option<Rc<LeanFile>> {
         self.trouble.set(None);
         let own = project::own(&workspace.root, path);
-        let path = own.as_deref().unwrap_or(path);
-        let file = match self.tab(path) {
+        let file = match self.tab(own.as_deref().unwrap_or(path)) {
             Some(file) => file,
-            None => match self.scope.enter(|| self.load(path, workspace, own.is_none())) {
+            None => match self.load(path, workspace) {
                 Ok(file) => {
                     self.take_in(&file);
                     file
@@ -348,11 +356,19 @@ impl Lean {
         Some(file)
     }
 
-    fn load(self: &Rc<Self>, path: &Path, workspace: &Rc<Workspace>, foreign: bool) -> Result<Rc<LeanFile>, OpenError> {
+    fn load(self: &Rc<Self>, path: &Path, workspace: &Rc<Workspace>) -> Result<Rc<LeanFile>, OpenError> {
         let state = self.state.clone();
         // Only windows write Lean files, and what a window holds it keeps.
-        let file = if foreign { OpenFile::read(state, path) } else { OpenFile::open(state, path, Duration::ZERO) }?;
-        Ok(self.host(file, workspace))
+        let file = match project::own(&workspace.root, path) {
+            Some(own) => OpenFile::open(state, &own, Duration::ZERO),
+            None => OpenFile::read(state, path),
+        }?;
+        Ok(self.scope.enter(|| self.host(file, workspace)))
+    }
+
+    /// Read a file at the place that it was moved to, for a tab that takes the place of the one it had.
+    pub fn load_moved(self: &Rc<Self>, path: &Path) -> Result<Rc<LeanFile>, OpenError> {
+        self.load(path, &self.workspace_of(path))
     }
 
     /// Read a file again for a tab that takes the place of this one, with its caret where it was.
@@ -399,16 +415,12 @@ impl Lean {
     fn take_in(self: &Rc<Self>, lean: &Rc<LeanFile>) {
         let document = |lean: &Rc<LeanFile>| OpenDocument::Lean(lean.clone());
         if lean.is_foreign() {
-            // One tab is enough for looking things up.
+            // One tab is enough for looking things up, and it stays where it is.
             let shown = self.files.with_untracked(|files| files.iter().find(|file| file.is_foreign()).cloned());
-            return Effect::batch(|| {
-                self.panes.open(document(lean));
-                let Some(shown) = shown else { return };
-                if Effect::untrack(|| self.panes.is_in_front(shown.file.number)) {
-                    self.panes.bring_forward(Some(lean.file.number));
-                }
-                self.panes.give_up(&document(&shown));
-            });
+            return match shown {
+                Some(shown) => self.panes.replace(&document(&shown), document(lean)),
+                None => self.panes.open(document(lean)),
+            };
         }
         self.panes.open(document(lean));
         self.introduce(lean);
@@ -436,7 +448,7 @@ impl Lean {
 
     /// Go to a place that Lean named, and remember this one.
     pub fn go(self: &Rc<Self>, place: &Place) {
-        let Some(from) = Effect::untrack(|| self.front_file()) else { return };
+        let Some(from) = Effect::untrack(|| self.seen_file()) else { return };
         let here = self.spot(&from);
         if let Some(file) = self.show(&place.file, &from.workspace) {
             self.trail.update(|trail| trail.push(here));
@@ -459,7 +471,7 @@ impl Lean {
 
     /// Go to a place in a file that is open, and remember this one.
     pub fn go_to(self: &Rc<Self>, file: &Rc<LeanFile>, offset: usize) {
-        if let Some(from) = Effect::untrack(|| self.front_file()) {
+        if let Some(from) = Effect::untrack(|| self.seen_file()) {
             let here = self.spot(&from);
             self.trail.update(|trail| trail.push(here));
         }
@@ -772,9 +784,9 @@ impl Lean {
         paper: &Path,
         deliver: impl FnOnce(Result<runs::Inspection, String>) + 'static,
     ) {
-        let front = Effect::untrack(|| self.front_file()).map(|file| file.workspace.clone());
+        let seen = Effect::untrack(|| self.seen_file()).map(|file| file.workspace.clone());
         // The project in use, or else the one that the paper is in.
-        let used = front.or_else(|| self.files.with_untracked(|files| Some(files.last()?.workspace.clone())));
+        let used = seen.or_else(|| self.files.with_untracked(|files| Some(files.last()?.workspace.clone())));
         let around = || project::root_of(paper).map(|root| self.workspace(&root, Status::Off));
         let Some(workspace) = used.or_else(around) else {
             return deliver(Err("This paper is not in a Lean project, so there is no proof to look into.".into()));

@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use exposition_workspace::files::ContentHash;
+use floem::ViewId;
 use floem::prelude::*;
 
 use super::{Desk, Document, Keep, Reader, controls, view};
-use crate::theme;
+use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, icon, spacer, text};
 
 /// The size of a file and when it was last changed.
@@ -29,6 +30,10 @@ pub struct Reference {
     pub path: PathBuf,
     pub name: String,
     pub reader: Rc<Reader>,
+    /// It could be seen, but enough others draw their pages.
+    pub waits: RwSignal<bool>,
+    /// What is pressed then to see it.
+    show_here: Cell<Option<ViewId>>,
     /// Why there is nothing to read.
     trouble: RwSignal<Option<String>>,
     /// Of the file as it was read.
@@ -45,6 +50,8 @@ impl Reference {
             path: path.to_path_buf(),
             name,
             reader: Reader::new(scope, desk, path.to_path_buf()),
+            waits: scope.create_rw_signal(false),
+            show_here: Cell::new(None),
             trouble: scope.create_rw_signal(None),
             stamp: Cell::new(None),
             loads: Cell::new(0),
@@ -52,6 +59,14 @@ impl Reference {
         reference.reader.keep_marks(keep);
         reference.load();
         reference
+    }
+
+    /// Give the keyboard to the pages, or to what brings them.
+    pub fn focus(&self) {
+        match self.show_here.get().filter(|_| self.waits.get_untracked()) {
+            Some(show_here) => show_here.request_focus(),
+            None => self.reader.focus(),
+        }
     }
 
     /// Let go of the file, and of what is still being read.
@@ -102,8 +117,9 @@ impl Reference {
     }
 }
 
-pub fn reference_view(reference: &Rc<Reference>) -> impl IntoView + use<> {
-    let (shown, trouble) = (reference.reader.shown, reference.trouble);
+/// The pages with their controls. `show` is what somebody wants who asks for them while they wait.
+pub fn reference_view<S: Fn() + 'static>(reference: &Rc<Reference>, show: S) -> impl IntoView + use<S> {
+    let (shown, trouble, waits) = (reference.reader.shown, reference.trouble, reference.waits);
     let name = reference.name.clone();
     let message = text(move || match trouble.get() {
         Some(reason) => format!("{name} cannot be read. {reason}"),
@@ -128,7 +144,17 @@ pub fn reference_view(reference: &Rc<Reference>) -> impl IntoView + use<> {
     let pages = Stack::new()
         .children((view(&reference.reader), empty))
         .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_width(0.0).min_height(0.0));
-    Stack::vertical().children((toolbar(&reference.reader), pages)).style(|s| {
+    let pages = Stack::vertical()
+        .children((toolbar(&reference.reader), pages))
+        .style(move |s| s.size_full().min_width(0.0).min_height(0.0).apply_if(waits.get(), |s| s.hide()));
+    let show_here = button(None, || "Show here".into(), Emphasis::Plain, || true, show).into_view();
+    reference.show_here.set(Some(show_here.id()));
+    let name = Label::new(reference.name.clone()).style(|s| s.semibold().max_width_full().text_ellipsis());
+    let instead = Stack::vertical().children((name, show_here)).style(move |s| {
+        let s = s.size_full().gap(14.0).padding(24.0).items_center().justify_center();
+        s.apply_if(!waits.get(), |s| s.hide())
+    });
+    Stack::new().children((pages, instead)).style(|s| {
         // Below the tabs, inside of the line around the pane.
         s.size_full()
             .min_width(0.0)

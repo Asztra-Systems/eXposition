@@ -19,8 +19,11 @@ use crate::lean::LeanFile;
 use crate::reader::reference::Reference;
 use crate::source::SourceView;
 
-/// All tabs are in one group.
-const RULES: Rules = Rules { least: Size::new(240.0, 120.0), has_bottom: false, may_split: false };
+/// A group that is narrower is of no use for a text or a paper.
+const RULES: Rules = Rules { least: Size::new(240.0, 120.0), has_bottom: false, may_split: true };
+/// So many PDFs draw their pages at once. Each keeps pictures of the pages around the place that is read, and draws new
+/// ones while it is scrolled. Another one that would be seen says its name, and draws once somebody asks for it.
+const DRAWN: usize = 2;
 
 /// An open document.
 #[derive(Clone)]
@@ -78,7 +81,7 @@ impl OpenDocument {
         match self {
             Self::Source(source) => source.focus(),
             Self::Lean(lean) => lean.view.focus(),
-            Self::Reference(reference) => reference.reader.focus(),
+            Self::Reference(reference) => reference.focus(),
         }
     }
 
@@ -122,6 +125,12 @@ pub struct Panes {
     pub dock: Dock,
     /// The number of the main document. It can become another one of those that are open.
     pub main: Memo<Option<u64>>,
+    /// Counts how often a document was asked for, unlike what comes to the front by itself or gets the keyboard.
+    pub asked: RwSignal<u64>,
+    /// For each kind, the one that was used last of those that can be seen.
+    seen: [Memo<Option<u64>>; 3],
+    /// The PDFs that can be seen and draw their pages.
+    drawn: RwSignal<Vec<u64>>,
     sources: RwSignal<Vec<Rc<SourceView>>>,
     lean: RwSignal<Vec<Rc<LeanFile>>>,
     references: RwSignal<Vec<Rc<Reference>>>,
@@ -129,15 +138,42 @@ pub struct Panes {
 
 impl Panes {
     pub fn new(scope: Scope, main: Memo<Option<u64>>) -> Self {
+        let dock = Dock::new(scope, RULES);
+        let sources: RwSignal<Vec<Rc<SourceView>>> = scope.create_rw_signal(Vec::new());
+        let lean: RwSignal<Vec<Rc<LeanFile>>> = scope.create_rw_signal(Vec::new());
+        let references: RwSignal<Vec<Rc<Reference>>> = scope.create_rw_signal(Vec::new());
+        // What is open changes only together with the tabs, which are followed.
+        let is_of = move |kind, tab: u64| match kind {
+            Kind::Source => sources.with_untracked(|all| all.iter().any(|one| one.file.number == tab)),
+            Kind::Lean => lean.with_untracked(|all| all.iter().any(|one| one.file.number == tab)),
+            Kind::Reference => references.with_untracked(|all| all.iter().any(|one| one.number == tab)),
+        };
+        let seen = [Kind::Source, Kind::Lean, Kind::Reference]
+            .map(|kind| scope.create_memo(move |_| dock.last_seen(|tab| is_of(kind, tab))));
+        let drawn = scope.create_rw_signal(Vec::new());
+        scope.create_effect(move |_| {
+            let mut seen = dock.layout.with(Layout::in_front);
+            seen.retain(|tab| is_of(Kind::Reference, *tab));
+            let mut now: Vec<u64> = drawn.get_untracked();
+            now.retain(|tab| seen.contains(tab));
+            seen.retain(|tab| !now.contains(tab));
+            now.extend(seen.into_iter().take(DRAWN - now.len()));
+            if drawn.with_untracked(|drawn| *drawn != now) {
+                drawn.set(now);
+            }
+        });
         Self {
             layout: scope.create_rw_signal(Arrangement::default()),
             revealed: scope.create_rw_signal(false),
             settings: scope.create_rw_signal(false),
-            dock: Dock::new(scope, RULES),
+            dock,
             main,
-            sources: scope.create_rw_signal(Vec::new()),
-            lean: scope.create_rw_signal(Vec::new()),
-            references: scope.create_rw_signal(Vec::new()),
+            asked: scope.create_rw_signal(0),
+            seen,
+            drawn,
+            sources,
+            lean,
+            references,
         }
     }
 
@@ -159,6 +195,28 @@ impl Panes {
         self.document(self.dock.layout.with(|layout| layout.group(group)?.front)?)
     }
 
+    /// The one of this kind that was used last of those that can be seen, also while something lies over all of them.
+    pub fn seen(&self, kind: Kind) -> Option<u64> {
+        self.seen[kind as usize].get()
+    }
+
+    /// Whether a PDF that can be seen may draw its pages.
+    pub fn is_drawn(&self, number: u64) -> bool {
+        self.drawn.with(|drawn| drawn.contains(&number))
+    }
+
+    /// Have a PDF draw its pages, in place of the one that was used least if there are too many.
+    pub fn draw(&self, number: u64) {
+        let (mut now, before) = (vec![number], self.drawn.get_untracked());
+        while now.len() < DRAWN
+            && let Some(next) =
+                Effect::untrack(|| self.dock.last_seen(|tab| before.contains(&tab) && !now.contains(&tab)))
+        {
+            now.push(next);
+        }
+        self.drawn.set(now);
+    }
+
     /// Bring the tab of a document into sight, or that of the main document.
     pub fn show(&self, number: Option<u64>) {
         Effect::batch(|| {
@@ -173,7 +231,10 @@ impl Panes {
     pub fn bring_forward(&self, number: Option<u64>) {
         let is_open = |number: &u64| self.document(*number).is_some();
         if let Some(number) = number.filter(is_open).or_else(|| self.usual(|_| true)) {
-            self.dock.show(number);
+            Effect::batch(|| {
+                self.dock.show(number);
+                self.asked.update(|count| *count += 1);
+            });
         }
     }
 
@@ -210,16 +271,11 @@ impl Panes {
         self.references.read_only()
     }
 
-    /// Everything that is open, in the order of the tabs, some of which may have been moved.
-    pub fn by_tab(&self) -> Vec<OpenDocument> {
-        let tabs = self.dock.layout.with_untracked(Layout::tabs);
-        tabs.into_iter().filter_map(|tab| self.document(tab)).collect()
-    }
-
-    /// The sources in the order of their tabs.
+    /// The sources in the order of their tabs, some of which may have been moved.
     pub fn sources_by_tab(&self) -> Vec<Rc<SourceView>> {
-        let source = |document| if let OpenDocument::Source(source) = document { Some(source) } else { None };
-        self.by_tab().into_iter().filter_map(source).collect()
+        let source =
+            |tab| if let Some(OpenDocument::Source(source)) = self.document(tab) { Some(source) } else { None };
+        self.dock.layout.with_untracked(Layout::tabs).into_iter().filter_map(source).collect()
     }
 
     /// What is open with this number.
@@ -243,16 +299,28 @@ impl Panes {
 
     /// Take in a document that was read. Its tab comes behind the others of its kind, and what is in front stays.
     pub fn open(&self, document: OpenDocument) {
-        let (number, kind) = (document.number(), document.kind());
-        let is_before = |tab: &u64| self.document(*tab).is_some_and(|other| other.kind() <= kind);
-        let place = self.dock.layout.with_untracked(|layout| {
-            let group = layout.in_use();
-            Target::In(group.key, group.tabs.iter().rposition(is_before).map_or(0, |at| at + 1))
-        });
+        let (number, place) = (document.number(), self.place_for(document.kind()));
         Effect::batch(|| {
             self.take_in(usize::MAX, document);
             self.dock.add(number, place, false);
         });
+    }
+
+    /// Where a new document goes: to the one of its kind that was used last, so that it never covers what is read or
+    /// written beside that. What is written counts as one kind where there is no closer one.
+    fn place_for(&self, kind: Kind) -> Target {
+        let of = |tab: u64| self.document(tab).map(|other| other.kind());
+        let is_same = |tab: u64| of(tab) == Some(kind);
+        let is_alike = |tab: u64| of(tab).is_some_and(|of| (of == Kind::Reference) == (kind == Kind::Reference));
+        self.dock.layout.with_untracked(|layout| {
+            let in_front = |is_meant: &dyn Fn(u64) -> bool| layout.used_last(|group| group.front.is_some_and(is_meant));
+            let group = in_front(&is_same)
+                .or_else(|| in_front(&is_alike))
+                .or_else(|| layout.used_last(|group| group.tabs.iter().any(|tab| is_alike(*tab))))
+                .unwrap_or(layout.in_use());
+            let last = group.tabs.iter().rposition(|tab| of(*tab).is_some_and(|other| other <= kind));
+            Target::In(group.key, last.map_or(0, |at| at + 1))
+        })
     }
 
     /// Have it at this place among those of its kind.
@@ -311,9 +379,11 @@ impl Panes {
         Effect::batch(|| {
             let Some(at) = self.forget(old) else { return };
             old.let_go();
-            let number = new.number();
+            let (number, before) = (new.number(), old.number());
             self.take_in(at, new);
-            self.dock.swap(old.number(), number);
+            // It is the same paper for whoever reads it.
+            self.drawn.update(|drawn| drawn.iter_mut().filter(|one| **one == before).for_each(|one| *one = number));
+            self.dock.swap(before, number);
         });
     }
 
@@ -323,35 +393,17 @@ impl Panes {
         let mut sources = self.sources_by_tab();
         sources.sort_by_key(order);
         let numbers: Vec<u64> = sources.iter().map(|source| source.file.number).collect();
-        Effect::batch(|| {
-            self.order_tabs(|group| {
-                let mut own = numbers.iter().filter(|number| group.tabs.contains(number));
-                let next = |tab| if numbers.contains(tab) { own.next().expect("one for each") } else { tab };
-                group.tabs.iter().map(next).copied().collect()
-            });
-            self.sources.set(sources);
-        });
-    }
-
-    /// Put everything that is open in this order, and leave it in its group.
-    pub fn order<K: Ord>(&self, order: impl Fn(&OpenDocument) -> K) {
-        Effect::batch(|| {
-            self.order_tabs(|group| {
-                let mut tabs = group.tabs.clone();
-                tabs.sort_by_key(|tab| self.document(*tab).map(|document| order(&document)));
-                tabs
-            });
-            self.sources.set(self.sources_by_tab());
-        });
-    }
-
-    /// Give each group its tabs in another order.
-    fn order_tabs(&self, order: impl Fn(&Group) -> Vec<u64>) {
         let groups: Vec<Group> =
             self.dock.layout.with_untracked(|layout| layout.groups().into_iter().cloned().collect());
-        for group in groups {
-            order(&group).into_iter().for_each(|tab| self.dock.add(tab, Target::In(group.key, usize::MAX), false));
-        }
+        Effect::batch(|| {
+            for group in groups {
+                let mut own = numbers.iter().filter(|number| group.tabs.contains(number));
+                let next = |tab| if numbers.contains(tab) { own.next().expect("one for each") } else { tab };
+                let place = Target::In(group.key, usize::MAX);
+                group.tabs.iter().map(next).for_each(|tab| self.dock.add(*tab, place, false));
+            }
+            self.sources.set(sources);
+        });
     }
 
     // What lies over the tabs

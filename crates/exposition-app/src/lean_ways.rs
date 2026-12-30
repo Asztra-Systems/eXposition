@@ -64,7 +64,7 @@ pub fn declarations(root: &Path, open: &[(PathBuf, String)]) -> Vec<(Listed, Hit
 impl Lean {
     /// Go to the next thing that is not finished, or to the one before.
     pub fn step_unfinished(&self, is_forward: bool) {
-        let Some(file) = Effect::untrack(|| self.front_file()) else { return };
+        let Some(file) = Effect::untrack(|| self.seen_file()) else { return };
         let (all, caret) = (file.unfinished.get_untracked(), file.view.caret.get_untracked());
         let starts: Vec<usize> = all.iter().map(|one| one.range.start).collect();
         let next = if is_forward {
@@ -80,13 +80,14 @@ impl Lean {
 }
 
 impl Shell {
-    /// Keys while a Lean file is in front. Returns whether it was one.
+    /// Keys while a Lean file is worked with, in its text or in InfoView. Returns whether it was one.
     pub fn lean_key(self: &Rc<Self>, pressed: &KeyboardEvent) -> bool {
         const BOTH: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
-        let is_there = self.is_in_tabs() || self.region() == Some(Region::InfoView);
-        let Some(file) = Effect::untrack(|| self.lean.front_file().filter(|_| self.is_lean() && is_there)) else {
-            return false;
-        };
+        let file = Effect::untrack(|| match self.region() {
+            Some(Region::InfoView) => self.lean.seen_file(),
+            _ => self.lean.front_file().filter(|_| self.is_in_tabs()),
+        });
+        let Some(file) = file else { return false };
         let modifiers = pressed.modifiers;
         match &pressed.key {
             Key::Character(c) if modifiers == BOTH => match c.to_lowercase().as_str() {

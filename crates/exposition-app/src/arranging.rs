@@ -10,8 +10,7 @@ use std::rc::Rc;
 use exposition_workspace::arrange::{ArrangeError, Project};
 use exposition_workspace::os;
 use exposition_workspace::project::{self, Entry, Kind};
-use exposition_workspace::state::PaperId;
-use exposition_workspace::unsaved::{self, Unsaved};
+use exposition_workspace::unsaved;
 use floem::prelude::*;
 
 use crate::explorer::{Naming, moved_path};
@@ -23,7 +22,7 @@ use crate::panes::OpenDocument;
 use crate::reader::is_same;
 use crate::reader::reference::Reference;
 use crate::shell::{Region, Shell};
-use crate::source::{Left, SourceView};
+use crate::source::SourceView;
 
 /// More than this many are not counted.
 const MANY: usize = 2000;
@@ -45,16 +44,6 @@ impl Open {
         let lean = self.lean.iter().cloned().map(OpenDocument::Lean);
         sources.chain(lean).chain(self.references.iter().cloned().map(OpenDocument::Reference))
     }
-}
-
-/// What was open and has to be opened again.
-struct Closed {
-    files: Vec<(PathBuf, Option<Left>)>,
-    /// What was offered in them and has no answer yet.
-    never_saved: Vec<(PathBuf, PaperId, Unsaved)>,
-    /// Everything that was open, in the order of the tabs.
-    order: Vec<PathBuf>,
-    front: Option<PathBuf>,
 }
 
 /// Why a paper with a note that cannot be saved has to stay as it is.
@@ -200,7 +189,8 @@ impl Shell {
         }
         let open = self.open_below(path);
         // Lean knows a file by its path, and what is no text any more has no
-        // editor. These are closed and opened again.
+        // editor. These keep their tabs until the file has arrived, and are
+        // closed and opened again then.
         let becomes = |one: &SourceView| Kind::of(&moved_path(&one.file.path(), path, &to));
         let (kept, others): (Vec<_>, Vec<_>) = open.sources.into_iter().partition(|one| becomes(one).is_source());
         let open = Open { sources: others, ..open };
@@ -221,9 +211,9 @@ impl Shell {
             Ok(reserved) => reserved,
             Err(error) => return refuse(error.to_string()),
         };
-        let closed = self.close(&open);
-        let own: Vec<PathBuf> = kept.iter().map(|one| one.file.path()).collect();
-        kept.iter().for_each(|one| one.file.leave());
+        let files: Vec<_> = kept.iter().map(|one| &one.file).chain(open.files()).collect();
+        let own: Vec<PathBuf> = files.iter().map(|file| file.path()).collect();
+        files.iter().for_each(|file| file.leave());
         self.retire_servers();
         let timeline = self.state.tracked();
         let done = project.reserve(&self.state, path, &own).and_then(|locks| {
@@ -238,8 +228,7 @@ impl Shell {
         let to = match done {
             Ok(to) => to,
             Err(error) => {
-                kept.iter().for_each(|one| one.file.stay());
-                self.open_again(closed, path, path);
+                files.iter().for_each(|file| file.stay());
                 return refuse(error.to_string());
             }
         };
@@ -252,7 +241,10 @@ impl Shell {
                 one.file.arrived(&new, reserved);
                 one.kind.set(Kind::of(&new));
             }
-            self.open_again(closed, path, &to);
+            for one in open.documents() {
+                let old = Effect::untrack(|| one.follow_path());
+                self.open_again(&one, &moved_path(&old, path, &to));
+            }
             self.tree.moved(path, &to);
         });
         self.record();
@@ -301,27 +293,12 @@ impl Shell {
         Err(format!("{} could not be saved, so nothing was changed.", self.sources.name(&file.path())))
     }
 
-    /// Close these. What cannot be saved stays open, and in front if it was there.
-    fn close(self: &Rc<Self>, open: &Open) -> Closed {
-        let order = Effect::untrack(|| self.panes.by_tab().iter().map(OpenDocument::follow_path).collect());
-        let mut files = Vec::new();
-        files.extend(open.sources.iter().map(|one| (one.file.path(), Some(one.left()))));
-        files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
-        files.extend(open.references.iter().map(|one| (one.path.clone(), None)));
-        let offered = |file: &Rc<OpenFile>| Some((file.path(), file.id(), file.never_saved.get_untracked()?));
-        let never_saved = open.files().filter_map(offered).collect();
-        let front = Effect::untrack(|| self.front_path()).filter(|front| files.iter().any(|(path, _)| path == front));
-        let in_front = Effect::untrack(|| self.panes.in_use());
+    /// Close these. What cannot be saved stays open, with the reason.
+    fn close(self: &Rc<Self>, open: &Open) {
         Effect::batch(|| {
-            if front.is_some() {
-                self.panes.bring_forward(None);
-            }
             for document in open.documents() {
                 if let Err(reason) = self.panes.close(&document) {
                     self.trouble.set(Some(reason));
-                    if in_front == Some(document.number()) {
-                        self.panes.bring_forward(in_front);
-                    }
                 }
             }
         });
@@ -329,42 +306,55 @@ impl Shell {
             // One of them may have had the keyboard.
             self.focus(self.main_region());
         }
-        Closed { files, never_saved, order, front }
     }
 
-    /// Open what was closed, now that `from` is at `to`.
-    fn open_again(self: &Rc<Self>, closed: Closed, from: &Path, to: &Path) {
-        let before = Effect::untrack(|| self.panes.in_use());
-        for (path, id, text) in closed.never_saved {
-            let path = moved_path(&path, from, to);
-            // What is no text any more is not opened. Where this is now, it is found once the file
-            // has its name again.
-            if Kind::of(&path) == Kind::Lean || Kind::of(&path).is_source() {
-                let _ = unsaved::carry(&self.state, Some(text), &id, &path);
+    /// Have a document opened anew, now that its file is at `to`, in the place that its tab has.
+    fn open_again(self: &Rc<Self>, old: &OpenDocument, to: &Path) {
+        let kind = Kind::of(to);
+        if let Some(file) = old.file() {
+            // In other capitals it is the same file for the system, and only one can have it.
+            file.close();
+            // What is no text any more is not opened. What was offered in it is found where it is
+            // now once the file has its name again.
+            if kind == Kind::Lean || kind.is_source() {
+                let _ = unsaved::carry(&self.state, file.never_saved.get_untracked(), &file.id(), to);
             }
         }
-        Effect::batch(|| {
-            for (path, left) in &closed.files {
-                let path = moved_path(path, from, to);
-                match (Kind::of(&path), left) {
-                    (Kind::Lean, _) => _ = self.lean.open(&path),
-                    (Kind::Pdf, _) => self.bring_reference(&path),
-                    (kind, Some(left)) if kind.is_source() => match self.sources.open(&path) {
-                        Ok(source) => source.start_at(*left),
-                        Err(error) => self.trouble.set(Some(error.to_string())),
-                    },
-                    // It has another ending now, and is no text any more.
-                    _ => {}
+        let is_there = self.document_at(to).is_some_and(|there| there.number() != old.number());
+        let new = match (old, kind) {
+            _ if is_there => None,
+            (_, Kind::Lean) => Some(self.lean.load_moved(to).map(OpenDocument::Lean)),
+            (_, Kind::Pdf) => {
+                if let OpenDocument::Reference(paper) = old {
+                    paper.reader.save_place();
+                    self.desk.views.moved(&paper.path, to);
                 }
+                Some(Ok(OpenDocument::Reference(self.read_reference(to))))
             }
-            let order: Vec<PathBuf> = closed.order.iter().map(|path| moved_path(path, from, to)).collect();
-            self.panes.order(|one| {
-                let own = Effect::untrack(|| one.follow_path());
-                order.iter().position(|path| *path == own).unwrap_or(usize::MAX)
-            });
-            let front = closed.front.and_then(|front| self.document_at(&moved_path(&front, from, to)));
-            self.panes.bring_forward(front.map(|front| front.number()).or(before));
-        });
+            (OpenDocument::Source(_), kind) if kind.is_source() => {
+                Some(self.sources.load(to, false).map(OpenDocument::Source))
+            }
+            _ => None,
+        };
+        let new = match new.transpose() {
+            Ok(Some(new)) => new,
+            Ok(None) => return self.panes.give_up(old),
+            Err(error) => {
+                self.trouble.set(Some(error.to_string()));
+                return self.panes.give_up(old);
+            }
+        };
+        match (old, &new) {
+            (OpenDocument::Source(old), OpenDocument::Source(new)) => new.start_at(old.left()),
+            (OpenDocument::Lean(old), OpenDocument::Lean(new)) => new.view.start_at(old.view.left()),
+            _ => {}
+        }
+        self.panes.replace(old, new.clone());
+        if let OpenDocument::Lean(lean) = &new
+            && !lean.is_foreign()
+        {
+            self.lean.introduce(lean);
+        }
     }
 
     pub fn ask_to_delete(self: &Rc<Self>, entry: &Entry) {

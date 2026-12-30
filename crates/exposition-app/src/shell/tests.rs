@@ -21,6 +21,7 @@ mod outside;
 mod pace;
 mod past;
 mod projects;
+mod side_by_side;
 mod strip;
 mod typesetting;
 mod typst;

@@ -21,6 +21,7 @@ use floem::event::EventPropagation;
 use floem::prelude::*;
 use floem::reactive::ReadSignal;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
+use xvc_core::Side;
 
 use crate::explorer::Tree;
 use crate::file::OpenFile;
@@ -33,7 +34,7 @@ use crate::menu::Menu;
 use crate::names::Names;
 use crate::over::{Over, Stops};
 use crate::palette::Purpose;
-use crate::panes::{OpenDocument, Panes};
+use crate::panes::{self, OpenDocument, Panes};
 use crate::past::Past;
 use crate::preferences::{Look, Owner, Preferences};
 use crate::projects::{Project, Projects};
@@ -302,18 +303,19 @@ impl Shell {
     }
 
     pub fn toggle_info(self: &Rc<Self>) {
-        if Effect::untrack(|| self.is_lean() && self.tabs_show()) {
+        if Effect::untrack(|| self.sees_lean() && self.tabs_show()) {
             self.panes.layout.update(|layout| layout.info = !layout.info);
             self.keep_keyboard();
         }
     }
 
-    /// Go back to the usual panes and sizes, here and nowhere else.
+    /// Go back to the usual panes and sizes, here and nowhere else. All tabs are in one row again.
     pub fn reset_layout(self: &Rc<Self>) {
         let layout = self.usual_layout(self.arrangement.owner().as_ref());
         Effect::batch(|| {
             self.panes.revealed.set(false);
             self.panes.layout.set(layout);
+            self.panes.dock.reset(|_| false);
         });
         self.keep_keyboard();
     }
@@ -352,7 +354,7 @@ impl Shell {
                 menu = menu.choice("Manuscript", "Ctrl+M", layout.pages, Self::toggle_pages);
                 menu = menu.choice("Lemma", "Ctrl+J", self.lemma_shows(), Self::toggle_dock);
             }
-            if self.is_lean() && self.tabs_show() {
+            if self.sees_lean() && self.tabs_show() {
                 menu = menu.choice("InfoView", "Ctrl+I", layout.info, Self::toggle_info);
             }
             menu = menu.rule();
@@ -446,6 +448,20 @@ impl Shell {
         }
     }
 
+    /// Give the keyboard back to what had it before a press that was not about it, such as one on a divider.
+    pub fn return_keyboard(self: &Rc<Self>) {
+        let (view, region) = self.keyboard.before_press.take().unwrap_or_default();
+        if region.is_some() {
+            self.keyboard.region.set(region);
+        }
+        // What came up meanwhile keeps it, and gives it back to the region.
+        match view.filter(|view| view.is_valid()) {
+            _ if self.is_covered() => {}
+            Some(view) => view.request_focus(),
+            None => self.give_keyboard_back(),
+        }
+    }
+
     pub fn set_stop(&self, region: Region, view: ViewId) {
         self.keyboard.set_stop(region, view);
     }
@@ -473,6 +489,17 @@ impl Shell {
         self.over.with_untracked(Option::is_some) || self.frame.popup.with_untracked(Option::is_some)
     }
 
+    /// Bring a document to the front and give it the keyboard. A paper is left for the place in the text that it was
+    /// opened from.
+    pub fn choose(self: &Rc<Self>, number: u64) {
+        let Some(document) = self.panes.document(number) else { return };
+        if let OpenDocument::Reference(paper) = &document {
+            self.leave_for(&paper.path);
+        }
+        self.panes.show(Some(number));
+        self.focus(Region::Tabs);
+    }
+
     /// Open a PDF for reading, or bring it to the front.
     pub fn open_reference(self: &Rc<Self>, path: &Path) {
         self.leave_for(path);
@@ -496,14 +523,22 @@ impl Shell {
             known.load();
         }
         let reference = known.unwrap_or_else(|| {
-            let reference = Reference::open(self.scope, self.desk.clone(), path, self.keep());
-            self.host_reference(&reference);
+            let reference = self.read_reference(path);
             self.panes.open(OpenDocument::Reference(reference.clone()));
             reference
         });
         self.panes.show(Some(reference.number));
+        // Who asks for a paper wants to read it.
+        self.panes.draw(reference.number);
         // Its pages may have to be laid out first.
-        Timer::next_frame(move || reference.reader.focus());
+        Timer::next_frame(move || reference.focus());
+    }
+
+    /// Read a PDF that has no tab yet.
+    pub fn read_reference(self: &Rc<Self>, path: &Path) -> Rc<Reference> {
+        let reference = Reference::open(self.scope, self.desk.clone(), path, self.keep());
+        self.host_reference(&reference);
+        reference
     }
 
     /// A PDF on its own needs none of the other panes.
@@ -525,7 +560,7 @@ impl Shell {
         self.focus(self.main_region());
     }
 
-    /// The reference in front.
+    /// The PDF that is worked with.
     pub fn reference(&self) -> Option<Rc<Reference>> {
         let front = self.panes.in_use()?;
         self.references.with(|all| all.iter().find(|one| one.number == front).cloned())
@@ -543,10 +578,19 @@ impl Shell {
         self.tinymist.retire();
     }
 
-    /// The source in front.
+    /// The source that is worked with.
     pub fn front_source(&self) -> Option<Rc<SourceView>> {
-        let front = self.panes.in_use()?;
-        self.sources.list.with(|all| all.iter().find(|one| one.file.number == front).cloned())
+        self.source_of(self.panes.in_use()?)
+    }
+
+    /// The source that was used last of those that can be seen, also while something else is worked with. The find bar
+    /// is about it.
+    pub fn seen_source(&self) -> Option<Rc<SourceView>> {
+        self.source_of(self.panes.seen(panes::Kind::Source)?)
+    }
+
+    fn source_of(&self, number: u64) -> Option<Rc<SourceView>> {
+        self.sources.list.with(|all| all.iter().find(|one| one.file.number == number).cloned())
     }
 
     /// The source that has the keyboard.
@@ -566,7 +610,7 @@ impl Shell {
         self.session.get()
     }
 
-    /// The file in front.
+    /// The file that is worked with.
     pub fn file(&self) -> Option<Rc<OpenFile>> {
         match self.lean.front_file() {
             Some(lean) => Some(lean.file.clone()),
@@ -604,8 +648,8 @@ impl Shell {
     }
 
     /// Act on a key that nothing wanted. What fills the screen gets every one,
-    /// so that Escape always leaves it. Otherwise the paper in front is searched
-    /// or enlarged, whatever was clicked last.
+    /// so that Escape always leaves it. Otherwise the paper that is worked with is
+    /// searched or enlarged, whatever was clicked last.
     pub fn unclaimed(self: &Rc<Self>, cx: &mut EventCx, pressed: &KeyboardEvent) -> EventPropagation {
         if let Some(reader) = self.desk.stage.get_untracked() {
             return reader.take_key(cx, pressed);
@@ -624,7 +668,8 @@ impl Shell {
             _ => false,
         };
         let front = || match self.reference().filter(|_| self.tabs_show() && !self.panes.settings.get()) {
-            Some(reference) => Some(reference.reader.clone()),
+            // One that waits has no pages to look for something in.
+            Some(reference) => Some(reference.reader.clone()).filter(|_| !reference.waits.get()),
             None => Some(self.session().filter(|_| self.pages_show())?.viewer.reader.clone()),
         };
         match Effect::untrack(front).filter(|_| is_ours) {
@@ -700,6 +745,22 @@ impl Shell {
                 self.frame.popup.set(None);
                 self.step_region(modifiers.is_empty());
             }
+            NamedKey::Tab
+                if modifiers == Modifiers::CONTROL || modifiers == Modifiers::CONTROL.union(Modifiers::SHIFT) =>
+            {
+                self.go_to_tab(self.panes.dock.next(!modifiers.shift()));
+            }
+            NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown
+                if modifiers == Modifiers::CONTROL.union(Modifiers::ALT) =>
+            {
+                let side = match key {
+                    NamedKey::ArrowLeft => Side::Left,
+                    NamedKey::ArrowRight => Side::Right,
+                    NamedKey::ArrowUp => Side::Above,
+                    _ => Side::Below,
+                };
+                self.go_to_tab(self.panes.dock.beside(side));
+            }
             NamedKey::F5 if modifiers.is_empty() => {
                 self.close_menu();
                 if let Some(session) = self.session.get_untracked() {
@@ -714,6 +775,14 @@ impl Shell {
             _ => return false,
         }
         true
+    }
+
+    /// What a key leads to, if there is anything.
+    fn go_to_tab(self: &Rc<Self>, number: Option<u64>) {
+        self.close_menu();
+        if let Some(number) = number {
+            self.choose(number);
+        }
     }
 
     /// Keep the arrangement and where every paper is read.
@@ -749,8 +818,9 @@ impl Shell {
         self.session.with(Option::is_some)
     }
 
-    pub fn is_lean(&self) -> bool {
-        self.lean.front_file().is_some()
+    /// Whether a file of Lean can be seen, which InfoView is about.
+    fn sees_lean(&self) -> bool {
+        self.lean.seen_file().is_some()
     }
 
     /// Whether there is anything in the tabs.
@@ -776,7 +846,7 @@ impl Shell {
     }
 
     pub fn info_shows(&self) -> bool {
-        self.is_lean() && self.tabs_show() && self.panes.layout.with(|layout| layout.info)
+        self.sees_lean() && self.tabs_show() && self.panes.layout.with(|layout| layout.info)
     }
 }
 

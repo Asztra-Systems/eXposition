@@ -44,6 +44,10 @@ pub struct Keyboard {
     pub first_setting: Cell<Option<ViewId>>,
     /// Where it was before Settings.
     pub(super) before_settings: Cell<Option<Region>>,
+    /// Where it was before the last press.
+    pub before_press: Cell<Option<(Option<ViewId>, Option<Region>)>>,
+    /// What had it before the menu of a tab.
+    pub before_menu: Cell<Option<ViewId>>,
 }
 
 impl Keyboard {
@@ -55,6 +59,8 @@ impl Keyboard {
             stops: RefCell::default(),
             first_setting: Cell::default(),
             before_settings: Cell::default(),
+            before_press: Cell::default(),
+            before_menu: Cell::default(),
         }
     }
 

@@ -82,6 +82,10 @@ impl Menu {
         self
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
     fn height(&self) -> f64 {
         let height = |part: &Part| match part {
             Part::Item(_) => ROW,
@@ -105,6 +109,7 @@ impl Shell {
         let window = self.lean.window.get_untracked();
         let fit = |at: f64, size: f64, room: f64| at.min(room - size - 6.0).max(6.0);
         let at = Point::new(fit(at.x, WIDTH, window.width), fit(at.y, menu.height(), window.height));
+        self.keyboard.before_menu.take();
         self.frame.popup.set(Some(Popup { menu: Rc::new(menu), at }));
     }
 
@@ -113,7 +118,10 @@ impl Shell {
         let was_open = self.frame.popup.with_untracked(Option::is_some);
         if was_open {
             self.frame.popup.set(None);
-            self.give_keyboard_back();
+            match self.keyboard.before_menu.take().filter(|view| view.is_valid()) {
+                Some(view) => view.request_focus(),
+                None => self.give_keyboard_back(),
+            }
         }
         was_open
     }

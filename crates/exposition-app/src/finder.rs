@@ -1,5 +1,6 @@
-//! Finding and replacing in the source in front. The pages have their own, which
-//! the reader's keys open while the pages have the keyboard.
+//! Finding and replacing in the source that was used last of those that can be
+//! seen. The pages have their own, which the reader's keys open while the pages
+//! have the keyboard.
 //!
 //! Matches are looked for anew with every edit, so what is replaced is always
 //! what is there. All of them are replaced as one edit, which one undo takes
@@ -100,7 +101,7 @@ fn beside(ranges: &[Range<usize>], selected: &Range<usize>, forward: bool) -> Op
 }
 
 impl Shell {
-    /// Keep the matches those of the source in front as it is.
+    /// Keep the matches those of this source as it is.
     pub fn follow_finder(self: &Rc<Self>) {
         let shell = Rc::downgrade(self);
         self.scope.create_effect(move |before: Option<Option<Wanted>>| {
@@ -108,7 +109,7 @@ impl Shell {
             let shell = shell.upgrade()?;
             let finder = &shell.finder;
             let wanted = finder.wanted();
-            let source = shell.front_source().filter(|_| finder.is_open.get());
+            let source = shell.seen_source().filter(|_| finder.is_open.get());
             let Some(source) = source else {
                 finder.found.set(Rc::default());
                 return Some(wanted);
@@ -181,7 +182,7 @@ impl Shell {
         let was_open = self.finder.is_open.get_untracked();
         if was_open {
             self.finder.is_open.set(false);
-            if let Some(source) = Effect::untrack(|| self.front_source()) {
+            if let Some(source) = Effect::untrack(|| self.seen_source()) {
                 source.focus();
             }
         }
@@ -209,7 +210,7 @@ impl Shell {
     /// Replace the selected match and go to the next one. Without one selected,
     /// only go there, so that nothing changes unseen.
     fn replace_one(self: &Rc<Self>) {
-        let Some(source) = Effect::untrack(|| self.front_source()) else { return };
+        let Some(source) = Effect::untrack(|| self.seen_source()) else { return };
         let (found, selected) = (self.finder.found.get_untracked(), source.selected());
         if found.ranges.contains(&selected) {
             let end = selected.start;
@@ -222,7 +223,7 @@ impl Shell {
     }
 
     fn replace_all(self: &Rc<Self>) {
-        let Some(source) = Effect::untrack(|| self.front_source()) else { return };
+        let Some(source) = Effect::untrack(|| self.seen_source()) else { return };
         let ranges = self.finder.found.get_untracked().ranges.clone();
         let Some(edits) = self.replacements(&source, ranges) else { return };
         if !edits.is_empty() {
@@ -289,11 +290,15 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let (sought, with) = (field(finder.query, "Find in this file"), field(finder.with, "Replace with"));
     finder.fields.replace([Some(sought.id()), Some(with.id())]);
     let front = shell.clone();
+    // The keys are left when there is no room for the arrows.
+    let width = RwSignal::new(600.0);
+    let has = move |least: f64| Memo::new(move |_| width.get() >= least);
+    let (has_steps, has_status) = (has(440.0), has(310.0));
     let status = text(move || {
         if let Some(said) = said.get() {
             return said;
         }
-        let source = front.front_source();
+        let source = front.seen_source();
         let selected = source.map(|source| {
             source.moves();
             Effect::untrack(|| source.selected())
@@ -308,13 +313,14 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
             }
         })
     })
-    .style(|s| {
-        s.color(theme::muted()).font_size(12.0).min_width(66.0).max_width(230.0).padding_horiz(5.0).text_ellipsis()
+    .style(move |s| {
+        let s = s.color(theme::muted()).font_size(12.0).min_width(66.0).max_width(230.0);
+        s.padding_horiz(5.0).text_ellipsis().apply_if(!has_status.get(), |s| s.hide())
     });
     let step = |forward: bool| {
         let shell = shell.clone();
         move || {
-            if let Some(source) = Effect::untrack(|| shell.front_source()) {
+            if let Some(source) = Effect::untrack(|| shell.seen_source()) {
                 shell.find_next(&source, forward);
             }
         }
@@ -326,9 +332,6 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
         move || replaces.update(|replaces| *replaces = !*replaces),
     );
     let finder = shell.finder.clone();
-    // The keys are left when there is no room for the arrows.
-    let width = RwSignal::new(600.0);
-    let is_narrow = Memo::new(move |_| width.get() < 440.0);
     let finding = Stack::horizontal()
         .children((
             unfold,
@@ -342,14 +345,14 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                     icon_button(icon::CHEVRON_UP, "Previous match (Shift+Enter)", step(false)),
                     icon_button(icon::CHEVRON_DOWN, "Next match (Enter)", step(true)),
                 ))
-                .style(move |s| s.gap(3.0).flex_shrink(0.0).apply_if(is_narrow.get(), |s| s.hide())),
+                .style(move |s| s.gap(3.0).flex_shrink(0.0).apply_if(!has_steps.get(), |s| s.hide())),
             icon_button(icon::X, "Close (Escape)", move || _ = closing.close_finder()),
         ))
         .style(|s| s.width_full().gap(3.0).items_center());
     let some = move || found.with(|found| !found.ranges.is_empty());
     let replacing = Stack::horizontal()
         .children((
-            Empty::new().style(|s| s.width(28.0).flex_shrink(0.0)),
+            Empty::new().style(move |s| s.width(28.0).flex_shrink(0.0).apply_if(!has_status.get(), |s| s.hide())),
             with,
             button(None, || "Replace".into(), Emphasis::Plain, some, move || one.replace_one()),
             button(None, || "Replace all".into(), Emphasis::Plain, some, move || all.replace_all()),
@@ -371,7 +374,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 }
                 Key::Named(NamedKey::Enter) if is_replacing => keys.replace_one(),
                 Key::Named(NamedKey::Enter) if is_typing => {
-                    if let Some(source) = Effect::untrack(|| keys.front_source()) {
+                    if let Some(source) = Effect::untrack(|| keys.seen_source()) {
                         keys.find_next(&source, !e.event.modifiers.shift());
                     }
                 }

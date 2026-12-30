@@ -231,7 +231,8 @@ impl Shell {
         let Some(source) = self.source_with_keyboard() else {
             // A hit in Lean was gone to from a source.
             let is_back = pressed.key == Key::Named(NamedKey::ArrowLeft) && modifiers == Modifiers::ALT;
-            let is_lean = Effect::untrack(|| self.is_lean()) && self.lean.trail.with_untracked(Vec::is_empty);
+            let is_lean = Effect::untrack(|| self.lean.front_file()).is_some();
+            let is_lean = is_lean && self.lean.trail.with_untracked(Vec::is_empty);
             if is_back && is_lean && self.is_in_tabs() {
                 self.step_trail(false);
             }
@@ -482,7 +483,7 @@ impl Shell {
     /// Go to a place in a Lean file, given its text. Lean has a way back of its own,
     /// which begins anew when one comes from elsewhere.
     pub fn go_to_lean(self: &Rc<Self>, path: &Path, place: impl Fn(&str) -> usize) {
-        let from = Effect::untrack(|| self.lean.front_file().filter(|_| self.is_lean()));
+        let from = Effect::untrack(|| self.lean.front_file());
         let here = from.as_ref().map(|file| self.lean.spot(file));
         if here.is_none() {
             self.leave_spot();

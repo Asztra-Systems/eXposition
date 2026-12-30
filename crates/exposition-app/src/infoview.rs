@@ -252,7 +252,7 @@ fn held(text: &str, offset: usize) -> Option<Range<usize>> {
 
 /// Pin the place of the caret, in place of any other.
 pub fn pin(lean: &Rc<Lean>) {
-    let Some(file) = Effect::untrack(|| lean.front_file()).filter(|file| !file.is_foreign()) else { return };
+    let Some(file) = Effect::untrack(|| lean.seen_file()).filter(|file| !file.is_foreign()) else { return };
     let (text, caret) = (file.file.text(), file.view.caret.get_untracked());
     let caret = text.floor_char_boundary(caret);
     let Some(range) = held(&text, caret) else {
@@ -289,7 +289,7 @@ pub fn follow(lean: &Rc<Lean>, scope: Scope) {
         let Some(lean) = weak.upgrade() else { return };
         lean.info.caret.again.track();
         let open = lean.info.is_open.get();
-        let file = lean.front_file();
+        let file = lean.seen_file();
         if let Some(file) = &file {
             file.file.revision.track();
             file.view.caret.track();
@@ -657,7 +657,7 @@ fn header<H: Fn() + 'static>(
     };
     let restart = lean.clone();
     let restart = move || {
-        if let Some(file) = Effect::untrack(|| restart.front_file()) {
+        if let Some(file) = Effect::untrack(|| restart.seen_file()) {
             restart.restart(&file.workspace);
         }
     };
@@ -729,7 +729,7 @@ fn notice(lean: &Rc<Lean>, of: fn(&Lean) -> &Board) -> impl IntoView + use<> {
             Emphasis::Plain,
             || true,
             move || {
-                if let Some(file) = Effect::untrack(|| lean.front_file()) {
+                if let Some(file) = Effect::untrack(|| lean.seen_file()) {
                     lean.restart(&file.workspace);
                 }
             },
@@ -793,7 +793,7 @@ fn goals(lean: &Rc<Lean>, of: fn(&Lean) -> &Board, open_menu: &OpenMenu) -> Stac
             }
             Key::Named(NamedKey::ArrowLeft) if pressed.modifiers == Modifiers::ALT => lean.go_back(),
             Key::Named(NamedKey::Escape) => {
-                if let Some(front) = Effect::untrack(|| lean.front_file()) {
+                if let Some(front) = Effect::untrack(|| lean.seen_file()) {
                     front.view.focus();
                 }
             }
@@ -858,7 +858,7 @@ fn unfinished(lean: &Rc<Lean>) -> impl IntoView + use<> {
     const FEW: usize = 40;
     let of = lean.clone();
     let rows = Memo::new(move |_| {
-        let Some(file) = of.front_file() else { return Vec::new() };
+        let Some(file) = of.seen_file() else { return Vec::new() };
         let found = file.unfinished.get();
         if found.is_empty() {
             return Vec::new();
@@ -876,7 +876,7 @@ fn unfinished(lean: &Rc<Lean>) -> impl IntoView + use<> {
     let title = {
         let lean = lean.clone();
         text(move || {
-            let Some(file) = lean.front_file() else { return String::new() };
+            let Some(file) = lean.seen_file() else { return String::new() };
             let count = file.unfinished.with(|found| found.len());
             let first = if count > FEW { format!(" · first {FEW}") } else { String::new() };
             let is_checked = !file.is_checking.get() && file.workspace.status.get() == Status::Running;
@@ -901,7 +901,7 @@ fn unfinished(lean: &Rc<Lean>) -> impl IntoView + use<> {
                     .style(|s| s.min_width(0.0).text_ellipsis().font_family(theme::MONO.to_owned()).font_size(12.0)),
             ))
             .on_click(move |_| {
-                if let Some(file) = Effect::untrack(|| lean.front_file()) {
+                if let Some(file) = Effect::untrack(|| lean.seen_file()) {
                     file.view.reveal(start);
                 }
             })
@@ -953,7 +953,7 @@ struct Row {
 fn messages(lean: &Rc<Lean>) -> impl IntoView + use<> {
     let (sheet, of) = (lean.info.caret.sheet.clone(), lean.clone());
     let rows = Memo::new(move |_| {
-        let Some(file) = of.front_file() else { return Vec::new() };
+        let Some(file) = of.seen_file() else { return Vec::new() };
         let found = file.messages.get();
         if found.is_empty() {
             return Vec::new();
@@ -974,7 +974,7 @@ fn messages(lean: &Rc<Lean>) -> impl IntoView + use<> {
     let count = {
         let lean = lean.clone();
         text(move || {
-            let count = lean.front_file().map_or(0, |file| file.messages.with(|messages| messages.len()));
+            let count = lean.seen_file().map_or(0, |file| file.messages.with(|messages| messages.len()));
             if count > LISTED {
                 format!("Messages · first {LISTED} of {count}")
             } else {
@@ -1032,7 +1032,7 @@ fn message(lean: &Rc<Lean>, row: Row) -> impl IntoView + use<> {
             Emphasis::Quiet,
             || true,
             move || {
-                if let Some(file) = Effect::untrack(|| fixed.front_file()) {
+                if let Some(file) = Effect::untrack(|| fixed.seen_file()) {
                     file.view.ask_for_fixes(Some(about.clone()));
                 }
             },
@@ -1042,7 +1042,7 @@ fn message(lean: &Rc<Lean>, row: Row) -> impl IntoView + use<> {
     let link = press_button()
         .children(Label::new(format!("Ln {}", row.line)))
         .on_click(move |_| {
-            if let Some(file) = Effect::untrack(|| lean.front_file()) {
+            if let Some(file) = Effect::untrack(|| lean.seen_file()) {
                 file.view.reveal(start);
             }
         })
@@ -1093,7 +1093,7 @@ pub fn summary(lean: &Rc<Lean>) -> impl IntoView + use<> {
     let state = {
         let lean = lean.clone();
         Memo::new(move |_| {
-            let Some(file) = lean.front_file() else { return (icon::LOADER, theme::neutral().text, String::new()) };
+            let Some(file) = lean.seen_file() else { return (icon::LOADER, theme::neutral().text, String::new()) };
             let name = &file.file.name();
             let (errors, warnings) = (file.count(Severity::Error), file.count(Severity::Warning));
             let some = |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });

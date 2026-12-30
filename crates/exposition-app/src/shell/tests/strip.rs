@@ -18,21 +18,21 @@ use super::*;
 use crate::file::SaveState;
 use crate::over::Question;
 
-const CHAPTER: &str = "Book/open/proof.tex";
+pub(super) const CHAPTER: &str = "Book/open/proof.tex";
 
 /// In the list of files, where no tab can go.
 const ELSEWHERE: Point = Point::new(60.0, 600.0);
 
 /// A button, or whatever else has a name to be read out, in the window.
-struct Named {
-    name: String,
-    place: Rect,
-    has_keyboard: bool,
+pub(super) struct Named {
+    pub(super) name: String,
+    pub(super) place: Rect,
+    pub(super) has_keyboard: bool,
 }
 
 impl Desk {
     /// Everything with a role to press on, in the order in which it is read out.
-    fn named(&self) -> Vec<Named> {
+    pub(super) fn named(&self) -> Vec<Named> {
         let tree = tree_update(self.test.window.root_id());
         let (nodes, focus) = (tree.nodes.into_iter().collect::<HashMap<NodeId, _>>(), tree.focus);
         let root = tree.tree.unwrap().root;
@@ -50,12 +50,12 @@ impl Desk {
         all
     }
 
-    fn place_of(&self, name: &str) -> Option<Rect> {
+    pub(super) fn place_of(&self, name: &str) -> Option<Rect> {
         self.named().into_iter().find(|one| one.name == name).map(|one| one.place)
     }
 
     /// The tabs in their order, with what is said of them.
-    fn strip(&self) -> Vec<Named> {
+    pub(super) fn strip(&self) -> Vec<Named> {
         let shell = &self.test.shell;
         let mut open: Vec<PathBuf> = shell.sources.list.get_untracked().iter().map(|one| one.file.path()).collect();
         open.extend(shell.lean.files.get_untracked().iter().map(|one| one.file.path()));
@@ -68,22 +68,22 @@ impl Desk {
         self.named().into_iter().filter(is_tab).collect()
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         // Without what is said of a file that is not saved.
         self.strip().into_iter().map(|tab| tab.name.split(',').next().unwrap().to_owned()).collect()
     }
 
-    fn tab(&self, name: &str) -> Point {
+    pub(super) fn tab(&self, name: &str) -> Point {
         let tab = self.strip().into_iter().find(|tab| tab.name.starts_with(name)).expect(name);
         Point::new(tab.place.x0 + 24.0, tab.place.center().y)
     }
 
-    fn click(&mut self, at: Point) {
+    pub(super) fn click(&mut self, at: Point) {
         self.test.window.click(at.x, at.y);
         self.test.settle();
     }
 
-    fn click_with(&mut self, button: PointerButton, at: Point) {
+    pub(super) fn click_with(&mut self, button: PointerButton, at: Point) {
         let state = PointerState { position: (at.x, at.y).into(), scale_factor: 1.0, ..PointerState::default() };
         let pointer = PointerInfo {
             pointer_id: Some(PointerId::PRIMARY),
@@ -97,7 +97,7 @@ impl Desk {
     }
 
     /// Hold a tab, and have the pointer at this point.
-    fn hold(&mut self, name: &str, at: Point) {
+    pub(super) fn hold(&mut self, name: &str, at: Point) {
         let from = self.tab(name);
         self.test.window.pointer_down(from.x, from.y);
         for step in 1..=4 {
@@ -108,13 +108,13 @@ impl Desk {
         assert!(self.test.shell.panes.dock.held().is_some());
     }
 
-    fn drop(&mut self, at: Point) {
+    pub(super) fn drop(&mut self, at: Point) {
         self.test.window.pointer_up(at.x, at.y);
         self.test.settle();
     }
 
     /// Pull a tab to the place before another one.
-    fn pull_before(&mut self, name: &str, other: &str) {
+    pub(super) fn pull_before(&mut self, name: &str, other: &str) {
         let other = self.tab(other);
         let place = Point::new(other.x - 20.0, other.y);
         self.hold(name, place);
@@ -151,13 +151,13 @@ impl Desk {
         }
     }
 
-    fn text_of(&self, path: &str) -> String {
+    pub(super) fn text_of(&self, path: &str) -> String {
         self.test.shell.sources.text_of(&self.at(path)).unwrap()
     }
 }
 
 /// A paper, a chapter, a Lean file and a PDF, opened in another order than they stand in.
-fn mixed() -> Desk {
+pub(super) fn mixed() -> Desk {
     let mut desk = desk();
     let book = desk.book("Book");
     desk.make(&[("Book/One.lean", "-- One.\n")]);
@@ -184,7 +184,7 @@ fn tabs_stand_by_what_they_are_and_then_as_they_were_opened() {
     assert_eq!([&names[1], &names[3]], ["proof.tex", "proof.tex"]);
     let shown = desk.tip(desk.tab("notes.md"));
     assert!(shown.contains(&"open".into()) && shown.contains(&"closed".into()), "{shown:?}");
-    desk.click(desk.place_of("Close proof.tex").unwrap().center());
+    desk.click(desk.place_of("Close proof.tex, open").unwrap().center());
     // Another main document comes first.
     fs::write(desk.at("Book/talk.tex"), PAPER).unwrap();
     desk.test.shell.set_main(&desk.at("Book/talk.tex"));
@@ -256,10 +256,12 @@ fn a_tab_that_is_chosen_gets_the_keyboard() {
 }
 
 #[test]
-fn a_right_press_on_a_tab_changes_nothing() {
+fn a_right_press_on_a_tab_only_brings_up_its_menu() {
     let mut desk = mixed();
     desk.test.type_in("One ");
     desk.click_with(PointerButton::Secondary, desk.tab("main.tex"));
+    assert!(desk.test.shell.frame.popup.with_untracked(Option::is_some));
+    desk.test.press(NamedKey::Escape);
     assert_eq!(desk.front(), Some(desk.at(CHAPTER)));
     assert!(desk.test.shell.frame.popup.with_untracked(Option::is_none));
     desk.test.type_in("two ");

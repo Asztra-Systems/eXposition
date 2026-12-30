@@ -62,6 +62,13 @@ impl Views {
         self.all()?.into_iter().rev().find(|left| is_same(&left.path, path))
     }
 
+    /// A file that is at another path now is read on where it was left.
+    pub fn moved(&self, from: &Path, to: &Path) {
+        if let Some(left) = self.find(from) {
+            self.save(to, &left.fingerprint, left.place);
+        }
+    }
+
     /// Another window may have written since, so only this entry changes. A
     /// place that cannot be saved is not worth a message.
     pub fn save(&self, path: &Path, fingerprint: &str, place: Place) {

@@ -23,6 +23,7 @@ use floem::{FileDialog, FileSpec};
 use crate::explorer::choose;
 use crate::menu::Menu;
 use crate::over::Question;
+use crate::panes;
 use crate::places::Hit;
 use crate::reader::reference::Reference;
 use crate::reader::{Document, Host, Keep, Pointed};
@@ -365,8 +366,11 @@ impl Shell {
         let mut question = Question::new("Link a PDF to this citation", text, "Cancel");
         // One that is being read is likely the one that is meant, but only the
         // researcher knows.
-        let open =
-            Effect::untrack(|| self.reference()).or_else(|| self.references.with_untracked(|all| all.last().cloned()));
+        let seen = Effect::untrack(|| self.panes.seen(panes::Kind::Reference));
+        let open = self.references.with_untracked(|all| {
+            let seen = all.iter().find(|one| Some(one.number) == seen);
+            seen.or(all.last()).cloned()
+        });
         if let Some(open) = open {
             let (entry, path) = (entry.clone(), open.path.clone());
             let label = format!("Use {}", short_name(&open.name));

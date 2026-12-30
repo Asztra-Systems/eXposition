@@ -528,15 +528,19 @@ impl Shell {
     pub fn record_changes(self: &Rc<Self>) {
         let (session, open, tabs) = (self.session, self.tree.open, self.panes.dock.layout);
         let shell = Rc::downgrade(self);
-        let (folder, seen) = (self.sources.folder, shell.clone());
-        // Only another file in front moves the list. A folder that the
-        // researcher closes over it stays closed.
-        self.scope.create_effect(move |before| {
-            let now = (folder.get(), seen.upgrade().and_then(|shell| shell.front_path()));
-            if let (Some(shell), Some(path), true) = (seen.upgrade(), &now.1, before.as_ref() != Some(&now)) {
+        let (folder, asked, seen) = (self.sources.folder, self.panes.asked, shell.clone());
+        // Only another file that was asked for moves the list, not one beside it that is worked with again. A folder
+        // that the researcher closes over it stays closed.
+        self.scope.create_effect(move |before: Option<(_, u64, Option<PathBuf>)>| {
+            let (folder, asked) = (folder.get(), asked.get());
+            let path = seen.upgrade().and_then(|shell| shell.front_path());
+            let known = before.filter(|before| before.0 == folder);
+            let is_known = known.as_ref().is_some_and(|known| known.2 == path);
+            let is_wanted = !is_known && known.is_none_or(|known| known.1 != asked);
+            if let (Some(shell), Some(path), true) = (seen.upgrade(), &path, is_wanted) {
                 Effect::untrack(|| shell.tree.reveal(path));
             }
-            now
+            (folder, asked, path.filter(|_| is_known || is_wanted))
         });
         self.scope.create_effect(move |_| {
             session.track();

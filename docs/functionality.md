@@ -35,7 +35,7 @@ A project opens again with its main document, its source tabs in their order, th
 
 ## The window
 
-The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. The work area has a tab for the main document, for every other source file you open, for every open Lean file and for every PDF opened for reading. Two files of the same name show the folder they are in. Lemma can be shown below the tabs, or in their place.
+The files are on the left, the work area is in the middle, and the typeset paper is on the right at full height. The work area has a tab for the main document, for every other source file you open, for every open Lean file and for every PDF opened for reading. Two files of the same name show the folder they are in. Tabs can stand [beside each other](#beside-each-other). Lemma can be shown below the tabs, or in their place.
 
 Each of these can be put away and brought back with a key, with a button at the top right, or in the **View** menu. Something always stays: either the tabs or Lemma. Hiding, switching or resizing anything keeps the document, its undo history, the conversation, the unsent message, the caret and the reading position. It starts no build, no Lean and no request.
 
@@ -48,6 +48,8 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Ctrl+I | Show or hide InfoView |
 | Ctrl+, | Open or close Settings |
 | Ctrl+P | Find a file of the project by name or path |
+| Ctrl+Tab, Ctrl+Shift+Tab | Go to the next or the previous tab of the row |
+| Ctrl+Alt+arrow key | Go to the document on that side |
 | F6, Shift+F6 | Go to the next or the previous part of the window |
 | Up, Down, Enter | Choose and open a file, while the list of files has the keyboard |
 | Right, Left | Open or close a folder there |
@@ -75,22 +77,36 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Following something from behind Lemma.** When Lemma has the whole work area, a double-click on the page, an error or another file shows the tabs for the moment. The arrangement that is remembered stays as it was.
 
-**Tabs** can be pulled to another place in their row, and keep it when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. The cross on a tab, or the middle mouse button, closes it. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row.
+**Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row.
 
-**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. In a small window the list of files gives way first. The widths you chose come back when there is room again.
+**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. In a small window the list of files gives way first. The widths you chose come back when there is room again.
 
-**InfoView** is below the source when the typeset paper is shown beside it, and to the right when a Lean file was opened alone. The button in its header moves it. Without room beside the source it is below.
+**InfoView** is about the Lean file that you used last of those that can be seen. It stays while you read a paper beside it. It is below the source when the typeset paper is shown beside it, and to the right when a Lean file was opened alone. The button in its header moves it. Without room beside the source it is below.
 
 **A PDF or a Lean file without a paper** gets the window for itself, without a place for a typeset paper or for Lemma. For a PDF the list of files stays closed, and only that file is read.
+
+### Beside each other
+
+Pull a tab to the left, right, upper or lower side of what is shown, and let go. While you hold it, you see the place that it would get. What you pulled moves as it is: the caret, the undo history, the page, and a note that you are writing, in which you go on typing. The menu of a tab has the same: **Split to the right**, **Move to the tabs on the left**, **One place to the right** and so on, as far as there is something there and room for it. A document gets at least 240 by 120 points. The gap between two documents can be dragged, and typing goes on where it was. When the last tab of a row is closed or moved, the others get its room.
+
+**Which one is meant.** A click into a document, or one of its tabs, makes it the one you work with.
+
+- Ctrl+S, the status bar, Ctrl+F, F3 and F11 are about that one. F6 leads to it and marks it.
+- InfoView, its goals and what is pinned there are about the Lean file that you used last and can see, and the find bar is about the text that you used last and can see. A click into the paper beside changes neither.
+- The list of files opens folders when you open or choose a document, not when you only click from one into another.
+
+**Where a document opens.** Where it is open already. Otherwise a text opens with the texts, a Lean file with the Lean files or else with the texts, and a PDF with the PDFs, in the row that you used last. So a double-click on the page never covers the paper that you are reading. Without one of its kind it opens in the row you work in.
+
+**Two PDFs at a time** draw their pages, besides the paper you write. A third one that could be seen shows its name and **Show here**. That draws it, and of the other two the one that you used last goes on. A PDF that you open is always drawn.
 
 ### What is remembered
 
 - **For each paper:** which parts are shown, how large they are, and where InfoView is. Two papers with the same file name are kept apart. A new paper starts with the usual arrangement. Lean files without a paper share one.
 - **For the application:** the theme, the text size, and the window's place, size and whether it was maximized. It never opens minimized, in full screen or where no monitor can show it.
 - **For each project:** see [Coming back](#coming-back).
-- **Not remembered:** open PDFs and Lean files.
+- **Not remembered:** open PDFs and Lean files, and which tabs were beside each other. The tabs come back in one row.
 
-**View**, then **Reset Layout**, gives the paper in front the usual arrangement and leaves everything else alone. **Restore appearance defaults** in Settings is for the theme and the text size.
+**View**, then **Reset Layout**, gives the paper in front the usual arrangement, puts all tabs into one row and leaves everything else alone. **Restore appearance defaults** in Settings is for the theme and the text size.
 
 The layouts and settings are in `preferences.json` in your data folder, the projects in `projects.json`. If a part of it makes no sense, that part starts anew. If a whole file is damaged, it is kept beside the new one as `preferences.damaged-1.json`, and the window says so once. If it cannot be written, everything else goes on.
 
@@ -380,7 +396,7 @@ LaTeX is looked for on `PATH` and in the usual places of TeX Live, MiKTeX and Ti
 
 The typeset paper and every other PDF are read in the same way. Each has its own place, zoom, layout, search and way back, and none of them moves another.
 
-A PDF that is not your paper is only read. Nothing is written to it or beside it, also when you [mark something in it](#papers-you-refer-to). It opens in a tab next to the source, with its controls above its pages, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
+A PDF that is not your paper is only read. Nothing is written to it or beside it, also when you [mark something in it](#papers-you-refer-to). It opens in a tab next to the source, or [beside it](#beside-each-other), with its controls above its pages, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
 
 | Key | Action |
 |---|---|
@@ -400,7 +416,7 @@ A PDF that is not your paper is only read. Nothing is written to it or beside it
 | Ctrl+C | Copy the selected text |
 | Escape | Put away what is in front: a menu, the search, full screen, the selection |
 
-These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper in front. While you type in the source or to Lemma, all keys belong to the text, and Ctrl+F finds in the source.
+These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper that you worked with last in the tabs. While you type in the source or to Lemma, all keys belong to the text, and Ctrl+F finds in the source.
 
 - **Rest the pointer on a link** to see where it leads: the theorem, the equation or the entry of the bibliography, drawn from the page itself, with the number of that page. You stay where you are. The pointer can go into the preview, and **Go there** follows the link, as a click on it does. A link that names only a page shows the whole page.
 - **Without the mouse**, Ctrl+L shows this for the first link in view. Ctrl+L again, Tab or the arrow keys go to the next, Shift+Tab to the one before, Enter follows the link and Escape puts the preview away.
@@ -447,7 +463,7 @@ All of them are in the menu of a right-click too.
 - A note is saved while you type. If it cannot be saved, it says so and why, and keeps your text. If another window changed the same note, it says so too, and nothing is overwritten: **Keep both** puts the two texts together. A note on a page that is left empty goes away again.
 - **The PDF is never written to**, and nothing is put beside it. Marks are in your own data folder, in `references.db`. Each project has its own, and so has a PDF that is read without a project.
 - They are for papers by others. The typeset pages of your own paper have none, since they are made anew with each change.
-- A paper that you rename or move within eXposition keeps its marks. If the folder of a project was renamed or moved elsewhere, it is recognised by the PDFs in it and by what it cites, and you are asked whether its notes come along. Until you answer, the question comes back each time you open the project. Notes that the project has already are kept beside them.
+- A paper that you rename or move within eXposition keeps its marks, and is read on where it was. If the folder of a project was renamed or moved elsewhere, it is recognised by the PDFs in it and by what it cites, and you are asked whether its notes come along. Until you answer, the question comes back each time you open the project. Notes that the project has already are kept beside them.
 
 ### When the PDF has changed
 

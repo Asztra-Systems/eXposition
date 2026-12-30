@@ -269,8 +269,16 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 |---|---|
 | Hide and show files, Lemma, typeset paper and InfoView in any order, with something always left | Test for every order of four steps, driven |
 | Pull a tab to another place in the row, where it is again when the project is opened next time | Test |
+| Put documents beside each other by pulling a tab to a side or by its menu, and into one row again with **Reset Layout** | Test |
+| Move a PDF with a half-written note to another place: same note, same caret, same undo | Test |
+| Go to the next tab and to the document beside with the keys | Test |
+| Type only into the document that was clicked, and go on after a gap between two was dragged: in the text, the search or to Lemma | Test |
+| Keep InfoView while the paper beside the Lean file is read, and the find bar above its text | Test |
+| Open a chapter from the page without covering the PDF that is read | Test |
+| Draw two PDFs at a time, and a third one when it is asked for | Test. How fast pages turn with two of them was not measured |
+| Read a PDF, and search a text, in the narrowest group of 240 points | Test that every button is inside of it |
 | Leave a tab where it was with Escape, and go on typing where you were: in the text, the search, a note or to Lemma | Test |
-| Keep the place that a tab was pulled to when its file is renamed or moved, also that of a PDF or a Lean file | Test |
+| Keep the place that a tab was pulled to when its file is renamed or moved, also that of a PDF or a Lean file, and the page of the PDF | Test |
 | Keep a PDF open whose note cannot be saved, and go on with the note | Test |
 | Close a tab with the middle button, but never that of the main document | Test |
 | Give Lemma the work area and come back: same draft, same undo history, same passage, to the pixel | Driven |

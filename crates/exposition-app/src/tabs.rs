@@ -5,12 +5,14 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use exposition_workspace::project;
+use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Point;
 use floem::prelude::*;
 use floem::{AnyView, ViewId};
-use xvc_core::{Dock, Face, GroupKey, Key, Layout, Mark, TabHost};
+use xvc_core::{Dock, Face, GroupKey, Key, Layout, Mark, Move, Side, TabHost, Target, scoped};
 
 use crate::file::SaveState;
+use crate::menu::Menu;
 use crate::panes::{Kind, OpenDocument, Panes};
 use crate::reader::reference::reference_view;
 use crate::shell::{Region, Shell};
@@ -24,6 +26,8 @@ pub struct Tabs {
     shell: RwSignal<Weak<Shell>>,
     /// The folders of files that have the same name.
     apart: Memo<HashMap<PathBuf, String>>,
+    /// The tab that had the keyboard last in what it shows, and the view that had it.
+    within: RwSignal<Option<(Key, ViewId)>>,
 }
 
 impl Tabs {
@@ -37,7 +41,8 @@ impl Tabs {
             let apart = project::tell_apart(&paths);
             paths.into_iter().zip(apart).filter_map(|(path, place)| Some((path, place?))).collect()
         });
-        Self { panes, shell: shell.scope.create_rw_signal(Rc::downgrade(shell)), apart }
+        let within = shell.scope.create_rw_signal(None);
+        Self { panes, shell: shell.scope.create_rw_signal(Rc::downgrade(shell)), apart, within }
     }
 
     fn shell(self) -> Option<Rc<Shell>> {
@@ -70,6 +75,42 @@ impl Tabs {
             view.request_focus();
         }
     }
+
+    /// Whether this tab is in front of a group that is not the one in use.
+    fn is_beside(self, tab: Key) -> bool {
+        self.panes.dock.layout.with_untracked(|layout| layout.is_in_front_elsewhere(tab))
+    }
+
+    /// Whether what this tab shows has the keyboard.
+    fn has_keyboard(self, shell: &Shell, tab: Key) -> bool {
+        let view = shell.keyboard.view.get();
+        self.within.with_untracked(|within| within.is_some_and(|(own, within)| own == tab && view == Some(within)))
+    }
+
+    /// What this tab shows is what is worked with now. A paper is left for the text that it is beside.
+    fn use_it(self, tab: Key) {
+        if self.is_beside(tab) {
+            self.leave_for(tab);
+            self.panes.dock.show(tab);
+        }
+    }
+
+    /// Somebody pressed on something that cannot have the keyboard. What the tab shows gets it if nothing has it now,
+    /// so that the next key is not about another document.
+    fn pressed_beside(self, tab: Key) {
+        Timer::next_frame(move || {
+            if self.shell().is_some_and(|shell| shell.keyboard.view.get().is_none()) && self.is_beside(tab) {
+                self.use_it(tab);
+                self.focus(tab);
+            }
+        });
+    }
+
+    fn move_to(self, tab: Key, target: Target) {
+        self.leave_for(tab);
+        self.panes.dock.put(tab, target);
+        self.focus(tab);
+    }
 }
 
 fn shown_while(button: impl IntoView + 'static, is_there: impl Fn() -> bool + 'static) -> impl IntoView {
@@ -90,7 +131,7 @@ impl TabHost for Tabs {
             Memo::new(move |_| path.with(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned()));
         Face {
             // A file that is renamed can become one of another kind.
-            sign: Stack::new().children(move || vec![file_icon(&name.get())]).into_any(),
+            sign: scoped(Stack::new()).children(move || vec![file_icon(&name.get())]).into_any(),
             name,
             hint: Memo::new(move |_| {
                 path.with(|path| apart.with(|apart| apart.get(path).cloned())).unwrap_or_default()
@@ -110,13 +151,13 @@ impl TabHost for Tabs {
         // Settings or the conversation can have the place of all of them.
         let shown = Memo::new(move |_| is_shown.get() && panes.tabs_show() && !panes.settings.get());
         let Some(shell) = self.shell() else { return Empty::new().into_any() };
-        match self.document(tab) {
+        let view = match self.document(tab) {
             OpenDocument::Source(source) => {
                 let is_searched = {
                     let is_open = shell.finder.is_open;
-                    Memo::new(move |_| is_open.get() && panes.in_use() == Some(tab))
+                    Memo::new(move |_| is_open.get() && panes.seen(Kind::Source) == Some(tab))
                 };
-                // There is one bar, above the text that is worked on.
+                // There is one bar, above the text that was used last.
                 let bar = move || {
                     let shell = self.shell().filter(|_| is_searched.get());
                     shell.iter().map(|shell| Effect::untrack(|| finder::view(shell).into_any())).collect::<Vec<_>>()
@@ -138,11 +179,44 @@ impl TabHost for Tabs {
                 Stack::new().children(lean_editor::view(lean, shown, open_menu)).style(|s| s.size_full()).into_any()
             }
             OpenDocument::Reference(reference) => {
-                let visible = reference.reader.visible;
-                Effect::new(move |_| visible.set(shown.get()));
-                reference_view(&reference).into_any()
+                let (visible, waits, stage) = (reference.reader.visible, reference.waits, shell.desk.stage);
+                Effect::new(move |_| {
+                    let (is_shown, is_drawn) = (shown.get(), panes.is_drawn(tab));
+                    visible.set(is_shown && is_drawn);
+                    waits.set(is_shown && !is_drawn);
+                });
+                let reader = Rc::downgrade(&reference.reader);
+                // What fills the screen is what is worked with.
+                Effect::new(move |_| {
+                    if stage.with(|stage| stage.as_ref().is_some_and(|one| Rc::downgrade(one).ptr_eq(&reader))) {
+                        Effect::untrack(|| self.use_it(tab));
+                    }
+                });
+                let show = move || {
+                    panes.draw(tab);
+                    if let Some(shell) = self.shell() {
+                        shell.choose(tab);
+                    }
+                };
+                reference_view(&reference, show).into_any()
             }
-        }
+        };
+        // On the way there, since a field keeps this to itself.
+        let on_the_way = EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET };
+        view.on_event_with_config(listener::FocusGained, on_the_way, move |cx, _| {
+            self.within.set(cx.window_state.focused_view().map(|view| (tab, view)));
+            // A button gives it back at once to a text that is written in.
+            if self.is_beside(tab) {
+                Timer::next_frame(move || {
+                    if self.shell().is_some_and(|shell| self.has_keyboard(&shell, tab)) {
+                        self.use_it(tab);
+                    }
+                });
+            }
+            EventPropagation::Continue
+        })
+        .on_event_cont(listener::PointerDown, move |_, _| self.pressed_beside(tab))
+        .into_any()
     }
 
     /// The ways from what is in front to something that is not in this row.
@@ -153,6 +227,8 @@ impl TabHost for Tabs {
         let writing = icon_button(icon::UNDO, "Return to writing (Ctrl+F12)", move || {
             let paper = Effect::untrack(|| panes.front_of(group));
             if let (Some(shell), Some(OpenDocument::Reference(paper))) = (self.shell(), paper) {
+                // One returns to the text as it is now, also from a paper beside it.
+                self.use_it(paper.number);
                 shell.return_from(&paper);
             }
         });
@@ -185,9 +261,9 @@ impl TabHost for Tabs {
     }
 
     fn choose(self, tab: Key) {
-        self.leave_for(tab);
-        self.panes.show(Some(tab));
-        self.focus(tab);
+        if let Some(shell) = self.shell() {
+            shell.choose(tab);
+        }
     }
 
     /// A paper is left for the place in the text that it was opened from.
@@ -203,16 +279,17 @@ impl TabHost for Tabs {
         Timer::next_frame(move || match self.shell() {
             // Something can have come up while the tab was held. The keyboard goes there once that is gone.
             Some(shell) if shell.is_covered() => shell.keyboard.region.set(Some(Region::Tabs)),
+            // Who writes a note on a paper, or looks for something, goes on with that after a move.
+            Some(shell) if self.has_keyboard(&shell, tab) => {}
             Some(_) => document.focus(),
             None => {}
         });
     }
 
     fn return_keyboard(self) {
-        let Some(shell) = self.shell().filter(|shell| !shell.is_covered()) else { return };
-        // The press handed it back, unless there was nothing that had it, or that is gone since.
-        if self.keyboard(&shell).is_none() {
-            shell.give_keyboard_back();
+        // The press on a tab handed it back. One on a divider took it.
+        if let Some(shell) = self.shell().filter(|shell| shell.is_covered() || self.keyboard(shell).is_none()) {
+            shell.return_keyboard();
         }
     }
 
@@ -222,6 +299,42 @@ impl TabHost for Tabs {
         }
     }
 
-    /// There is nothing to choose yet.
-    fn menu(self, _: Point, _: Key) {}
+    fn menu(self, at: Point, tab: Key) {
+        // The press goes on its way first.
+        Timer::next_frame(move || {
+            let (Some(shell), Some(document)) = (self.shell(), self.panes.document(tab)) else { return };
+            let (mut menu, mut part) = (Menu::default(), 0);
+            for (step, target) in self.panes.dock.moves(tab) {
+                let (own, label) = words_of(step);
+                if part != own {
+                    (menu, part) = (menu.rule(), own);
+                }
+                menu = menu.row(label, "", move |_| self.move_to(tab, target));
+            }
+            if self.panes.main.get_untracked() != Some(tab) {
+                menu = menu.rule().row("Close", "", move |shell| shell.close_document(&document));
+            }
+            if !menu.is_empty() {
+                let view = self.keyboard(&shell);
+                shell.show_menu(menu, at);
+                shell.keyboard.before_menu.set(view);
+            }
+        });
+    }
+}
+
+/// What a step is called in a menu, and the part of the menu it is in.
+fn words_of(step: Move) -> (u8, &'static str) {
+    match step {
+        Move::Split(Side::Left) => (0, "Split to the left"),
+        Move::Split(Side::Right) => (0, "Split to the right"),
+        Move::Split(Side::Above) => (0, "Split above"),
+        Move::Split(Side::Below) => (0, "Split below"),
+        Move::Into(Side::Left) => (1, "Move to the tabs on the left"),
+        Move::Into(Side::Right) => (1, "Move to the tabs on the right"),
+        Move::Into(Side::Above) | Move::Up => (1, "Move to the tabs above"),
+        Move::Into(Side::Below) | Move::Down => (1, "Move to the tabs below"),
+        Move::Before => (2, "One place to the left"),
+        Move::After => (2, "One place to the right"),
+    }
 }

@@ -180,7 +180,7 @@ pub fn press_button() -> Button {
     xvc_core::press_button().on_event_cont(listener::PointerDown, |_, _| give_caret_back())
 }
 
-pub fn give_caret_back() {
+fn give_caret_back() {
     if let Some(text) = CARET.get() {
         text.request_focus();
     }

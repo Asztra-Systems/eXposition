@@ -30,7 +30,7 @@ impl Desk {
     }
 
     /// Have something at the top of the book deleted, up to where its files are about to go.
-    fn begin_to_delete(&mut self, name: &str) {
+    pub(super) fn begin_to_delete(&mut self, name: &str) {
         let shell = self.test.shell.clone();
         let entry = project::list(&self.at("Book")).unwrap().into_iter().find(|entry| entry.name == name).unwrap();
         shell.ask_to_delete(&entry);

@@ -45,7 +45,7 @@ It contains the compiler, so this takes some two minutes, and is needed again on
 | Try the sample paper, in a new copy | `target\debug\exposition.exe --fresh-demo` |
 | Open that copy as you left it | `target\debug\exposition.exe --demo` |
 | Read a PDF, with nothing else open | `target\debug\exposition.exe C:\path\to\article.pdf` |
-| Read a PDF beside your paper | Click it in the list of files, or press Ctrl+O and choose it from anywhere |
+| Read a PDF beside your paper | Click it in the list of files, or press Ctrl+O and choose it from anywhere. Pull its tab to a side to have it beside your text |
 | Open a Lean file without a paper | `target\debug\exposition.exe C:\path\to\project\File.lean` |
 | Close the window and let Lemma finish | Close it with **×**. While Lemma runs without a window, its icon is in the notification area, often behind the **^** arrow. |
 | Come back | Start `exposition.exe` and press **Resume**, or right-click the icon and choose **Open eXposition** |

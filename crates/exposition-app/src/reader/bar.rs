@@ -362,8 +362,9 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             menu_row("Marks", "Ctrl+Shift+B", Some(|| false), marks)
         })))
         .children(maybe(reader.can_be_full().then(|| menu_row("Full screen", "F11", Some(|| false), full))))
-        .style(|s| s.width(236.0).padding(6.0).gap(1.0));
-    floating(reader, rows, is_full, move || panel.get() == Some(Panel::Menu)).style(|s| s.inset_right(12.0))
+        .style(|s| s.width_full().padding(6.0).gap(1.0));
+    floating(reader, rows, is_full, move || panel.get() == Some(Panel::Menu))
+        .style(|s| s.inset_right(12.0).width(236.0).max_width(92.0.pct()))
 }
 
 // Finding
@@ -394,7 +395,7 @@ pub fn find_bar(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
         });
     });
     let input = field(reader, typed, "Find in this paper", "Find in this paper")
-        .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(80.0).height(26.0));
+        .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(60.0).height(26.0));
     let id = input.id();
     let (asked, live) = (reader.find_asked, reader.clone());
     Effect::new(move |before: Option<()>| {
@@ -416,7 +417,14 @@ pub fn find_bar(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
     let row = Stack::horizontal()
         .children((
             input,
-            status.style(|s| s.color(theme::muted()).font_size(12.0).flex_shrink(0.0).padding_horiz(6.0)),
+            status.style(|s| {
+                s.color(theme::muted())
+                    .font_size(12.0)
+                    .min_width(0.0)
+                    .flex_shrink(1.0)
+                    .text_ellipsis()
+                    .padding_horiz(6.0)
+            }),
             icon_button(icon::CHEVRON_UP, "Previous match (Shift+Enter)", move || before.find_next(false)),
             icon_button(icon::CHEVRON_DOWN, "Next match (Enter)", move || next.find_next(true)),
             icon_button(icon::X, "Close (Escape)", move || close.close_find()),

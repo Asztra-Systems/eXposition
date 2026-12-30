@@ -217,11 +217,7 @@ impl Shell {
     fn tell(&self, said: impl Into<String>) {
         let said = said.into();
         let front = Effect::untrack(|| self.front_source());
-        match (
-            Effect::untrack(|| self.lean.front_file().filter(|_| self.is_lean())),
-            front,
-            self.session.get_untracked(),
-        ) {
+        match (Effect::untrack(|| self.lean.front_file()), front, self.session.get_untracked()) {
             (Some(file), ..) if self.is_in_tabs() => file.view.say(&said),
             (_, Some(source), _) if self.is_in_tabs() => source.writing.say(source.caret()..source.caret(), said),
             (.., Some(session)) => session.tell(said),
@@ -295,7 +291,7 @@ impl Shell {
     }
 
     fn show_declaration(self: &Rc<Self>, checked: &Checked, listed: &Listed, left: BeforeProof, is_other: bool) {
-        let from_lean = Effect::untrack(|| self.is_lean());
+        let from_lean = Effect::untrack(|| self.lean.front_file()).is_some();
         if !from_lean {
             self.leave_spot();
         }
@@ -466,7 +462,7 @@ impl Shell {
             });
         }
         // From Lean, the other side is the paper, whatever became of the declaration.
-        let is_in_lean = Effect::untrack(|| self.is_lean());
+        let is_in_lean = Effect::untrack(|| self.lean.front_file()).is_some();
         if matches!(checked.under, Under::One(_)) && is_in_lean {
             let key = checked.key.clone();
             question = question.also("Show in the paper", move |shell| {
