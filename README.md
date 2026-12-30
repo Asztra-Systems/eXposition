@@ -241,7 +241,9 @@ The `automation` feature of `exposition-app` serves the window to a local driver
 
 Tests never use your own `%LOCALAPPDATA%\eXposition Native`. A desktop built with `automation` does not start unless `EXPOSITION_STATE` names a folder, and neither does `lemma.exe`, which gets the folder from the desktop. Only the normal desktop falls back to yours.
 
-Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. Everything in `cargo test` works in folders that it makes among the temporary files. The tests of the window and the unit tests of `exposition-workspace` cannot write elsewhere.
+Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. The `lemma.exe` that is built with it asks for the same folder, which it gets from the desktop. Everything in `cargo test` works in folders that it makes among the temporary files, and is kept there in the same way.
+
+`cargo test` leaves such an `exposition.exe` and `lemma.exe` in `target\debug`. Run `cargo build` before you start the window again.
 
 ## Third-party material
 

@@ -8,6 +8,7 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use exposition_workspace::fence;
 use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::history::{Author, Version};
 use exposition_workspace::rehearsal::Hold;
@@ -15,6 +16,9 @@ use exposition_workspace::runs::{Cause, Check, Edit, End, Inspection, REQUEST, R
 use exposition_workspace::state::{Lock, PaperId, State};
 use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Outcome, Toolchain};
 use exposition_workspace::wire::{self, Applied, Ask, Receiver, Sender, ToDesktop, ToLemma};
+
+// The runtime would write wherever it is told to.
+const _: () = assert!(fence::IS_ON, "tests need exposition-workspace with its feature `disposable`");
 
 const PAPER: &str = include_str!("../../../examples/first-manuscript/main.tex");
 /// Keeps pdflatex busy for minutes.
@@ -60,7 +64,8 @@ impl Bench {
 
     fn start(&mut self) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lemma"));
-        command.env("EXPOSITION_STATE", self.state.folder()).env("EXPOSITION_TRACE", "1").current_dir(self.dir.path());
+        command.env("EXPOSITION_STATE", self.state.folder()).env("EXPOSITION_TRACE", "1");
+        command.env("EXPOSITION_TEST_ROOT", self.dir.path()).current_dir(self.dir.path());
         self.lemma = Some(command.spawn().unwrap());
     }
 
@@ -477,19 +482,24 @@ fn quitting_during_a_build_leaves_nothing_running() {
     assert!(wire::connect(&bench.state).is_err(), "nothing started again");
 }
 
-/// A launch that forgets the folder must not end up in the researcher's own.
+/// A launch that forgets the folder must not end up in the researcher's own, and
+/// a build for tests needs one that it must not leave.
 #[test]
-fn a_runtime_that_is_not_told_its_folder_does_not_start() {
-    let home = tempfile::tempdir().unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_lemma"));
-    command.env_remove("EXPOSITION_STATE").env("LOCALAPPDATA", home.path()).env("HOME", home.path());
-    let mut lemma = command.current_dir(home.path()).spawn().unwrap();
-    let made = || fs::read_dir(home.path()).unwrap().next().is_some();
-    wait_for("its end, or a folder it made", || (lemma.try_wait().unwrap().is_some() || made()).then_some(()));
-    let _ = lemma.kill();
-    let status = lemma.wait().unwrap();
-    assert!(!made(), "it fell back to the folder of this user");
-    assert!(!status.success());
+fn a_runtime_that_is_not_told_its_folders_does_not_start() {
+    for (missing, code) in [("EXPOSITION_STATE", 1), ("EXPOSITION_TEST_ROOT", 2)] {
+        let home = tempfile::tempdir().unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lemma"));
+        for folder in ["EXPOSITION_STATE", "EXPOSITION_TEST_ROOT", "LOCALAPPDATA", "HOME"] {
+            command.env(folder, home.path());
+        }
+        let mut lemma = command.env_remove(missing).current_dir(home.path()).spawn().unwrap();
+        let made = || fs::read_dir(home.path()).unwrap().next().is_some();
+        wait_for("its end, or a folder it made", || (lemma.try_wait().unwrap().is_some() || made()).then_some(()));
+        let _ = lemma.kill();
+        let status = lemma.wait().unwrap();
+        assert!(!made(), "it started without {missing}");
+        assert_eq!(status.code(), Some(code), "{missing}");
+    }
 }
 
 /// However abruptly the runtime ends, its compiler ends with it.
