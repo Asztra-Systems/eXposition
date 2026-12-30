@@ -120,7 +120,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - Nothing is ever overwritten. If the name is taken, or Windows does not allow it, the reason is shown and you can type another.
 - An open file is saved before it is renamed or moved. It stays open where it was, and Ctrl+Z still takes back what you did before. A Lean file, or one whose new name is not that of a text, has to be opened again, which begins a new undo history. You are asked before that happens.
 - **LaTeX and Typst files that refer to the old path are not changed.** The window says so. If the paper no longer compiles, the error leads to the line, and the last good pages stay until it is corrected.
-- **Delete** asks first and then uses the Recycle Bin of Windows. If it is not certain that you could restore it from there, nothing is deleted, and you can go to it in File Explorer. That is so without a bin, with one that is switched off, too small or too full, in network folders and on removable media. If something cannot be deleted, it stays open as it was.
+- **Delete** asks first and then uses the Recycle Bin of Windows. If it is not certain that you could restore it from there, nothing is deleted, and you can go to it in File Explorer. That is so without a bin, with one that is switched off, too small or too full, in network folders and on removable media. If something cannot be deleted, it stays open as it was. If you type in a file while it is being deleted, it stays open with your text, as [a file that is gone](#when-another-program-writes-an-open-file).
 - The main document, and a folder that contains it, cannot be renamed, moved or deleted here while the paper is built from it. The window says so.
 - A file that is in use by another program or another window is left alone, with the reason.
 - Links to other folders are shown, but eXposition neither looks into them nor changes them.
@@ -189,7 +189,7 @@ If a version cannot be typeset, or there is no LaTeX or no Typst for it, you see
 - **Restore file…** brings back one file. **Restore version…** brings back every file of that version that is different now.
 - Before anything is written, you see which files are replaced and which return. What is there now is kept as **Before restore**, so you can go forward again.
 - Nothing is deleted or moved. If the project has files that the version did not have, or files that were moved since, the window names them and offers a new folder instead. Single files can still be brought back.
-- An open file changes in its tab, as one step for undo. Its line endings may differ from today's; then it is opened anew.
+- An open file changes in its tab, as one step for undo. Its line endings may differ from today's; then it is opened anew. If it cannot be read, it stays open with the text it had, the window says why, and you are asked whose version stays.
 - If Lemma is at work in the project, you can wait or stop it. If the changes of both of you would go, the question says so.
 - If a file changed since you were asked, nothing is written and you see the new list.
 - **Recover to new folder…**, under **More**, makes a separate project from the version and leaves this one alone.

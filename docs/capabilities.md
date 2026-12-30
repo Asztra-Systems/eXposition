@@ -64,6 +64,7 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Call something deleted only if Windows names it in the bin; say so if it is gone and not there | Test |
 | Keep text, caret, undo and redo of an open file through a new name, another folder, or a deletion that is refused, and save to the new place | Test, driven |
 | Ask before the undo history of a file is lost by a rename or a move | Test, driven |
+| Keep what is typed in a file while it is being deleted, and write the file again only when told to | Test, with a stand-in for the bin |
 | Bring the table of contents up to date in the same build that changes a heading or its page | Test, driven |
 | Lead from each of 168 sentences in a manuscript of 106 pages and 26 files to the right file, seven of them called `proof.tex`, and back | Test with that manuscript |
 | Show the final text of every chapter after twelve quick edits in three of them | Driven |
@@ -97,6 +98,7 @@ Checked with a manuscript of four files, the sample paper, and a small Lean proj
 | Keep a compiled PDF byte for byte through a restart; keep none unless asked | Test, driven |
 | Restore one file, go back after a restart, and restore the whole project, each with one build | Test, driven, by the hashes of all files |
 | Restore into an open file as one step for undo | Test |
+| Leave an open file, the paper and the message to Lemma as they are when the restored file is no UTF-8, and say so | Test |
 | Leave files alone that were made later, and offer a new folder | Test, driven |
 | Refuse when a file changed after the question, and ask again with the new list | Test |
 | Restore nothing while Lemma works; wait or stop it | Test, driven |
