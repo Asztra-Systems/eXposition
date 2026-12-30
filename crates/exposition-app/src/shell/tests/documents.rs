@@ -23,13 +23,7 @@ impl Desk {
     /// Close the tab of a file, as its button does.
     fn close(&mut self, path: &Path) {
         let shell = self.test.shell.clone();
-        if let Some(source) = shell.sources.find(path) {
-            shell.close_source(&source);
-        } else if shell.lean.files.with_untracked(|all| all.iter().any(|lean| lean.file.path() == path)) {
-            shell.close_lean(path);
-        } else {
-            shell.close_reference(path);
-        }
+        shell.close_document(&shell.document_at(path).unwrap());
         self.test.settle();
     }
 
@@ -105,7 +99,7 @@ fn a_document_that_is_opened_again_has_another_number() {
     for path in [OPEN, "Book/One.lean", "Book/nash.pdf"].repeat(2) {
         let path = desk.at(path);
         desk.open(&path);
-        let number = desk.test.shell.number_at(&path).unwrap();
+        let number = desk.test.shell.document_at(&path).unwrap().number();
         assert!(Effect::untrack(|| desk.test.shell.panes.is_in_front(number)));
         assert!(!seen.contains(&number), "{} had this number before", path.display());
         seen.push(number);
@@ -140,5 +134,47 @@ fn closing_a_tab_brings_up_the_one_beside_it() {
         assert_eq!(desk.front().as_ref(), Some(&one), "the one after it");
         desk.close(&one);
         assert_eq!(desk.front().as_ref(), Some(&main), "the main document has its place whatever is closed");
+    }
+}
+
+#[test]
+fn without_a_main_document_another_file_comes_to_the_front() {
+    let mut desk = desk();
+    desk.make(&[("Notes/a.md", "A.\n"), ("Notes/b.md", "B.\n"), ("Notes/One.lean", "-- One.\n")]);
+    fs::write(desk.at("Notes/nash.pdf"), super::citing::old()).unwrap();
+    desk.open(&desk.at("Notes"));
+    assert_eq!(desk.front(), None);
+    for path in ["a.md", "b.md", "One.lean", "nash.pdf"] {
+        desk.open(&desk.at("Notes").join(path));
+    }
+    for (closed, front) in [("nash.pdf", "b.md"), ("b.md", "a.md"), ("a.md", "One.lean")] {
+        desk.close(&desk.at("Notes").join(closed));
+        assert_eq!(desk.front(), Some(desk.at("Notes").join(front)));
+    }
+    desk.close(&desk.at("Notes/One.lean"));
+    assert_eq!(desk.front(), None);
+    assert!(!Effect::untrack(|| desk.test.shell.has_front()));
+    // The first paper that is written in there is in front as soon as it is one.
+    desk.make(&[("Notes/main.tex", "\\documentclass{article}\n\\begin{document}\nA.\n\\end{document}\n")]);
+    desk.test.shell.set_main(&desk.at("Notes/main.tex"));
+    desk.test.settle();
+    assert_eq!(desk.front(), Some(desk.at("Notes/main.tex")));
+}
+
+#[test]
+fn one_tab_is_enough_for_looking_things_up_in_lean() {
+    let mut desk = desk();
+    desk.make(&[("Lean/One.lean", "-- One.\n"), ("Other/A.lean", "-- A.\n"), ("Other/B.lean", "-- B.\n")]);
+    desk.open(&desk.at("Lean"));
+    desk.open(&desk.at("Lean/One.lean"));
+    let lean = desk.test.shell.lean.clone();
+    let own = lean.files.get_untracked()[0].workspace.clone();
+    for name in ["A.lean", "B.lean"] {
+        let path = desk.at("Other").join(name);
+        assert!(lean.open_in(&path, &own).unwrap().is_foreign());
+        desk.test.settle();
+        assert_eq!(desk.front(), Some(path));
+        let names: Vec<String> = lean.files.get_untracked().iter().map(|lean| lean.file.name()).collect();
+        assert_eq!(names, ["One.lean", name]);
     }
 }

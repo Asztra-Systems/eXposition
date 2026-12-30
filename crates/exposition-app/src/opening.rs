@@ -19,6 +19,7 @@ use crate::demo;
 use crate::file::{OpenError, OpenFile, Report, SaveState, Saving};
 use crate::manuscript;
 use crate::over::Question;
+use crate::panes::OpenDocument;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
 use crate::restoring::were;
@@ -114,15 +115,9 @@ impl Shell {
     }
 
     fn open_source(self: &Rc<Self>, path: &Path) {
-        let source = match self.sources.find(path) {
-            Some(source) => source,
-            None => match self.sources.load(path, false) {
-                Ok(source) => {
-                    self.sources.add(&source);
-                    source
-                }
-                Err(error) => return self.trouble.set(Some(error.to_string())),
-            },
+        let source = match self.sources.open(path) {
+            Ok(source) => source,
+            Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         self.panes.show(self.front_of(&source));
         self.focus(Region::Tabs);
@@ -194,8 +189,8 @@ impl Shell {
             }
             self.sources.close_all_but(kept);
             self.lean.close_all();
-            for reference in self.references.try_update(std::mem::take).unwrap_or_default() {
-                reference.close();
+            for reference in self.references.get_untracked() {
+                self.panes.give_up(&OpenDocument::Reference(reference));
             }
             self.vanished.set(None);
             self.candidates.set(Vec::new());
@@ -282,8 +277,8 @@ impl Shell {
     /// Open the sources that were open, as they were left. One that is gone, or
     /// that another window has, is passed over.
     fn bring_back(self: &Rc<Self>, known: &Project, main: Option<&Rc<SourceView>>) {
-        if let Some(main) = main {
-            self.sources.add(main);
+        if let Some(main) = main.filter(|main| self.sources.find(&main.file.path()).is_none()) {
+            self.panes.open(OpenDocument::Source(main.clone()));
         }
         for tab in &known.tabs {
             let Some(path) = known.path(&tab.path) else { continue };
@@ -291,12 +286,10 @@ impl Shell {
                 main.start_at(tab.left);
             } else if path.is_file()
                 && Kind::of(&path).is_source()
-                && self.sources.check_place(&path).is_ok()
                 && self.sources.find(&path).is_none()
-                && let Ok(source) = self.sources.load(&path, false)
+                && let Ok(source) = self.sources.open_own(&path)
             {
                 source.start_at(tab.left);
-                self.sources.add(&source);
             }
         }
     }
@@ -346,7 +339,9 @@ impl Shell {
     }
 
     fn change_main(self: &Rc<Self>, path: &Path) {
-        let source = match self.sources.find(path).map_or_else(|| self.sources.load(path, true), Ok) {
+        let known = self.sources.find(path);
+        let is_open = known.is_some();
+        let source = match known.map_or_else(|| self.sources.load(path, true), Ok) {
             Ok(source) => source,
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
@@ -360,10 +355,10 @@ impl Shell {
                 self.session.set(None);
                 session.close();
             }
-            self.sources.list.update(|list| {
-                list.retain(|one| !Rc::ptr_eq(one, &source));
-                list.insert(0, source.clone());
-            });
+            if !is_open {
+                self.panes.open(OpenDocument::Source(source.clone()));
+            }
+            self.panes.order_sources(|one| !Rc::ptr_eq(one, &source));
             self.begin(&source);
         });
         self.record();

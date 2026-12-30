@@ -32,6 +32,7 @@ use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 
 use crate::differences::Differences;
+use crate::sources::PARTING;
 
 /// How long typing pauses before the text is saved, and how long a save is put
 /// off while typing goes on.
@@ -385,6 +386,13 @@ impl OpenFile {
         }
         lock(&self.on_disk).is_away = true;
         self.lock.take();
+    }
+
+    /// Close it, and free what it owned once nothing moves in its views any more.
+    pub fn let_go(&self) {
+        self.close();
+        let scope = self.scope;
+        Timer::after(PARTING, move || scope.dispose());
     }
 
     // Moving

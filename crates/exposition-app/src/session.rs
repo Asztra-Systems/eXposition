@@ -121,9 +121,7 @@ impl Session {
     /// followed through the edits of that same file.
     pub fn reveal_source(&self, build: &Build, span: SourceSpan) {
         let Some(typeset) = build.sources.get(span.file) else { return };
-        let known = self.sources.find(&typeset.path).map(Ok);
-        let source = known.unwrap_or_else(|| self.sources.open_unchanged(&typeset.path, typeset.hash));
-        match source {
+        match self.sources.open_unchanged(&typeset.path, typeset.hash) {
             Ok(source) => match source.file.revision_of(typeset.hash) {
                 Some(revision) => self.reveal_in(&source, span.range, revision),
                 None => self.tell(CHANGED),
@@ -143,15 +141,9 @@ impl Session {
     /// `compiled` is its place in the text that LaTeX read, and is followed
     /// through the edits since.
     pub fn reveal_line(&self, path: Option<&Path>, line: u32, compiled: Option<&Place>) {
-        let open = |path: &Path| match (self.sources.find(path), compiled) {
-            (Some(source), _) => Ok(source),
-            (None, Some(compiled)) => self.sources.open_unchanged(path, compiled.hash),
-            (None, None) => {
-                self.sources.check_place(path)?;
-                let source = self.sources.load(path, false).map_err(|error| error.to_string())?;
-                self.sources.add(&source);
-                Ok(source)
-            }
+        let open = |path: &Path| match compiled {
+            Some(compiled) => self.sources.open_unchanged(path, compiled.hash),
+            None => self.sources.open_own(path),
         };
         let source = match path.map_or_else(|| Ok(self.source.clone()), open) {
             Ok(source) => source,

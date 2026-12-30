@@ -27,13 +27,13 @@ use exposition_workspace::runs;
 use exposition_workspace::state::State;
 use floem::kurbo::Size;
 use floem::prelude::*;
-use floem::reactive::ChannelSignal;
+use floem::reactive::{ChannelSignal, ReadSignal};
 
 use crate::file::{OpenError, OpenFile};
 use crate::infoview::{self, InfoView};
 use crate::inspect::Inspector;
 use crate::lean_editor::LeanView;
-use crate::panes::Panes;
+use crate::panes::{OpenDocument, Panes};
 use crate::sources::OnReport;
 
 /// How long a server gets to end by itself.
@@ -153,6 +153,19 @@ impl LeanFile {
         self.file.is_read_only()
     }
 
+    /// End what goes with its tab. Its server ends too after a while, if nothing else needs it.
+    pub fn let_go(self: &Rc<Self>) {
+        if !self.is_foreign() {
+            self.workspace.session(|session| session.close(&self.file.path()));
+        }
+        if let Some(lean) = self.view.lean() {
+            lean.info.closed(self);
+            let workspace = self.workspace.clone();
+            Timer::after(VISIT, move || lean.end_unused(&workspace));
+        }
+        self.file.let_go();
+    }
+
     /// Take over what the session knows about this file.
     fn refresh(self: &Rc<Self>) {
         let known = self.workspace.session(|session| {
@@ -253,7 +266,7 @@ struct Lookup {
 pub struct Lean {
     state: Arc<State>,
     scope: Scope,
-    pub files: RwSignal<Vec<Rc<LeanFile>>>,
+    pub files: ReadSignal<Vec<Rc<LeanFile>>>,
     panes: Panes,
     workspaces: RefCell<Vec<Rc<Workspace>>>,
     pub info: InfoView,
@@ -275,7 +288,7 @@ impl Lean {
         let lean = Rc::new(Self {
             state,
             scope,
-            files: scope.create_rw_signal(Vec::new()),
+            files: panes.lean_files(),
             panes,
             workspaces: RefCell::default(),
             info: InfoView::new(scope, panes.layout),
@@ -320,7 +333,10 @@ impl Lean {
         let file = match self.tab(path) {
             Some(file) => file,
             None => match self.scope.enter(|| self.load(path, workspace, own.is_none())) {
-                Ok(file) => file,
+                Ok(file) => {
+                    self.take_in(usize::MAX, &file);
+                    file
+                }
                 Err(error) => {
                     self.trouble.set(Some(error.to_string()));
                     return None;
@@ -350,15 +366,6 @@ impl Lean {
             file,
         });
         if foreign {
-            // One tab is enough for looking things up.
-            let shown = self.files.with_untracked(|files| files.iter().find(|file| file.is_foreign()).cloned());
-            self.files.update(|files| {
-                files.retain(|file| !file.is_foreign());
-                files.push(lean.clone());
-            });
-            if let Some(shown) = shown {
-                let_go(&shown);
-            }
             return Ok(lean);
         }
         if let Some(reported) = self.on_report.borrow().clone() {
@@ -372,73 +379,54 @@ impl Lean {
                 lean.refresh();
             }
         });
-        self.files.update(|files| files.push(lean.clone()));
-        workspace.visits.borrow_mut().remove(&lean.file.path());
-        match workspace.status.get_untracked() {
-            Status::Off => self.start(workspace),
-            _ => hand_over(&lean),
-        }
         Ok(lean)
     }
 
-    /// Close a tab. What cannot be saved stays open.
-    pub fn close(self: &Rc<Self>, path: &Path) {
-        let Some(lean) = self.tab(path) else { return };
-        if !lean.file.settle() {
-            lean.file.save();
-            return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", lean.file.name())));
+    /// Give a file a tab at this place among the others, and have Lean know of it.
+    fn take_in(self: &Rc<Self>, at: usize, lean: &Rc<LeanFile>) {
+        let document = |lean: &Rc<LeanFile>| OpenDocument::Lean(lean.clone());
+        if lean.is_foreign() {
+            // One tab is enough for looking things up.
+            let shown = self.files.with_untracked(|files| files.iter().find(|file| file.is_foreign()).cloned());
+            return Effect::batch(|| {
+                self.panes.open_at(at, document(lean));
+                let Some(shown) = shown else { return };
+                if Effect::untrack(|| self.panes.is_in_front(shown.file.number)) {
+                    self.panes.bring_forward(Some(lean.file.number));
+                }
+                self.panes.give_up(&document(&shown));
+            });
         }
-        self.put_away(&lean);
-    }
-
-    /// Close a tab whose text is saved, or whose file is gone.
-    pub fn put_away(self: &Rc<Self>, lean: &Rc<LeanFile>) {
-        let path = &lean.file.path();
-        let next = self.files.with_untracked(|files| {
-            let at = files.iter().position(|one| Rc::ptr_eq(one, lean))?;
-            files.get(at + 1).or_else(|| files.get(at.checked_sub(1)?)).map(|one| one.file.number)
-        });
-        lean.workspace.session(|session| session.close(path));
-        self.info.closed(lean);
-        let_go(lean);
-        if Effect::untrack(|| self.panes.is_in_front(lean.file.number)) {
-            self.panes.bring_forward(next);
+        self.panes.open_at(at, document(lean));
+        lean.workspace.visits.borrow_mut().remove(&lean.file.path());
+        match lean.workspace.status.get_untracked() {
+            Status::Off => self.start(&lean.workspace),
+            _ => hand_over(lean),
         }
-        self.files.update(|files| files.retain(|one| !Rc::ptr_eq(one, lean)));
-        let (this, workspace) = (self.clone(), lean.workspace.clone());
-        Timer::after(VISIT, move || this.end_unused(&workspace));
     }
 
     /// Read a file again that is another text now. Its tab and its place stay.
     pub fn open_anew(self: &Rc<Self>, lean: &Rc<LeanFile>) {
-        let (path, workspace) = (lean.file.path(), &lean.workspace);
         let was_in_front = Effect::untrack(|| self.panes.is_in_front(lean.file.number));
         let (before, left) = (lean.file.text(), lean.view.left());
-        let at = self.files.with_untracked(|files| files.iter().position(|one| Rc::ptr_eq(one, lean)));
-        self.put_away(lean);
-        let new = match self.scope.enter(|| self.load(&path, workspace, false)) {
+        let at = self.panes.give_up(&OpenDocument::Lean(lean.clone()));
+        let new = match self.scope.enter(|| self.load(&lean.file.path(), &lean.workspace, false)) {
             Ok(new) => new,
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         new.view.start_at(left.in_other(&before, &new.file.text()));
+        self.take_in(at, &new);
         if was_in_front {
             self.panes.bring_forward(Some(new.file.number));
         }
-        self.files.update(|files| {
-            files.retain(|one| !Rc::ptr_eq(one, &new));
-            files.insert(at.unwrap_or(files.len()).min(files.len()), new);
-        });
     }
 
     /// Close every tab, whatever is not saved.
     pub fn close_all(self: &Rc<Self>) {
         self.trail.update(Vec::clear);
         self.info.unpin();
-        for lean in self.files.try_update(std::mem::take).unwrap_or_default() {
-            lean.workspace.session(|session| session.close(&lean.file.path()));
-            let_go(&lean);
-            let (this, workspace) = (self.clone(), lean.workspace.clone());
-            Timer::after(VISIT, move || this.end_unused(&workspace));
+        for lean in self.files.get_untracked() {
+            self.panes.give_up(&OpenDocument::Lean(lean));
         }
     }
 
@@ -926,14 +914,6 @@ impl Lean {
         }
         self.step(&run, |question, session| question.answer(session, &asked, reply));
     }
-}
-
-/// Close the file of a tab, and free what it owned once nothing moves in its
-/// views any more.
-fn let_go(lean: &LeanFile) {
-    lean.file.close();
-    let scope = lean.file.scope;
-    Timer::after(Duration::from_secs(5), move || scope.dispose());
 }
 
 /// See to it that the server has the text of a tab, as it is now.

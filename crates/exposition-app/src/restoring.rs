@@ -26,6 +26,7 @@ use crate::explorer::{choose, folder_name};
 use crate::file::OpenFile;
 use crate::opening::is_typeset;
 use crate::over::{Over, Question, sheet, stop_button};
+use crate::panes::OpenDocument;
 use crate::paper::BuildState;
 use crate::past::{called, moment, people};
 use crate::shell::{Region, Shell};
@@ -354,8 +355,6 @@ impl Shell {
         let Some(source) = self.sources.find(path) else { return };
         let (before, left) = (source.file.text(), source.left());
         let was_in_front = Effect::untrack(|| self.panes.is_in_front(source.file.number));
-        let list = self.sources.list.get_untracked();
-        let at = list.iter().position(|one| Rc::ptr_eq(one, &source)).unwrap_or(list.len());
         let session = self.session.get_untracked().filter(|session| Rc::ptr_eq(&session.source, &source));
         let draft = session.map(|session| {
             self.save_places();
@@ -363,7 +362,7 @@ impl Shell {
             session.close();
             session.conversation.draft_text()
         });
-        self.sources.close(&source);
+        let at = self.panes.give_up(&OpenDocument::Source(source));
         let new: Rc<SourceView> = match self.sources.load(path, draft.is_some()) {
             Ok(new) => new,
             Err(error) => return self.trouble.set(Some(error.to_string())),
@@ -372,7 +371,7 @@ impl Shell {
         if was_in_front {
             self.panes.bring_forward(Some(new.file.number));
         }
-        self.sources.list.update(|list| list.insert(at.min(list.len()), new.clone()));
+        self.panes.open_at(at, OpenDocument::Source(new.clone()));
         if let Some(draft) = draft {
             self.begin(&new);
             if let Some(session) = self.session.get_untracked().filter(|_| !draft.is_empty()) {

@@ -83,12 +83,12 @@ impl Desk {
         Effect::untrack(|| self.test.shell.front_path())
     }
 
-    fn tabs(&self) -> Vec<String> {
+    pub fn tabs(&self) -> Vec<String> {
         let shell = &self.test.shell;
         shell.sources.list.get_untracked().iter().map(|one| shell.sources.name(&one.file.path())).collect()
     }
 
-    fn trouble(&self) -> String {
+    pub fn trouble(&self) -> String {
         self.test.shell.trouble.get_untracked().unwrap_or_default()
     }
 

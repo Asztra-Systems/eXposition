@@ -17,6 +17,7 @@ use crate::file::OpenFile;
 use crate::lean::LeanFile;
 use crate::over::Question;
 use crate::palette::Purpose;
+use crate::panes::OpenDocument;
 use crate::reader::is_same;
 use crate::reader::reference::Reference;
 use crate::shell::{Region, Shell};
@@ -35,6 +36,12 @@ struct Open {
 impl Open {
     fn files(&self) -> impl Iterator<Item = &Rc<OpenFile>> {
         self.sources.iter().map(|one| &one.file).chain(self.lean.iter().map(|one| &one.file))
+    }
+
+    fn documents(&self) -> impl Iterator<Item = OpenDocument> {
+        let sources = self.sources.iter().cloned().map(OpenDocument::Source);
+        let lean = self.lean.iter().cloned().map(OpenDocument::Lean);
+        sources.chain(lean).chain(self.references.iter().cloned().map(OpenDocument::Reference))
     }
 }
 
@@ -302,10 +309,16 @@ impl Shell {
             if front.is_some() {
                 self.panes.bring_forward(None);
             }
-            open.sources.iter().for_each(|one| self.sources.close(one));
-            open.lean.iter().for_each(|one| self.lean.put_away(one));
-            open.references.iter().for_each(|one| self.close_reference(&one.path));
+            for document in open.documents() {
+                if let Err(reason) = self.panes.close(&document) {
+                    self.trouble.set(Some(reason));
+                }
+            }
         });
+        if !open.references.is_empty() {
+            // One of them may have had the keyboard.
+            self.focus(self.main_region());
+        }
         Closed { files, order, front }
     }
 
@@ -318,11 +331,8 @@ impl Shell {
                 match (Kind::of(&path), left) {
                     (Kind::Lean, _) => _ = self.lean.open(&path),
                     (Kind::Pdf, _) => self.bring_reference(&path),
-                    (kind, Some(left)) if kind.is_source() => match self.sources.load(&path, false) {
-                        Ok(source) => {
-                            source.start_at(*left);
-                            self.sources.add(&source);
-                        }
+                    (kind, Some(left)) if kind.is_source() => match self.sources.open(&path) {
+                        Ok(source) => source.start_at(*left),
                         Err(error) => self.trouble.set(Some(error.to_string())),
                     },
                     // It has another ending now, and is no text any more.
@@ -330,11 +340,9 @@ impl Shell {
                 }
             }
             let order: Vec<PathBuf> = closed.order.iter().map(|path| moved_path(path, from, to)).collect();
-            self.sources.list.update(|list| {
-                list.sort_by_key(|one| order.iter().position(|path| *path == one.file.path()));
-            });
-            let front = closed.front.and_then(|front| self.number_at(&moved_path(&front, from, to)));
-            self.panes.bring_forward(front.or(before));
+            self.panes.order_sources(|one| order.iter().position(|path| *path == one.file.path()));
+            let front = closed.front.and_then(|front| self.document_at(&moved_path(&front, from, to)));
+            self.panes.bring_forward(front.map(|front| front.number()).or(before));
         });
     }
 

@@ -20,6 +20,7 @@ use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Size;
 use floem::prelude::*;
+use floem::reactive::ReadSignal;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::{AnyView, ViewId};
 
@@ -34,7 +35,7 @@ use crate::menu::Menu;
 use crate::names::Names;
 use crate::over::{self, Over, Stops};
 use crate::palette::Purpose;
-use crate::panes::Panes;
+use crate::panes::{OpenDocument, Panes};
 use crate::paper::{BuildState, Paper};
 use crate::past::Past;
 use crate::preferences::{Look, Owner, Preferences};
@@ -109,7 +110,7 @@ pub struct Shell {
     /// Counts the PDFs that were chosen for an entry. The last one counts.
     pub choosing: Cell<u64>,
     /// The PDFs that are open for reading.
-    pub references: RwSignal<Vec<Rc<Reference>>>,
+    pub references: ReadSignal<Vec<Rc<Reference>>>,
     pub desk: Desk,
     pub trouble: RwSignal<Option<String>>,
     /// Something about the files that is worth knowing and no trouble.
@@ -171,7 +172,7 @@ impl Shell {
         let preferences = Rc::new(preferences);
         let lookups = scope.create_rw_signal(preferences.lookups());
         let desk = Desk { views: Rc::new(Views::in_folder(state.folder())), stage: scope.create_rw_signal(None) };
-        let sources = Sources::new(state.clone(), scope);
+        let sources = Sources::new(state.clone(), scope, panes);
         let folder = sources.folder;
         let session = scope.create_rw_signal(None);
         let lean = Lean::new(state.clone(), scope, panes, trouble);
@@ -188,7 +189,7 @@ impl Shell {
             asking: lean.asking.clone(),
             choosing: Cell::default(),
             lean,
-            references: scope.create_rw_signal(Vec::new()),
+            references: panes.references(),
             frame: Frame::new(scope, preferences.clone(), desk.stage),
             desk,
             tree: Tree::new(scope, folder),
@@ -620,7 +621,7 @@ impl Shell {
         let reference = known.unwrap_or_else(|| {
             let reference = Reference::open(self.scope, self.desk.clone(), path, self.keep());
             self.host_reference(&reference);
-            self.references.update(|all| all.push(reference.clone()));
+            self.panes.open(OpenDocument::Reference(reference.clone()));
             reference
         });
         self.panes.show(Some(reference.number));
@@ -635,50 +636,24 @@ impl Shell {
         self.panes.layout.set(layout);
     }
 
-    /// Close the tab of a Lean file.
-    fn close_lean(self: &Rc<Self>, path: &Path) {
-        self.lean.close(path);
-        self.focus(self.main_region());
-    }
-
-    /// Close the tab of a source. What cannot be saved stays open.
-    fn close_source(self: &Rc<Self>, source: &Rc<SourceView>) {
+    /// Close the tab of a document. What cannot be saved stays open, and it is said why.
+    pub fn close_document(self: &Rc<Self>, document: &OpenDocument) {
         self.trouble.set(None);
-        if !source.file.settle() {
-            source.file.save();
-            return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", source.file.name())));
-        }
-        let list = self.sources.list.get_untracked();
-        let others: Vec<_> = list.iter().filter(|one| !Effect::untrack(|| self.is_main(&one.file.path()))).collect();
-        let at = others.iter().position(|one| Rc::ptr_eq(one, source)).unwrap_or(0);
-        let next = others.get(at + 1).or_else(|| others.get(at.checked_sub(1)?)).map(|one| one.file.number);
-        Effect::batch(|| {
-            if Effect::untrack(|| self.panes.is_in_front(source.file.number)) {
-                self.panes.bring_forward(next);
+        if let Err(reason) = self.panes.close(document) {
+            self.trouble.set(Some(reason));
+            if let OpenDocument::Reference(paper) = document {
+                // Its note is there to be seen to.
+                return self.panes.show(Some(paper.number));
             }
-            self.sources.close(source);
-        });
+        }
         self.focus(self.main_region());
     }
 
     pub fn close_reference(self: &Rc<Self>, path: &Path) {
-        let all = self.references.get_untracked();
-        let Some(at) = all.iter().position(|one| one.path == path) else { return };
-        if !all[at].reader.settle_notes() {
-            self.panes.show(Some(all[at].number));
-            return self.trouble.set(Some(format!("A note on {} is not saved, so it stays open.", all[at].name)));
+        let known = self.references.with_untracked(|all| all.iter().find(|one| one.path == path).cloned());
+        if let Some(reference) = known {
+            self.close_document(&OpenDocument::Reference(reference));
         }
-        all[at].close();
-        let next = all.get(at + 1).or_else(|| all.get(at.checked_sub(1)?)).map(|one| one.number);
-        Effect::batch(|| {
-            if Effect::untrack(|| self.panes.is_in_front(all[at].number)) {
-                self.panes.bring_forward(next);
-            }
-            self.references.update(|all| {
-                all.remove(at);
-            });
-        });
-        self.focus(self.main_region());
     }
 
     /// The reference in front.
@@ -736,16 +711,18 @@ impl Shell {
         file.or_else(|| Some(self.reference()?.path.clone()))
     }
 
-    /// The number of what is open at a path.
-    pub fn number_at(&self, path: &Path) -> Option<u64> {
-        let source = self.sources.find(path).map(|source| source.file.number);
-        let lean = |all: &Vec<Rc<LeanFile>>| Some(all.iter().find(|one| one.file.path() == path)?.file.number);
-        let reference = |all: &Vec<Rc<Reference>>| Some(all.iter().find(|one| one.path == path)?.number);
-        source.or_else(|| self.lean.files.with_untracked(lean)).or_else(|| self.references.with_untracked(reference))
+    /// What is open at a path.
+    pub fn document_at(&self, path: &Path) -> Option<OpenDocument> {
+        let lean = |all: &Vec<Rc<LeanFile>>| all.iter().find(|one| one.file.path() == path).cloned();
+        let reference = |all: &Vec<Rc<Reference>>| all.iter().find(|one| one.path == path).cloned();
+        let source = self.sources.find(path).map(OpenDocument::Source);
+        source
+            .or_else(|| self.lean.files.with_untracked(lean).map(OpenDocument::Lean))
+            .or_else(|| self.references.with_untracked(reference).map(OpenDocument::Reference))
     }
 
     pub fn is_open(&self, path: &Path) -> bool {
-        self.number_at(path).is_some()
+        self.document_at(path).is_some()
     }
 
     /// Whether the paper is built from this file.
@@ -1381,11 +1358,12 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
             |source| (source.file.number, source.file.follow_path()),
             move |source| {
                 let (path, shell) = (source.file.path(), closing_source.clone());
-                let (number, closed) = (source.file.number, source.clone());
+                let (number, closed) = (source.file.number, OpenDocument::Source(source.clone()));
                 let is_front = move || is_in_front(number);
                 let dot = Some(saved_dot(&source.file));
                 let choose = choose_source(&source);
-                tab(&path, dot, is_front, (file_name, room), apart, choose, Some(move || shell.close_source(&closed)))
+                let close = Some(move || shell.close_document(&closed));
+                tab(&path, dot, is_front, (file_name, room), apart, choose, close)
             },
         )
         .style(|s| s.height_full().flex_shrink(0.0));
@@ -1396,7 +1374,7 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
             move || files.get(),
             |lean| lean.file.number,
             move |file: Rc<LeanFile>| {
-                let (number, closed) = (file.file.number, file.file.path());
+                let (number, closed) = (file.file.number, OpenDocument::Lean(file.clone()));
                 let shell = closing_lean.clone();
                 let view = file.view.clone();
                 let choose = move || {
@@ -1405,7 +1383,7 @@ fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 };
                 let is_front = move || is_in_front(number);
                 let dot = Some(saved_dot(&file.file));
-                let close = Some(move || shell.close_lean(&closed));
+                let close = Some(move || shell.close_document(&closed));
                 tab(&file.file.path(), dot, is_front, (file_name, room), apart, choose, close)
             },
         )
