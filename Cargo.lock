@@ -1039,6 +1039,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "unicode-normalization",
+ "xvc-core",
 ]
 
 [[package]]
@@ -7520,6 +7521,15 @@ checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
 name = "xvc-base"
 version = "0.1.0"
 dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "xvc-core"
+version = "0.1.0"
+dependencies = [
+ "floem",
+ "wgpu",
  "windows-sys 0.61.2",
 ]
 

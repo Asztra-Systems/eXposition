@@ -27,6 +27,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
+# How the window starts, together with Xvibecode.
+xvc-core.workspace = true
 floem_mcp = { workspace = true, optional = true }
 
 [dev-dependencies]

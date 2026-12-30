@@ -74,9 +74,9 @@ use std::path::PathBuf;
 
 use exposition_workspace::fence;
 use exposition_workspace::state::{FOLDER_VARIABLE, State};
-use floem::Application;
 use floem::kurbo::Point;
 use floem::window::{Icon, RgbaIcon, WindowConfig, WindowsCornerPreference};
+use xvc_core::Graphics;
 
 const USAGE: &str = "Usage: exposition [FOLDER | PAPER.tex | PAPER.typ | PAPER.pdf | FILE.lean | --demo | --fresh-demo]
 
@@ -91,6 +91,7 @@ fn main() {
         println!("{USAGE}");
         return;
     }
+    let begun = xvc_core::begin(Graphics::LeaveToFloem);
     let Some(folder) = state_folder(State::named_folder(), cfg!(feature = "automation")) else {
         eprintln!("This build is for automated tests. Set {FOLDER_VARIABLE} to a folder of the test.");
         std::process::exit(2);
@@ -164,18 +165,13 @@ fn main() {
     if let Some(place) = place {
         window = window.position(Point::new(place.x, place.y));
     }
-    Application::new()
-        .open_window(
-            move |_| {
-                let shell = shell::Shell::new(state, preferences);
-                if let Some(path) = &path {
-                    shell.open(path);
-                }
-                shell::view(shell)
-            },
-            Some(window),
-        )
-        .run();
+    xvc_core::run(begun, window, move |_| {
+        let shell = shell::Shell::new(state, preferences);
+        if let Some(path) = &path {
+            shell.open(path);
+        }
+        shell::view(shell)
+    });
 }
 
 /// The folder that was named, or this user's own. A window that is automated
