@@ -1,5 +1,6 @@
 //! The frame of the window, which the system does not draw: the title bar with
-//! its View menu, the edges, and the place on the screen.
+//! its View menu, and the place on the screen. The edges and the three buttons
+//! are those of `xvc-core`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -130,6 +131,15 @@ pub fn system_theme(appearance: theme::Appearance) -> floem::window::Theme {
     }
 }
 
+/// Where a window has to be to cover this screen.
+///
+/// A driver for OpenGL can give a window that is exactly as large as its screen a way of its own to the monitor, and
+/// then goes on showing the picture from before it grew. So this one is a little larger, by a line below the screen.
+fn covering(screen: Rect) -> Rect {
+    let line = if cfg!(windows) { 1.0 } else { 0.0 };
+    Rect::new(screen.x0, screen.y0, screen.x1, screen.y1 + line)
+}
+
 /// The paper that fills the screen, over everything else.
 pub fn stage(frame: &Rc<Frame>) -> impl IntoView + use<> {
     let stage = frame.stage;
@@ -143,7 +153,7 @@ pub fn stage(frame: &Rc<Frame>) -> impl IntoView + use<> {
         let window = Window::current();
         if is_full {
             // Floem cannot ask the system for it.
-            let Some(screen) = window.monitor_bounds().map(xvc_core::covering) else { return is_full };
+            let Some(screen) = window.monitor_bounds().map(covering) else { return is_full };
             let is_maximized = window.is_maximized();
             before.set(Some((is_maximized, window.outer_bounds().filter(|_| !is_maximized))));
             if !is_maximized {

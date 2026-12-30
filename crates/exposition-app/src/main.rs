@@ -80,7 +80,6 @@ use exposition_workspace::fence;
 use exposition_workspace::state::{FOLDER_VARIABLE, State};
 use floem::kurbo::Point;
 use floem::window::{Icon, RgbaIcon, WindowConfig, WindowsCornerPreference};
-use xvc_core::Graphics;
 
 const USAGE: &str = "Usage: exposition [FOLDER | PAPER.tex | PAPER.typ | PAPER.pdf | FILE.lean | --demo | --fresh-demo]
 
@@ -99,7 +98,7 @@ fn main() {
         println!("{USAGE}");
         return;
     }
-    let begun = xvc_core::begin(Graphics::PreferOpenGl);
+    let begun = xvc_core::begin();
     let Some(folder) = state_folder(State::named_folder(), cfg!(feature = "automation")) else {
         eprintln!("This build is for automated tests. Set {FOLDER_VARIABLE} to a folder of the test.");
         std::process::exit(2);
