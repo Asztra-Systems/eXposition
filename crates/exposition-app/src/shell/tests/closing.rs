@@ -1,0 +1,430 @@
+//! Closing the window, quitting and leaving a project, and what is never lost by it unasked.
+
+use exposition_workspace::state::Lock;
+use floem::event::WindowEvent;
+
+use super::projects::{Desk, desk, patiently};
+use super::*;
+use crate::conversation::Passage;
+use crate::file::SaveState;
+use crate::over::Question;
+use crate::restoring::Phase;
+
+const CHAPTER: &str = "Book/closed/proof.tex";
+const NOTES: &str = "Book/notes.md";
+
+/// A file that cannot be written, since a folder has its place for now.
+struct Blocked {
+    path: PathBuf,
+}
+
+impl Blocked {
+    fn new(desk: &Desk, path: &str) -> Self {
+        let path = desk.at(path);
+        patiently(|| fs::rename(&path, path.with_extension("aside")));
+        fs::create_dir(&path).unwrap();
+        Self { path }
+    }
+
+    fn end(self) {
+        fs::remove_dir(&self.path).unwrap();
+        fs::rename(self.path.with_extension("aside"), &self.path).unwrap();
+    }
+
+    fn on_disk(&self) -> String {
+        fs::read_to_string(self.path.with_extension("aside")).unwrap()
+    }
+}
+
+/// A paper with a chapter in front.
+fn book() -> Desk {
+    let mut desk = desk();
+    let book = desk.book("Book");
+    desk.open(&book);
+    desk.open(&book.join("closed/proof.tex"));
+    desk
+}
+
+fn file(desk: &Desk, path: &str) -> Rc<OpenFile> {
+    desk.test.shell.sources.find(&desk.at(path)).unwrap().file.clone()
+}
+
+/// The book with text in a chapter that cannot be saved.
+fn blocked() -> (Desk, Blocked) {
+    let mut desk = book();
+    let block = Blocked::new(&desk, CHAPTER);
+    desk.test.type_in("Mine. ");
+    desk.until("the save failed", |desk| {
+        matches!(file(desk, CHAPTER).save_state.get_untracked(), SaveState::Failed(_))
+    });
+    (desk, block)
+}
+
+impl Desk {
+    /// As the close button and the taskbar do it.
+    pub fn request_close(&mut self) {
+        self.test.window.dispatch_event(Event::Window(WindowEvent::CloseRequested));
+        self.test.see_what_follows();
+    }
+
+    fn quit(&mut self) {
+        self.test.shell.quit();
+        self.test.settle();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.test.window.is_window_closed()
+    }
+
+    fn asked(&self) -> Option<Rc<Question>> {
+        match self.test.shell.over.get_untracked() {
+            Some(Over::Question(asked)) => Some(asked),
+            _ => None,
+        }
+    }
+
+    /// Take the choice that is not the safe one.
+    pub fn discard(&mut self) {
+        self.test.press_once(NamedKey::Tab);
+        self.test.press_once(NamedKey::Enter);
+    }
+
+    fn waits_for_the_end(&mut self) {
+        for _ in 0..500 {
+            if self.is_closed() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            self.test.see_what_follows();
+        }
+        panic!("it never came to an end");
+    }
+
+    fn type_to_lemma(&mut self, text: &str) {
+        self.test.focus(Region::Lemma);
+        self.test.type_in(text);
+    }
+}
+
+impl Test {
+    /// Less time goes by here than a save waits for. So none is under way when the window closes.
+    fn press_once(&mut self, key: NamedKey) {
+        for _ in 0..3 {
+            self.window.settle().unwrap();
+            self.window.advance_clock(Duration::from_millis(20));
+        }
+        let code = if key == NamedKey::Enter { Code::Enter } else { Code::Unidentified };
+        self.window.key_press(Key::Named(key), code, Modifiers::empty());
+        self.see_what_follows();
+    }
+
+    /// Nobody is there to hear what still arrives for a window that is closed.
+    fn see_what_follows(&mut self) {
+        if !self.window.is_window_closed() {
+            self.window.settle().unwrap();
+        }
+    }
+}
+
+fn labels(asked: &Question) -> Vec<&str> {
+    asked.choices.iter().map(|choice| choice.label.as_str()).collect()
+}
+
+#[test]
+fn no_number_of_requests_to_close_discards_anything() {
+    let (mut desk, block) = blocked();
+    desk.open(&desk.at("Book/main.tex"));
+    desk.request_close();
+    let asked = desk.asked().expect("it is asked");
+    assert_eq!(asked.title, "closed/proof.tex is not saved");
+    assert!(asked.text.contains("the last changes in closed/proof.tex"), "{}", asked.text);
+    assert_eq!(labels(&asked), ["Stay", "Discard and close"]);
+    assert_eq!(desk.front(), Some(desk.at(CHAPTER)), "what stands in the way is in view");
+    // The close button, the taskbar and the key, again and again.
+    for _ in 0..3 {
+        desk.request_close();
+        desk.test.window.double_click(1440.0 - 20.0, 12.0);
+        desk.test.settle();
+        desk.test.control("q");
+        assert!(desk.asked().is_some_and(|now| Rc::ptr_eq(&now, &asked)), "there is one question");
+    }
+    assert!(!desk.is_closed() && !desk.test.shell.quitting.get_untracked());
+
+    // Its first choice has the keyboard, and stays. So does Escape.
+    for key in [NamedKey::Enter, NamedKey::Escape] {
+        desk.request_close();
+        desk.test.press(key);
+        assert!(desk.asked().is_none() && !desk.is_closed());
+        assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
+    }
+    assert_eq!(block.on_disk(), "A closed proof.\n");
+    block.end();
+    desk.test.focus(Region::Tabs);
+    desk.test.type_in("Still ");
+    desk.until("it is saved after all", |desk| desk.read(CHAPTER).as_deref() == Some("Mine. Still A closed proof.\n"));
+}
+
+#[test]
+fn a_double_click_on_the_close_button_only_asks() {
+    let (mut desk, _block) = blocked();
+    desk.test.window.double_click(1440.0 - 20.0, 12.0);
+    desk.test.settle();
+    assert!(!desk.is_closed() && desk.asked().is_some());
+}
+
+#[test]
+fn the_window_closes_once_it_is_agreed_to_lose_the_changes() {
+    let (mut desk, block) = blocked();
+    desk.request_close();
+    desk.discard();
+    assert!(desk.is_closed());
+    assert_eq!(block.on_disk(), "A closed proof.\n");
+}
+
+#[test]
+fn nothing_is_asked_when_all_can_be_saved() {
+    let mut desk = book();
+    file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
+    desk.request_close();
+    assert!(desk.is_closed());
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Mine. A closed proof.\n");
+}
+
+#[test]
+fn what_can_be_saved_when_it_is_answered_is_saved() {
+    let (mut desk, block) = blocked();
+    desk.request_close();
+    desk.test.settle();
+    block.end();
+    desk.discard();
+    assert!(desk.is_closed());
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Mine. A closed proof.\n");
+}
+
+#[test]
+fn what_was_not_named_is_asked_about_anew() {
+    let (mut desk, _block) = blocked();
+    desk.test.shell.open(&desk.at(NOTES));
+    desk.test.settle();
+    let _other = Blocked::new(&desk, NOTES);
+    desk.request_close();
+    // As Lemma may write while it is asked, or the last letters arrive.
+    file(&desk, NOTES).write_in(&[(0..0, "Also mine. ".into())]);
+    desk.discard();
+    let asked = desk.asked().expect("another file is unsaved");
+    assert!(asked.text.contains("closed/proof.tex, notes.md"), "{}", asked.text);
+    // The same file, with more in it than when it was named.
+    file(&desk, CHAPTER).write_in(&[(0..0, "More. ".into())]);
+    desk.discard();
+    assert!(desk.asked().is_some_and(|now| !Rc::ptr_eq(&now, &asked)) && !desk.is_closed());
+    desk.discard();
+    assert!(desk.is_closed());
+}
+
+#[test]
+fn a_double_click_on_a_choice_does_not_answer_the_question_that_follows() {
+    let (mut desk, _block) = blocked();
+    desk.request_close();
+    desk.test.settle();
+    let asked = desk.asked().expect("it is asked");
+    file(&desk, CHAPTER).write_in(&[(0..0, "More. ".into())]);
+    let button = *desk.test.shell.stops_over.borrow().last().unwrap();
+    let at = button.visual_rect().center();
+    desk.test.window.double_click(at.x, at.y);
+    // It came late, because the attempt to save took so long.
+    desk.test.window.advance_clock(Duration::from_millis(100));
+    desk.test.see_what_follows();
+    let now = desk.asked().expect("it is asked anew");
+    assert!(!desk.is_closed() && !Rc::ptr_eq(&now, &asked));
+    // Once there was time to read it, a click counts.
+    desk.test.settle();
+    desk.test.window.click(at.x, at.y);
+    assert!(desk.is_closed());
+}
+
+#[test]
+fn a_message_to_lemma_is_asked_about_like_a_file() {
+    let mut desk = book();
+    desk.test.control("j");
+    desk.type_to_lemma("a question");
+    desk.request_close();
+    let asked = desk.asked().expect("it is asked");
+    assert!(asked.text.contains("your message to Lemma"), "{}", asked.text);
+    desk.test.press(NamedKey::Escape);
+    assert_eq!(desk.test.draft(), "a question");
+
+    // The passage alone counts too.
+    let conversation = desk.test.session().conversation.clone();
+    conversation.set_draft("");
+    let passage = Passage { file: "main.tex".into(), text: "A closed proof.".into(), range: None, revision: 0 };
+    conversation.attach(passage.clone());
+    desk.request_close();
+    assert!(desk.asked().expect("it is asked").text.contains("passage"));
+    desk.test.press(NamedKey::Escape);
+    assert_eq!(conversation.attached.get_untracked(), Some(passage));
+
+    let _block = Blocked::new(&desk, CHAPTER);
+    file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
+    conversation.set_draft("a question");
+    desk.request_close();
+    let text = desk.asked().expect("it is asked").text.clone();
+    assert!(text.contains("closed/proof.tex") && text.contains("your message to Lemma"), "all in one: {text}");
+    desk.discard();
+    assert!(desk.is_closed());
+}
+
+#[test]
+fn of_many_files_the_first_are_named_and_the_rest_counted() {
+    let mut desk = desk();
+    let names: Vec<String> = (1..=7).map(|number| format!("Notes/{number}.md")).collect();
+    names.iter().for_each(|name| desk.make(&[(name, "Ours.\n")]));
+    desk.open(&desk.at("Notes"));
+    for name in &names {
+        desk.open(&desk.at(name));
+        fs::write(desk.at(name), "Theirs.\n").unwrap();
+        file(&desk, name).write_in(&[(0..0, "Mine. ".into())]);
+    }
+    desk.until("each was tried", |desk| {
+        names.iter().all(|name| matches!(file(desk, name).save_state.get_untracked(), SaveState::ChangedOnDisk))
+    });
+    desk.request_close();
+    let asked = desk.asked().expect("it is asked");
+    assert_eq!(asked.title, "Not everything is saved");
+    assert!(asked.text.contains("1.md, 2.md, 3.md, 4.md and 3 more files"), "{}", asked.text);
+    desk.discard();
+    assert!(desk.is_closed());
+    assert_eq!(desk.read("Notes/7.md").unwrap(), "Theirs.\n");
+}
+
+#[test]
+fn leaving_a_project_asks_once_about_all_of_it() {
+    let (mut desk, block) = blocked();
+    let other = desk.book("Other");
+    desk.test.control("j");
+    desk.type_to_lemma("a question");
+    desk.open(&other);
+    let asked = desk.asked().expect("it is asked");
+    assert_eq!(labels(&asked), ["Stay", "Discard and leave"]);
+    assert!(asked.text.contains("closed/proof.tex") && asked.text.contains("your message to Lemma"), "{}", asked.text);
+    desk.test.press(NamedKey::Escape);
+    assert_eq!(desk.test.shell.folder.get_untracked(), Some(desk.at("Book")));
+    assert_eq!(
+        (desk.test.draft(), file(&desk, CHAPTER).text()),
+        ("a question".into(), "Mine. A closed proof.\n".into())
+    );
+
+    // To close the window is something else than to leave the project, so that is asked instead.
+    desk.open(&other);
+    desk.request_close();
+    assert_eq!(labels(&desk.asked().expect("it is asked")), ["Stay", "Discard and close"]);
+    desk.test.press(NamedKey::Escape);
+    desk.open(&other);
+    desk.discard();
+    desk.test.settle();
+    assert_eq!(desk.test.shell.folder.get_untracked(), Some(other));
+    assert!(desk.asked().is_none() && desk.test.draft().is_empty());
+    assert_eq!(block.on_disk(), "A closed proof.\n");
+}
+
+#[test]
+fn what_lies_over_the_window_is_not_lost_and_neither_is_the_request() {
+    let mut desk = book();
+    fs::write(desk.at(CHAPTER), "Theirs.\n").unwrap();
+    file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
+    let shell = desk.test.shell.clone();
+    // A list holds nothing, so it makes room for the question.
+    desk.test.control("p");
+    assert!(matches!(shell.over.get_untracked(), Some(Over::Palette(_))));
+    desk.request_close();
+    assert!(desk.asked().is_some());
+    desk.test.press(NamedKey::Escape);
+
+    // What is typed into a form would go with it.
+    shell.new_paper();
+    desk.test.settle();
+    desk.test.type_in("A new paper");
+    let Some(Over::NewPaper(form)) = shell.over.get_untracked() else { panic!("the form is there") };
+    desk.request_close();
+    let is_there = |desk: &Desk| matches!(desk.test.shell.over.get_untracked(), Some(Over::NewPaper(now)) if Rc::ptr_eq(&now, &form));
+    assert!(is_there(&desk) && !desk.is_closed());
+    let reason = shell.trouble.get_untracked().expect("it is said why");
+    assert!(reason.contains("closed/proof.tex"), "{reason}");
+    desk.quit();
+    assert!(is_there(&desk) && !shell.quitting.get_untracked());
+}
+
+#[test]
+fn files_that_are_being_written_keep_the_window_open() {
+    let mut desk = book();
+    desk.until("the project was gone through", |desk| {
+        desk.test.shell.state.tracked().is_some_and(|timeline| timeline.versions().is_ok_and(|all| !all.is_empty()))
+    });
+    let shell = desk.test.shell.clone();
+    let version = Rc::new(shell.state.tracked().unwrap().versions().unwrap().remove(0));
+    shell.ask_to_restore(&version, exposition_workspace::history::restore::Scope::Project);
+    let phase = |desk: &Desk| match desk.test.shell.over.get_untracked() {
+        Some(Over::Restore(restoring)) => Some(restoring.phase),
+        _ => None,
+    };
+    desk.until("the plan is there", |desk| {
+        phase(desk).is_some_and(|phase| matches!(phase.get_untracked(), Phase::Ready { .. }))
+    });
+    let phase_now = phase(&desk).unwrap();
+    phase_now.set(Phase::Writing);
+    desk.request_close();
+    desk.quit();
+    assert!(!desk.is_closed() && !shell.quitting.get_untracked());
+    assert!(phase(&desk).is_some(), "it goes on");
+    assert!(shell.note.get_untracked().is_some(), "it is said why");
+    phase_now.set(Phase::Refused(String::new()));
+    desk.request_close();
+    assert!(desk.is_closed());
+}
+
+#[test]
+fn quitting_asks_before_lemma_is_told_and_again_about_what_was_typed_since() {
+    let mut desk = book();
+    let shell = desk.test.shell.clone();
+    // Lemma runs, and takes its time to end.
+    let running = Lock::try_take(&shell.state.lemma_lock()).unwrap().unwrap();
+    desk.test.control("j");
+    desk.type_to_lemma("a question");
+    desk.quit();
+    let asked = desk.asked().expect("it is asked");
+    assert_eq!(labels(&asked), ["Stay", "Discard and quit"]);
+    assert!(!shell.quitting.get_untracked(), "Lemma was not told yet");
+    desk.test.press(NamedKey::Escape);
+    assert!(!shell.quitting.get_untracked());
+
+    desk.quit();
+    desk.discard();
+    assert!(shell.quitting.get_untracked() && !desk.is_closed());
+    desk.type_to_lemma(", and more");
+    let _block = Blocked::new(&desk, CHAPTER);
+    file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
+    // It is on its way already.
+    desk.request_close();
+    assert!(!desk.is_closed() && desk.asked().is_none());
+    drop(running);
+    desk.until("it is asked about what is new", |desk| desk.asked().is_some());
+    assert!(desk.asked().unwrap().text.contains("closed/proof.tex"));
+    assert!(!shell.quitting.get_untracked(), "nothing is ended while it is asked");
+    desk.test.press(NamedKey::Escape);
+    assert_eq!(desk.test.draft(), "a question, and more");
+
+    desk.quit();
+    desk.discard();
+    desk.waits_for_the_end();
+}
+
+#[test]
+fn quitting_saves_what_was_typed_while_lemma_ended() {
+    let mut desk = book();
+    let running = Lock::try_take(&desk.test.shell.state.lemma_lock()).unwrap().unwrap();
+    desk.quit();
+    assert!(desk.test.shell.quitting.get_untracked() && desk.asked().is_none());
+    file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
+    drop(running);
+    desk.waits_for_the_end();
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Mine. A closed proof.\n");
+}

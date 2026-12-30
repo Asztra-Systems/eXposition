@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use floem::prelude::*;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
@@ -34,6 +35,18 @@ pub enum Over {
     Recover(Rc<RecoverForm>),
 }
 
+impl Over {
+    /// Files that are being written are not left alone. That is over in a moment.
+    pub fn is_writing(&self) -> bool {
+        matches!(self, Self::Restore(restoring) if restoring.is_writing())
+    }
+
+    /// Whether something can be typed into it that is gone once it is put away.
+    pub fn is_form(&self) -> bool {
+        matches!(self, Self::NewPaper(_) | Self::Adding(_) | Self::Name(_) | Self::Recover(_))
+    }
+}
+
 pub struct Choice {
     pub label: String,
     pub emphasis: Emphasis,
@@ -47,12 +60,15 @@ pub struct Question {
     /// What it is about, word for word: what that is, and the text.
     pub quotes: Vec<(String, String)>,
     pub choices: Vec<Choice>,
+    /// Whether the window goes with the answer. Another request to close it changes nothing then.
+    pub is_about_closing: bool,
 }
 
 impl Question {
     pub fn new(title: impl Into<String>, text: impl Into<String>, safe: &str) -> Self {
         let safe = Choice { label: safe.into(), emphasis: Emphasis::Plain, action: Rc::new(|_| {}) };
-        Self { title: title.into(), text: text.into(), quotes: Vec::new(), choices: vec![safe] }
+        let (title, text) = (title.into(), text.into());
+        Self { title, text, quotes: Vec::new(), choices: vec![safe], is_about_closing: false }
     }
 
     /// Show a text as it is written.
@@ -100,10 +116,9 @@ impl Shell {
         }
     }
 
-    /// Files that are being written are not left alone. That is over in a moment.
+    /// The same, but files that are being written are let finish.
     pub fn close_over_unless_writing(self: &Rc<Self>) {
-        let is_writing = |over: &Option<Over>| matches!(over, Some(Over::Restore(restoring)) if restoring.is_writing());
-        if !self.over.with_untracked(is_writing) {
+        if !self.over.with_untracked(|over| over.as_ref().is_some_and(Over::is_writing)) {
             self.close_over();
         }
     }
@@ -120,8 +135,7 @@ impl Shell {
     /// Keys while something lies over the window. Nothing below hears of any.
     pub fn over_key(self: &Rc<Self>, over: &Over, focused: Option<ViewId>, pressed: &KeyboardEvent) -> bool {
         match &pressed.key {
-            // Files are being written, which is over in a moment.
-            _ if matches!(over, Over::Restore(restoring) if restoring.is_writing()) => {}
+            _ if over.is_writing() => {}
             Key::Named(NamedKey::Escape) => self.close_over(),
             Key::Named(NamedKey::Tab) => {
                 let stops = self.stops_over.borrow();
@@ -195,10 +209,14 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 Over::Recover(form) => restoring::recover_view(&shell, &form).into_any(),
             })]
         })
-        // A click beside a list puts it away. A question waits for its answer.
+        // A click beside a list puts it away. A question waits for its answer, and keeps the keyboard.
         .on_event_stop(listener::PointerDown, move |_, _| {
             if is_light.get_untracked() {
                 around.close_over();
+            } else if around.over.with_untracked(|over| matches!(over, Some(Over::Question(_))))
+                && let Some(safe) = around.stops_over.borrow().first()
+            {
+                safe.request_focus();
             }
         })
         .style(move |s| {
@@ -227,14 +245,21 @@ pub fn sheet(content: Vec<AnyView>, width: f64) -> impl IntoView {
 }
 
 fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
+    // A click that comes at once is the second one of a double click, and was meant for what was there before.
+    const UNREAD: Duration = Duration::from_millis(500);
+    let (is_new, is_early) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let read = is_new.clone();
+    Timer::after(UNREAD, move || read.set(false));
     let mut stops = Vec::new();
     let mut buttons = Vec::new();
     for choice in &asked.choices {
-        let (shell, action) = (shell.clone(), choice.action.clone());
+        let (shell, action, is_early) = (shell.clone(), choice.action.clone(), is_early.clone());
         let label = choice.label.clone();
         let act = move || {
-            shell.close_over();
-            action(&shell);
+            if !is_early.take() {
+                shell.close_over();
+                action(&shell);
+            }
         };
         let (view, id) = stop_button(label, choice.emphasis, act);
         stops.push(id);
@@ -257,7 +282,11 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
     };
     let mut parts = vec![title.into_any(), text.into_any()];
     parts.extend(asked.quotes.iter().map(|(name, text)| quote(name, text).into_any()));
-    let row = Stack::horizontal().children(buttons).style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
+    let row = Stack::horizontal()
+        .children(buttons)
+        // The click follows at once.
+        .on_event_cont(listener::PointerUp, move |_, _| is_early.set(is_new.get()))
+        .style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
     parts.push(row.into_any());
     sheet(parts, width)
         .accessible_role(floem::accesskit::Role::AlertDialog)

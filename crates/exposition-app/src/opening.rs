@@ -178,37 +178,6 @@ impl Shell {
         });
     }
 
-    /// Go on with `next` once nothing is lost by leaving what is open. The
-    /// researcher may stay.
-    pub fn leave_then(self: &Rc<Self>, next: impl Fn(&Rc<Self>) + 'static) {
-        let next = Rc::new(next);
-        let has_draft = self.session.get_untracked().is_some_and(|session| session.has_draft());
-        if !has_draft {
-            return self.save_then(next);
-        }
-        let question = Question::new(
-            "Leave the message to Lemma unsent?",
-            "What you wrote to Lemma is not kept when you leave this project. Your files are saved.",
-            "Stay",
-        );
-        self.ask(question.or("Leave", move |shell| shell.save_then(next.clone())));
-    }
-
-    fn save_then(self: &Rc<Self>, next: Rc<impl Fn(&Rc<Self>) + 'static>) {
-        let unsaved = self.unsaved();
-        let name = match (unsaved.first(), self.unsaved_notes()) {
-            (Some(first), _) => format!("{} is not saved", self.sources.name(&first.path())),
-            (None, Some(paper)) => format!("A note on {} is not saved", paper.name),
-            (None, None) => return next(self),
-        };
-        let question = Question::new(
-            name,
-            "Something keeps its last changes from being saved. If you leave now, they are lost.",
-            "Stay",
-        );
-        self.ask(question.or("Leave without saving", move |shell| next(shell)));
-    }
-
     /// Close everything of the project except `kept`, after noting how it was.
     fn put_away(self: &Rc<Self>, kept: Option<&Rc<SourceView>>) {
         // What lies over the window is about the project that is left. A folder can be opened

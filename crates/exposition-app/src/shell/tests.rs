@@ -11,6 +11,7 @@ use super::*;
 
 mod bibliography;
 mod citing;
+mod closing;
 mod pace;
 mod past;
 mod projects;
@@ -58,6 +59,13 @@ fn window(folder: TempDir, state: Arc<State>, path: Option<PathBuf>) -> Test {
     let mut test = Test { window, shell, paper: path.unwrap_or_default(), folder };
     test.settle();
     test
+}
+
+impl Shell {
+    /// A paper with a note that cannot be saved.
+    fn unsaved_notes(&self) -> Option<Rc<Reference>> {
+        self.unsaved_papers().first().cloned()
+    }
 }
 
 impl Test {
