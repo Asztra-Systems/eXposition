@@ -18,7 +18,7 @@ use exposition_workspace::state::State;
 use exposition_workspace::tex::Effort;
 use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
-use floem::kurbo::Size;
+use floem::kurbo::{Point, Size};
 use floem::prelude::*;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::{AnyView, ViewId};
@@ -47,8 +47,8 @@ use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
 use crate::wayfinding::{BeforeProof, Trail, Ways};
 use crate::widgets::{
-    Axis, file_icon, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, maybe, notice,
-    pointer_went_down, press_button, spacer, splitter, text, with_live_tip,
+    file_icon, give_caret_back, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, maybe, notice,
+    pointer_went_down, press_button, spacer, text, with_live_tip,
 };
 use crate::{demo, explorer, infoview, lean_editor, lemma, manuscript, menu, past_view, settings, source, start};
 
@@ -588,6 +588,21 @@ impl Shell {
             .on_event_cont(listener::PointerDown, move |_, _| now.set(Some(region)))
     }
 
+    /// The gap between two regions. `moved` is told how far it was brought from where it is. The
+    /// caret stays in the text that has it, and without one the keyboard returns to its region.
+    fn divider(self: &Rc<Self>, is_row: bool, name: &'static str, moved: impl Fn(&Self, f64) + 'static) -> Stack {
+        let (dragged, let_go) = (self.clone(), self.clone());
+        let place = Stack::new();
+        let id = place.view_id();
+        let drag = move |to: Point| {
+            let by = to - id.visual_rect_no_clip().center();
+            moved(&dragged, if is_row { by.x } else { by.y });
+        };
+        let grip = xvc_core::grip(is_row, name, drag, move || let_go.keep_keyboard())
+            .on_event_cont(listener::PointerDown, |_, _| give_caret_back());
+        place.children(grip).style(move |s| if is_row { s.height_full() } else { s.width_full() }.flex_shrink(0.0))
+    }
+
     /// The edge of a region, which shows where a key led to.
     fn edge(&self, region: Region) -> impl Fn() -> Color + use<> {
         let (now, is_marked) = (self.region, self.is_marked);
@@ -1057,7 +1072,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
 
 fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let explorer = {
-        let (shown, sized, dragged) = (shell.clone(), shell.clone(), shell.clone());
+        let (shown, sized) = (shell.clone(), shell.clone());
         let edge = shell.edge(Region::Files);
         Stack::horizontal()
             .children((
@@ -1065,9 +1080,9 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
                     let s = s.sheet(theme::plane()).border_color(edge());
                     s.height_full().width(sized.columns().files).flex_shrink(0.0)
                 }),
-                splitter(Axis::Horizontal, "Resize the file list", move |by| {
-                    let width = (dragged.columns().files + by).clamp(FILES.0, FILES.1);
-                    dragged.resize(|shell| shell.columns().files, |layout| layout.files_width = width);
+                shell.divider(true, "Resize the file list", |shell, by| {
+                    let width = (shell.columns().files + by).clamp(FILES.0, FILES.1);
+                    shell.resize(|shell| shell.columns().files, |layout| layout.files_width = width);
                 }),
             ))
             .style(move |s| s.height_full().flex_shrink(0.0).apply_if(!shown.shows(Region::Files), |s| s.hide()))
@@ -1078,13 +1093,13 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
         move || shell.pages_show()
     };
     let columns = {
-        let (shell, shows) = (shell.clone(), shows.clone());
-        let columns = splitter(Axis::Horizontal, "Resize the pages", move |by| {
+        let shows = shows.clone();
+        let columns = shell.divider(true, "Resize the pages", |shell, by| {
             let columns = shell.columns();
             let share = layout::share((columns.pages - by) / (columns.pages + columns.work));
             shell.resize(|shell| shell.columns().pages, |layout| layout.pages_share = share);
         });
-        Stack::new().children(columns).style(move |s| s.height_full().flex_shrink(0.0).apply_if(!shows(), |s| s.hide()))
+        columns.style(move |s| s.apply_if(!shows(), |s| s.hide()))
     };
     let pages = {
         let sized = shell.clone();
@@ -1222,23 +1237,19 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
             s.apply_if(!shell.tabs_show() || shell.is_empty(), |s| s.hide())
         })
     };
-    let between = |axis: Axis| {
-        let (shell, shown) = (shell.clone(), shell.clone());
-        let moved = move |by: f64| {
-            let rows = (shell.info_height() - by) / shell.rows_above_dock().max(1.0);
-            let columns = (shell.info_width() - by) / (shell.columns().work - theme::GAP).max(1.0);
-            match axis {
-                Axis::Vertical => shell.resize(Shell::info_height, |layout| layout.info_rows = layout::share(rows)),
-                Axis::Horizontal => {
-                    shell.resize(Shell::info_width, |layout| layout.info_columns = layout::share(columns));
-                }
+    let between = |place: Placement| {
+        let shown = shell.clone();
+        let divider = shell.divider(place == Placement::Right, "Resize InfoView", move |shell, by| match place {
+            Placement::Below => {
+                let share = layout::share((shell.info_height() - by) / shell.rows_above_dock().max(1.0));
+                shell.resize(Shell::info_height, |layout| layout.info_rows = share);
             }
-        };
-        let place = if axis == Axis::Vertical { Placement::Below } else { Placement::Right };
-        Stack::new().children(splitter(axis, "Resize InfoView", moved)).style(move |s| {
-            let s = if axis == Axis::Vertical { s.width_full() } else { s.height_full() };
-            s.flex_shrink(0.0).apply_if(!shown.info_shows() || shown.placement() != place, |s| s.hide())
-        })
+            Placement::Right => {
+                let share = layout::share((shell.info_width() - by) / (shell.columns().work - theme::GAP).max(1.0));
+                shell.resize(Shell::info_width, |layout| layout.info_columns = share);
+            }
+        });
+        divider.style(move |s| s.apply_if(!shown.info_shows() || shown.placement() != place, |s| s.hide()))
     };
     let info = {
         let (shell, placed, roomy, hidden) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
@@ -1268,22 +1279,20 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
     };
     let source = {
         let shell = shell.clone();
-        Stack::new().children((source, between(Axis::Vertical), between(Axis::Horizontal), info)).style(move |s| {
+        Stack::new().children((source, between(Placement::Below), between(Placement::Right), info)).style(move |s| {
             let s = s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0);
             let s = if shell.placement() == Placement::Right { s.flex_row() } else { s.flex_col() };
             s.apply_if(!shell.tabs_show() || shell.is_empty(), |s| s.hide())
         })
     };
     let rows = {
-        let (shell, shown) = (shell.clone(), shell.clone());
-        let rows = splitter(Axis::Vertical, "Resize Lemma", move |by| {
+        let shown = shell.clone();
+        let rows = shell.divider(false, "Resize Lemma", |shell, by| {
             let height = (shell.body.get_untracked().height - theme::GAP).max(1.0);
             let share = layout::share((shell.dock_height() - by) / height);
             shell.resize(Shell::dock_height, |layout| layout.dock_share = share);
         });
-        Stack::new().children(rows).style(move |s| {
-            s.width_full().flex_shrink(0.0).apply_if(!shown.lemma_shows() || !shown.tabs_show(), |s| s.hide())
-        })
+        rows.style(move |s| s.apply_if(!shown.lemma_shows() || !shown.tabs_show(), |s| s.hide()))
     };
     let lemma = {
         let (shell, own) = (shell.clone(), shell.clone());

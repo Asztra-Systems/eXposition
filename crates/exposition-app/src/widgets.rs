@@ -3,9 +3,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use floem::event::{Event, EventPropagation, Phase, Phases, RouteKind};
+use floem::event::{Event, Phases, RouteKind};
 use floem::prelude::*;
-use floem::style::CursorStyle;
 use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
 
@@ -207,7 +206,7 @@ pub fn press_button() -> Button {
     Button::new().on_event_cont(listener::PointerDown, |_, _| give_caret_back())
 }
 
-fn give_caret_back() {
+pub fn give_caret_back() {
     if let Some(text) = CARET.get() {
         text.request_focus();
     }
@@ -467,82 +466,6 @@ pub fn chip(
             .background(tone().plane)
             .ring(tone().border)
     })
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Axis {
-    /// Between columns.
-    Horizontal,
-    /// Between rows.
-    Vertical,
-}
-
-/// The gap between two regions, which can be dragged, and moved with the arrow
-/// keys. `moved` is told how far it went since the last call.
-pub fn splitter(axis: Axis, name: &'static str, moved: impl Fn(f64) + 'static) -> impl IntoView {
-    let grab = RwSignal::new(None::<f64>);
-    let (hovered, is_focused) = (RwSignal::new(false), RwSignal::new(false));
-    let along = move |x: f64, y: f64| if axis == Axis::Horizontal { x } else { y };
-    let grip = Empty::new().style(move |s| {
-        let lit = grab.get().is_some() || hovered.get();
-        let (long, thick) = if lit { (44.0, 4.0) } else { (28.0, 3.0) };
-        let s = s.border_radius(2.0).background(if lit {
-            theme::accent_line()
-        } else {
-            theme::border_strong().with_alpha(0.6)
-        });
-        if axis == Axis::Horizontal { s.size(thick, long) } else { s.size(long, thick) }
-    });
-    const STEP: f64 = 16.0;
-    let moved = Rc::new(moved);
-    let by_key = moved.clone();
-    Stack::new()
-        .children(grip)
-        .on_event(listener::KeyDown, move |cx, e| {
-            let by = match (&e.event.key, axis) {
-                _ if !e.event.modifiers.is_empty() || cx.phase == Phase::Target && !is_focused.get_untracked() => 0.0,
-                (Key::Named(NamedKey::ArrowLeft), Axis::Horizontal)
-                | (Key::Named(NamedKey::ArrowUp), Axis::Vertical) => -STEP,
-                (Key::Named(NamedKey::ArrowRight), Axis::Horizontal)
-                | (Key::Named(NamedKey::ArrowDown), Axis::Vertical) => STEP,
-                _ => 0.0,
-            };
-            if by == 0.0 {
-                return EventPropagation::Continue;
-            }
-            by_key(by);
-            EventPropagation::Stop
-        })
-        .on_event_cont(listener::FocusGained, move |_, _| is_focused.set(true))
-        .on_event_cont(listener::FocusLost, move |_, _| is_focused.set(false))
-        .on_event_stop(listener::PointerDown, move |cx, e| {
-            if let Some(pointer) = e.pointer.pointer_id {
-                cx.request_pointer_capture(pointer);
-            }
-            let at = e.state.logical_point();
-            grab.set(Some(along(at.x, at.y)));
-            give_caret_back();
-        })
-        .on_event_stop(listener::PointerMove, move |_, e| {
-            if let Some(from) = grab.get_untracked() {
-                let at = e.current.logical_point();
-                moved(along(at.x, at.y) - from);
-            }
-        })
-        .on_event_stop(listener::PointerUp, move |_, _| grab.set(None))
-        .on_event_stop(listener::LostPointerCapture, move |_, _| grab.set(None))
-        .on_event_cont(listener::PointerEnter, move |_, _| hovered.set(true))
-        .on_event_cont(listener::PointerLeave, move |_, _| hovered.set(false))
-        .accessible_label(name)
-        .style(move |s| {
-            let s =
-                s.items_center().justify_center().flex_shrink(0.0).keyboard_navigable().border_radius(4.0).focus_ring();
-            if axis == Axis::Horizontal {
-                s.width(theme::GAP).height_full().cursor(CursorStyle::ColResize)
-            } else {
-                s.height(theme::GAP).width_full().cursor(CursorStyle::RowResize)
-            }
-        })
 }
 
 /// Scrollbars that keep out of the way.

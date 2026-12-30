@@ -306,6 +306,28 @@ fn a_divider_that_cannot_move_forgets_nothing() {
 }
 
 #[test]
+fn a_divider_leaves_the_keyboard_where_it_was() {
+    let mut test = open();
+    test.focus(Region::Tabs);
+    let divider = theme::GAP * 1.5 + Effect::untrack(|| test.shell.columns().files);
+    test.window.pointer_down(divider, 300.0);
+    test.window.pointer_move(divider + 20.0, 300.0);
+    test.settle();
+    test.type_in("a");
+    test.window.pointer_up(divider + 20.0, 300.0);
+    test.settle();
+    test.type_in("b");
+    assert_eq!(test.text(), format!("ab{PAPER}"));
+    // A list has no caret, and the arrow keys are for it.
+    test.focus(Region::Files);
+    let list = test.shell.stops.borrow()[&Region::Files];
+    assert!(test.window.is_focused(list));
+    test.window.click(divider + 20.0, 300.0);
+    test.settle();
+    assert!(test.window.is_focused(list));
+}
+
+#[test]
 fn an_edit_leaves_the_text_where_it_is() {
     let paragraph =
         "A familiar argument shows that a continuous function on a compact set attains its bounds. ".repeat(4);
