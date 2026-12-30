@@ -14,6 +14,9 @@ use super::*;
 /// They all have a line that wraps at its beginning, where the caret is until somebody clicks.
 const KINDS: [&str; 3] = ["long.tex", "long.typ", "Long.lean"];
 const ROW: f64 = 20.0;
+/// So wide is the bar at the side of a text.
+const BAR: f64 = 6.0;
+const LETTER: f64 = 7.6;
 
 /// Lines that begin with their number, and of which some wrap. Every word is made of digits and is there only once,
 /// so a row on the screen says where in the text it is.
@@ -315,7 +318,7 @@ fn another_height_alone_moves_nothing() {
 }
 
 #[test]
-fn a_text_begins_at_its_first_letters_at_any_width() {
+fn a_text_begins_at_its_first_letters_and_ends_before_the_bar_at_any_width() {
     for name in KINDS {
         let mut sheet = Sheet::scrolled(name, None);
         // At the end of a full row, which Floem goes along with.
@@ -325,7 +328,8 @@ fn a_text_begins_at_its_first_letters_at_any_width() {
         for step in 1..=30 {
             let width = 1440.0 - 5.0 * f64::from(step);
             let page = sheet.after(|desk| _ = desk.test.window.set_size(width, 900.0));
-            assert!(page.rows.iter().all(|row| row.sides.0.abs() < 1.0), "{name}, {width} wide: {page:?}");
+            assert!(page.rows.iter().all(|row| row.sides.0 == 0.0), "{name}, {width} wide: {page:?}");
+            assert!(page.rows.iter().all(|row| row.sides.1 > BAR + LETTER), "{name}, {width} wide: {page:?}");
         }
     }
 }

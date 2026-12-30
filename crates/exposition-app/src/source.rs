@@ -24,6 +24,7 @@ use floem::views::editor::core::xi_rope::Transformer;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::{Styling, WrapMethod};
 use floem::views::editor::text_document::TextDocument;
+use floem::views::editor::view::EditorViewClass;
 use floem::views::editor::visual_line::VLine;
 use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 use serde::{Deserialize, Serialize};
@@ -689,8 +690,15 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
             .size_full()
             .color(theme::text())
             // Lines wrap, but the space at the end of one can stick out. Floem's
-            // own style keeps that axis scrolling, so its bar goes out of sight.
-            .class(ScrollClass, |s| s.scrollbar_width(6.0).custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0)))
+            // own style keeps that axis scrolling, so its bar goes out of sight. The
+            // other one has a strip of its own, which that space does not widen.
+            .class(ScrollClass, |s| {
+                s.scrollbar_width(6.0)
+                    .border_right(6.0)
+                    .border_color(Color::TRANSPARENT)
+                    .custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0))
+            })
+            .class(EditorViewClass, |s| s.max_width_full())
             .class(ScrollHandleClass, |s| s.background(theme::scrollbar()).border_radius(3.0))
     })
 }
