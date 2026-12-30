@@ -244,6 +244,42 @@ fn a_double_click_on_a_choice_does_not_answer_the_question_that_follows() {
 }
 
 #[test]
+fn only_a_question_about_a_loss_has_to_be_read_first() {
+    let mut desk = book();
+    let is_done = Rc::new(Cell::new(false));
+    let done = is_done.clone();
+    desk.test.shell.ask(Question::new("Delete it?", "", "Cancel").or("Delete", move |_| done.set(true)));
+    desk.test.window.settle().unwrap();
+    let button = *desk.test.shell.stops_over.borrow().last().unwrap();
+    let at = button.visual_rect().center();
+    desk.test.window.click(at.x, at.y);
+    assert!(is_done.get());
+}
+
+#[test]
+fn a_click_beside_the_choices_takes_nothing_from_the_keyboard() {
+    let (mut desk, _block) = blocked();
+    let click_beside = |desk: &mut Desk| {
+        let stay = desk.test.shell.stops_over.borrow()[0];
+        let at = stay.visual_rect();
+        desk.test.window.click(at.x0 - 20.0, at.center().y);
+        stay
+    };
+    desk.request_close();
+    desk.test.settle();
+    click_beside(&mut desk);
+    desk.test.press(NamedKey::Enter);
+    assert!(desk.asked().is_none() && !desk.is_closed(), "to stay has the keyboard");
+
+    // As the second click of a double click, when the question came just now.
+    desk.request_close();
+    let stay = click_beside(&mut desk);
+    stay.request_focus();
+    desk.test.press_once(NamedKey::Enter);
+    assert!(desk.asked().is_none(), "the key counts at once");
+}
+
+#[test]
 fn a_message_to_lemma_is_asked_about_like_a_file() {
     let mut desk = book();
     desk.test.control("j");
@@ -394,6 +430,10 @@ fn what_lies_over_the_window_is_not_lost_and_neither_is_the_request() {
     assert!(reason.contains("closed/proof.tex"), "{reason}");
     desk.quit();
     assert!(is_there(&desk) && !shell.quitting.get_untracked());
+    // What it names may be saved by then.
+    desk.test.window.advance_clock(Duration::from_secs(12));
+    desk.test.settle();
+    assert_eq!(shell.trouble.get_untracked(), None, "it is not said for good");
 }
 
 #[test]
@@ -401,6 +441,12 @@ fn files_that_are_being_written_keep_the_window_open() {
     let mut desk = book();
     desk.until("the project was gone through", |desk| {
         desk.test.shell.state.tracked().is_some_and(|timeline| timeline.versions().is_ok_and(|all| !all.is_empty()))
+    });
+    // Pages that arrive while the window goes find nothing to be shown in.
+    desk.until("the paper was typeset", |desk| {
+        let (paper, reader) = (desk.test.session().paper.clone(), desk.test.session().viewer.reader.clone());
+        let is_made = paper.build.with_untracked(Option::is_some);
+        !paper.building.get_untracked() && is_made == reader.shown.with_untracked(Option::is_some)
     });
     let shell = desk.test.shell.clone();
     let version = Rc::new(shell.state.tracked().unwrap().versions().unwrap().remove(0));

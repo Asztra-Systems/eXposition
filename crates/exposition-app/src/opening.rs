@@ -136,13 +136,7 @@ impl Shell {
 
     /// Say something about the files for a while.
     pub fn say(&self, note: String) {
-        let shown = self.note;
-        shown.set(Some(note.clone()));
-        Timer::after(Duration::from_secs(12), move || {
-            if shown.get_untracked().as_ref() == Some(&note) {
-                shown.set(None);
-            }
-        });
+        say_for_a_while(self.note, note);
     }
 
     // Going from one project to another
@@ -518,4 +512,14 @@ impl Shell {
 /// read too, but only a build knows.
 pub fn is_typeset(path: &Path) -> bool {
     Kind::of(path).is_manuscript() || path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("bib"))
+}
+
+/// Say something where it is `shown`, and take it back after a while.
+pub fn say_for_a_while(shown: RwSignal<Option<String>>, text: String) {
+    shown.set(Some(text.clone()));
+    Timer::after(Duration::from_secs(12), move || {
+        if shown.get_untracked().as_ref() == Some(&text) {
+            shown.set(None);
+        }
+    });
 }

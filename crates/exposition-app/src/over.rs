@@ -62,13 +62,15 @@ pub struct Question {
     pub choices: Vec<Choice>,
     /// Whether the window goes with the answer. Another request to close it changes nothing then.
     pub is_about_closing: bool,
+    /// Whether an answer gives up what is saved nowhere. No click counts before there was time to read it.
+    pub is_about_loss: bool,
 }
 
 impl Question {
     pub fn new(title: impl Into<String>, text: impl Into<String>, safe: &str) -> Self {
         let safe = Choice { label: safe.into(), emphasis: Emphasis::Plain, action: Rc::new(|_| {}) };
         let (title, text) = (title.into(), text.into());
-        Self { title, text, quotes: Vec::new(), choices: vec![safe], is_about_closing: false }
+        Self { title, text, quotes: Vec::new(), choices: vec![safe], is_about_closing: false, is_about_loss: false }
     }
 
     /// Show a text as it is written.
@@ -247,7 +249,7 @@ pub fn sheet(content: Vec<AnyView>, width: f64) -> impl IntoView {
 fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
     // A click that comes at once is the second one of a double click, and was meant for what was there before.
     const UNREAD: Duration = Duration::from_millis(500);
-    let (is_new, is_early) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let (is_new, is_early) = (Rc::new(Cell::new(asked.is_about_loss)), Rc::new(Cell::new(false)));
     let read = is_new.clone();
     Timer::after(UNREAD, move || read.set(false));
     let mut stops = Vec::new();
@@ -284,11 +286,21 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
     parts.extend(asked.quotes.iter().map(|(name, text)| quote(name, text).into_any()));
     let row = Stack::horizontal()
         .children(buttons)
-        // The click follows at once.
-        .on_event_cont(listener::PointerUp, move |_, _| is_early.set(is_new.get()))
+        // The click follows at once, if there is one. What comes after it counts.
+        .on_event_cont(listener::PointerUp, move |_, _| {
+            is_early.set(is_new.get());
+            let is_early = is_early.clone();
+            Timer::next_frame(move || is_early.set(false));
+        })
         .style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
     parts.push(row.into_any());
     sheet(parts, width)
+        // A press that hits no control would leave none of them the keyboard.
+        .on_event_cont(listener::PointerDown, move |cx, _| {
+            if let (None, Some(safe)) = (cx.window_state.focused_view(), first) {
+                safe.request_focus();
+            }
+        })
         .accessible_role(floem::accesskit::Role::AlertDialog)
         .accessible_label(asked.title.clone())
         .style(|s| s.padding(20.0).gap(8.0))

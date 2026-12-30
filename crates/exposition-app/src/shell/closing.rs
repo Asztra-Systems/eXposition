@@ -13,6 +13,7 @@ use crate::conversation::Passage;
 use crate::file::OpenFile;
 use crate::link;
 use crate::menu::Act;
+use crate::opening::say_for_a_while;
 use crate::over::{Over, Question};
 use crate::reader::reference::Reference;
 use crate::source::SourceView;
@@ -192,9 +193,14 @@ impl Shell {
     }
 
     /// Whether to close changes nothing now, because that is what is asked already, or because files are being written.
+    /// If so, the window shows it.
     fn is_held_open(&self) -> bool {
         let is_asked = |over: &Option<Over>| matches!(over, Some(Over::Question(asked)) if asked.is_about_closing);
-        self.over.with_untracked(is_asked) || self.is_writing()
+        let is_held = self.over.with_untracked(is_asked) || self.is_writing();
+        if is_held {
+            come_forward();
+        }
+        is_held
     }
 
     /// Whether files are being written that nothing may interrupt. If so, it is said.
@@ -232,6 +238,10 @@ impl Shell {
         if self.is_writing() {
             return;
         }
+        let is_about_closing = !matches!(way, Way::Project(_));
+        if is_about_closing {
+            come_forward();
+        }
         let (act, label) = way.words();
         let text = format!("If you {act} now, this is lost: {}. Everything else is saved.", losses.list(&self.sources));
         if self.over.with_untracked(|over| over.as_ref().is_some_and(Over::is_form)) {
@@ -239,7 +249,8 @@ impl Shell {
             let reason = format!("Finish or cancel this first. {text}");
             return match self.past.get_untracked() {
                 Some(past) => past.say(reason),
-                None => self.trouble.set(Some(reason)),
+                // As trouble it is seen also while the list of files is hidden.
+                None => say_for_a_while(self.trouble, reason),
             };
         }
         if let Some((file, _)) = losses.files.first() {
@@ -252,7 +263,8 @@ impl Shell {
         if let Some((message, _)) = losses.message.as_ref().filter(|(message, _)| !message.is_empty()) {
             question = question.quoting("To Lemma", message);
         }
-        question.is_about_closing = !matches!(way, Way::Project(_));
+        question.is_about_closing = is_about_closing;
+        question.is_about_loss = true;
         self.ask(question.or(label, move |shell| shell.go(way.clone(), &losses)));
     }
 
@@ -281,4 +293,12 @@ impl Shell {
         self.lean.stop();
         self.retire_servers();
     }
+}
+
+/// Bring the window to the front. It can be closed from the taskbar while it is minimized or behind others, and then
+/// nobody would see why it stays.
+fn come_forward() {
+    let window = Window::current();
+    window.set_minimized(false);
+    window.focus();
 }
