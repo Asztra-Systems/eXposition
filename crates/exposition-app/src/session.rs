@@ -13,7 +13,6 @@ use exposition_workspace::tex::{Build, Diagnostic, Effort, Place, Source, Source
 use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
-use crate::file::next_number;
 use crate::lean::Lean;
 use crate::manuscript::Viewer;
 use crate::panes::Panes;
@@ -65,7 +64,7 @@ impl Session {
         let viewer = Viewer::new(paper.clone(), desk);
         let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone(), lean.clone());
         let notice = scope.create_rw_signal(None);
-        Rc::new(Self { number: next_number(), paper, viewer, source, sources, conversation, panes, notice })
+        Rc::new(Self { number: xvc_core::next_id(), paper, viewer, source, sources, conversation, panes, notice })
     }
 
     /// Show this paper no more. Its files stay open, and Lemma goes on with what

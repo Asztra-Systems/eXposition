@@ -12,7 +12,6 @@ use exposition_workspace::files::ContentHash;
 use floem::prelude::*;
 
 use super::{Desk, Document, Keep, Reader, controls, view};
-use crate::file::next_number;
 use crate::theme;
 use crate::widgets::{Emphasis, button, icon, spacer, text};
 
@@ -42,7 +41,7 @@ impl Reference {
     pub fn open(scope: Scope, desk: Desk, path: &Path, keep: Keep) -> Rc<Self> {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let reference = Rc::new(Self {
-            number: next_number(),
+            number: xvc_core::next_id(),
             path: path.to_path_buf(),
             name,
             reader: Reader::new(scope, desk, path.to_path_buf()),

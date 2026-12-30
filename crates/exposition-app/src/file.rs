@@ -8,7 +8,6 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -261,7 +260,7 @@ impl OpenFile {
             // It got there after all.
             let _ = unsaved::keep(&state, &id, None);
         }
-        let number = next_number();
+        let number = xvc_core::next_id();
         let open = Rc::new(Self {
             number,
             path: Scope::new().create_rw_signal(path.to_path_buf()),
@@ -1179,12 +1178,6 @@ fn look_until_at_rest(on_disk: &Mutex<OnDisk>) -> Option<(ContentHash, Found)> {
 
 fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-/// Tells apart what is opened one after another.
-pub fn next_number() -> u64 {
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    LAST.fetch_add(1, Ordering::Relaxed)
 }
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
