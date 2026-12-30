@@ -52,7 +52,7 @@ struct Closed {
     files: Vec<(PathBuf, Option<Left>)>,
     /// What was offered in them and has no answer yet.
     never_saved: Vec<(PathBuf, PaperId, Unsaved)>,
-    /// All sources, to put them back in their order.
+    /// Everything that was open, in the order of the tabs.
     order: Vec<PathBuf>,
     front: Option<PathBuf>,
 }
@@ -303,7 +303,7 @@ impl Shell {
 
     /// Close these. What cannot be saved stays open, and in front if it was there.
     fn close(self: &Rc<Self>, open: &Open) -> Closed {
-        let order = self.panes.sources_by_tab().iter().map(|one| one.file.path()).collect();
+        let order = Effect::untrack(|| self.panes.by_tab().iter().map(OpenDocument::follow_path).collect());
         let mut files = Vec::new();
         files.extend(open.sources.iter().map(|one| (one.file.path(), Some(one.left()))));
         files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
@@ -358,7 +358,10 @@ impl Shell {
                 }
             }
             let order: Vec<PathBuf> = closed.order.iter().map(|path| moved_path(path, from, to)).collect();
-            self.panes.order_sources(|one| order.iter().position(|path| *path == one.file.path()));
+            self.panes.order(|one| {
+                let own = Effect::untrack(|| one.follow_path());
+                order.iter().position(|path| *path == own).unwrap_or(usize::MAX)
+            });
             let front = closed.front.and_then(|front| self.document_at(&moved_path(&front, from, to)));
             self.panes.bring_forward(front.map(|front| front.number()).or(before));
         });

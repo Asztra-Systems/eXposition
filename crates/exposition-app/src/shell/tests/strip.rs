@@ -106,6 +106,14 @@ impl Desk {
         self.test.settle();
     }
 
+    /// Pull a tab to the place before another one.
+    fn pull_before(&mut self, name: &str, other: &str) {
+        let other = self.tab(other);
+        let place = Point::new(other.x - 20.0, other.y);
+        self.hold(name, place);
+        self.drop(place);
+    }
+
     /// What is said of what the pointer rests on.
     fn tip(&mut self, at: Point) -> Vec<String> {
         self.test.window.pointer_move(at.x, at.y);
@@ -266,9 +274,7 @@ fn the_middle_button_closes_a_tab_unless_it_is_the_main_document() {
 fn a_tab_can_be_moved_along_the_row_and_is_there_again_next_time() {
     let mut desk = mixed();
     desk.open(&desk.at("Book/notes.md"));
-    let place = Point::new(desk.tab("proof.tex").x - 20.0, desk.tab("proof.tex").y);
-    desk.hold("notes.md", place);
-    desk.drop(place);
+    desk.pull_before("notes.md", "proof.tex");
     assert_eq!(desk.names(), ["main.tex", "notes.md", "proof.tex", "One.lean", "nash.pdf"]);
     desk.test.type_in("My ");
     assert_eq!(desk.text_of("Book/notes.md"), "My A note.\n");
@@ -279,7 +285,7 @@ fn a_tab_can_be_moved_along_the_row_and_is_there_again_next_time() {
         ["main.tex", "notes.md", "open/proof.tex"]
     );
     // A drop that brings up a paper keeps the way back to the text, as a click does.
-    let end = Point::new(desk.tab("nash.pdf").x + 60.0, place.y);
+    let end = desk.tab("nash.pdf") + (60.0, 0.0);
     desk.hold("nash.pdf", end);
     desk.drop(end);
     assert_eq!(desk.front(), Some(desk.at("Book/nash.pdf")));
@@ -291,6 +297,23 @@ fn a_tab_can_be_moved_along_the_row_and_is_there_again_next_time() {
     desk.test.control("m");
     assert_eq!(desk.names(), ["main.tex", "notes.md", "proof.tex"]);
     assert_eq!(desk.front(), Some(desk.at("Book/notes.md")));
+}
+
+#[test]
+fn a_file_that_is_renamed_keeps_the_place_its_tab_was_pulled_to() {
+    let mut desk = mixed();
+    desk.pull_before("nash.pdf", "proof.tex");
+    desk.pull_before("One.lean", "main.tex");
+    assert_eq!(desk.names(), ["One.lean", "main.tex", "nash.pdf", "proof.tex"]);
+    let (book, shell) = (desk.at("Book"), desk.test.shell.clone());
+    shell.relocate(&book.join("nash.pdf"), &book, "equilibria.pdf");
+    desk.test.settle();
+    assert_eq!(desk.names(), ["One.lean", "main.tex", "equilibria.pdf", "proof.tex"]);
+    assert_eq!(desk.front(), Some(book.join("One.lean")));
+    shell.relocate(&book.join("One.lean"), &book.join("open"), "Two.lean");
+    desk.test.settle();
+    assert_eq!(desk.names(), ["Two.lean", "main.tex", "equilibria.pdf", "proof.tex"]);
+    assert_eq!(desk.front(), Some(book.join("open/Two.lean")));
 }
 
 #[test]

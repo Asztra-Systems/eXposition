@@ -210,12 +210,16 @@ impl Panes {
         self.references.read_only()
     }
 
-    /// The sources in the order of their tabs, some of which may have been moved.
-    pub fn sources_by_tab(&self) -> Vec<Rc<SourceView>> {
+    /// Everything that is open, in the order of the tabs, some of which may have been moved.
+    pub fn by_tab(&self) -> Vec<OpenDocument> {
         let tabs = self.dock.layout.with_untracked(Layout::tabs);
-        let mut sources = self.sources.get_untracked();
-        sources.sort_by_key(|source| tabs.iter().position(|tab| *tab == source.file.number));
-        sources
+        tabs.into_iter().filter_map(|tab| self.document(tab)).collect()
+    }
+
+    /// The sources in the order of their tabs.
+    pub fn sources_by_tab(&self) -> Vec<Rc<SourceView>> {
+        let source = |document| if let OpenDocument::Source(source) = document { Some(source) } else { None };
+        self.by_tab().into_iter().filter_map(source).collect()
     }
 
     /// What is open with this number.
@@ -319,18 +323,35 @@ impl Panes {
         let mut sources = self.sources_by_tab();
         sources.sort_by_key(order);
         let numbers: Vec<u64> = sources.iter().map(|source| source.file.number).collect();
-        let groups: Vec<Group> =
-            self.dock.layout.with_untracked(|layout| layout.groups().into_iter().cloned().collect());
         Effect::batch(|| {
-            for group in groups {
+            self.order_tabs(|group| {
                 let mut own = numbers.iter().filter(|number| group.tabs.contains(number));
-                for tab in &group.tabs {
-                    let next = if numbers.contains(tab) { own.next().expect("one for each") } else { tab };
-                    self.dock.add(*next, Target::In(group.key, usize::MAX), false);
-                }
-            }
+                let next = |tab| if numbers.contains(tab) { own.next().expect("one for each") } else { tab };
+                group.tabs.iter().map(next).copied().collect()
+            });
             self.sources.set(sources);
         });
+    }
+
+    /// Put everything that is open in this order, and leave it in its group.
+    pub fn order<K: Ord>(&self, order: impl Fn(&OpenDocument) -> K) {
+        Effect::batch(|| {
+            self.order_tabs(|group| {
+                let mut tabs = group.tabs.clone();
+                tabs.sort_by_key(|tab| self.document(*tab).map(|document| order(&document)));
+                tabs
+            });
+            self.sources.set(self.sources_by_tab());
+        });
+    }
+
+    /// Give each group its tabs in another order.
+    fn order_tabs(&self, order: impl Fn(&Group) -> Vec<u64>) {
+        let groups: Vec<Group> =
+            self.dock.layout.with_untracked(|layout| layout.groups().into_iter().cloned().collect());
+        for group in groups {
+            order(&group).into_iter().for_each(|tab| self.dock.add(tab, Target::In(group.key, usize::MAX), false));
+        }
     }
 
     // What lies over the tabs
