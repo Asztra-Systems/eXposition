@@ -168,10 +168,11 @@ impl Panes {
         });
     }
 
-    /// Put a document in front of the others, whatever lies over them. Without one it is the main document, and
-    /// where there is none, another file.
+    /// Put a document in front of the others, whatever lies over them. Without one, or if it was closed meanwhile, it
+    /// is the main document, and where there is none, another file.
     pub fn bring_forward(&self, number: Option<u64>) {
-        if let Some(number) = number.or_else(|| self.usual(|_| true)) {
+        let is_open = |number: &u64| self.document(*number).is_some();
+        if let Some(number) = number.filter(is_open).or_else(|| self.usual(|_| true)) {
             self.dock.show(number);
         }
     }
@@ -179,7 +180,7 @@ impl Panes {
     /// What is in front where nobody chose: the main document, or else what was opened last.
     fn usual(&self, may_be: impl Fn(u64) -> bool) -> Option<u64> {
         let last = |kind| self.numbers(kind).into_iter().rfind(|number| may_be(*number));
-        let main = self.main.get_untracked().filter(|main| may_be(*main));
+        let main = self.main.get_untracked().filter(|main| self.document(*main).is_some() && may_be(*main));
         main.or_else(|| last(Kind::Source)).or_else(|| last(Kind::Reference)).or_else(|| last(Kind::Lean))
     }
 

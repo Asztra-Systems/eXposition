@@ -412,6 +412,10 @@ impl Shell {
         let shell = Rc::downgrade(self);
         self.sources.on_written(move |file, revision, text, hash| {
             let Some(shell) = shell.upgrade() else { return };
+            if shell.tree.misses(&file.path()) {
+                // It was gone, and is written again.
+                shell.tree.refresh(shell.scope);
+            }
             if let Some(past) = shell.past.get_untracked() {
                 past.refresh();
             }
@@ -467,7 +471,10 @@ impl Shell {
                     }
                 });
             }
-            Report::Done(text) => self.say(text),
+            Report::Copied(text) => {
+                self.tree.refresh(self.scope);
+                self.say(text);
+            }
             Report::Trouble(text) => self.trouble.set(Some(text)),
         }
         true

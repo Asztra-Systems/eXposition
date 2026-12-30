@@ -308,8 +308,12 @@ fn a_file_that_is_gone_is_not_saved_until_it_is_there_again() {
     file.save_copy(copy.clone());
     desk.until("there is a copy", |_| fs::read_to_string(&copy).is_ok_and(|text| text == mine));
     assert!(is(&file, SaveState::Missing));
+    let tree = desk.test.shell.tree.clone();
+    desk.until("the copy is in the list", |_| !tree.misses(&copy));
+    assert!(tree.misses(&path));
     file.write_again();
     desk.until("it is there again", |_| is(&file, SaveState::Saved));
+    desk.until("it is in the list again", |_| !tree.misses(&path));
     assert_eq!((desk.read(PROOF).unwrap(), kept(&desk, PROOF)), (mine.clone(), None));
 
     // Something else came to its place in the meantime.
@@ -377,6 +381,8 @@ fn a_save_that_failed_is_made_up_for_without_a_word() {
     let held = hold(&desk);
     desk.test.type_in("Mine. ");
     desk.until("it fails", |_| is_failed(&file));
+    let SaveState::Failed(reason) = file.save_state.get_untracked() else { unreachable!() };
+    assert!(reason.starts_with(&format!("{}: ", file.name())), "without its folders: {reason}");
     let mine = format!("Mine. {FIRST}");
     desk.until("it is kept", |desk| kept(desk, PROOF).is_some_and(|kept| kept.text == mine));
     assert!(is_failed(&file), "it goes on saying so");

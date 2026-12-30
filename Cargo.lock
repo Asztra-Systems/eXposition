@@ -1039,6 +1039,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "unicode-normalization",
+ "windows-sys 0.61.2",
  "xvc-base",
  "xvc-core",
 ]

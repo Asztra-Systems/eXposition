@@ -60,7 +60,7 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Enter, Shift+Enter | Send the message, or start a new line in it |
 | Ctrl+Space | Suggest names |
-| Enter, Tab, Escape | Take the suggestion, or close the list |
+| Tab, Escape | Take the suggestion, or close the list. Enter takes one that you went to with an arrow key |
 | F12, Ctrl+click | Go to the definition |
 | Alt+Left | Go back to where you came from |
 | Ctrl+T | Find a statement of the paper by number, title or label. In a Lean file, find a declaration |
@@ -124,7 +124,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 - Nothing is ever overwritten. If the name is taken, or Windows does not allow it, the reason is shown and you can type another.
 - An open file is saved before it is renamed or moved. It stays open where it was, and Ctrl+Z still takes back what you did before. A Lean file, or one whose new name is not that of a text, has to be opened again, which begins a new undo history. You are asked before that happens.
 - **LaTeX and Typst files that refer to the old path are not changed.** The window says so. If the paper no longer compiles, the error leads to the line, and the last good pages stay until it is corrected.
-- **Delete** asks first and then uses the Recycle Bin of Windows. If it is not certain that you could restore it from there, nothing is deleted, and you can go to it in File Explorer. That is so without a bin, with one that is switched off, too small or too full, in network folders and on removable media. If something cannot be deleted, it stays open as it was. If you type in a file while it is being deleted, it stays open with your text, as [a file that is gone](#when-another-program-writes-an-open-file).
+- **Delete** asks first and then uses the Recycle Bin of Windows. If it is not certain that you could restore it from there, nothing is deleted, and you can go to it in File Explorer. That is so without a bin, with one that is switched off, too small or too full, in network folders and on removable media. If something cannot be deleted, it stays open as it was. If you type in a file while it is being deleted, or choose it as the main document, it stays open with its text, as [a file that is gone](#when-another-program-writes-an-open-file).
 - The main document, and a folder that contains it, cannot be renamed, moved or deleted here while the paper is built from it. The window says so.
 - A file that is in use by another program or another window is left alone, with the reason.
 - Links to other folders are shown, but eXposition neither looks into them nor changes them.
@@ -190,7 +190,7 @@ If a version cannot be typeset, or there is no LaTeX or no Typst for it, you see
 
 ### Go back
 
-- **Restore file…** brings back one file. **Restore version…** brings back every file of that version that is different now.
+- **Restore file…** brings back one file. **Restore version…** brings back every file of that version that is different now. A file that was deleted and is there again under the same name is the same file, so what it was before can come back to its place.
 - Before anything is written, you see which files are replaced and which return. What is there now is kept as **Before restore**, so you can go forward again.
 - Nothing is deleted or moved. If the project has files that the version did not have, or files that were moved since, the window names them and offers a new folder instead. Single files can still be brought back.
 - An open file changes in its tab, as one step for undo. Its line endings may differ from today's; then it is opened anew. If it cannot be read, it stays open with the text it had, the window says why, and you are asked whose version stays.

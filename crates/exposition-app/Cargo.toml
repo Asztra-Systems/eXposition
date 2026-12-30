@@ -39,5 +39,9 @@ exposition-workspace = { workspace = true, features = ["disposable"] }
 rect_packer = "0.2.1"
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# To test that the program calls the function of `xvc-core` that shows a picture.
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Graphics_OpenGL"] }
+
 [lints]
 workspace = true

@@ -186,6 +186,13 @@ impl Tree {
         });
     }
 
+    /// Whether a file belongs into the list and is not in it yet.
+    pub fn misses(&self, path: &Path) -> bool {
+        let Some(folder) = path.parent() else { return false };
+        let lacks = |entries: &Rc<Vec<Entry>>| entries.iter().all(|entry| entry.path != path);
+        self.listed.with_untracked(|listed| listed.get(folder).is_some_and(lacks))
+    }
+
     /// Something has another path. Its folders stay open.
     pub fn moved(&self, from: &Path, to: &Path) {
         self.open.update(|open| {

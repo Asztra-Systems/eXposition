@@ -573,6 +573,7 @@ fn a_restore_that_changed_nothing_protects_nothing() {
 #[test]
 fn a_file_that_was_gone_and_is_written_again_goes_on_in_the_history() {
     let desk = study();
+    let first = desk.newest().number;
     let path = desk.root.join(CLOSED);
     fs::remove_file(&path).unwrap();
     desk.look();
@@ -587,6 +588,29 @@ fn a_file_that_was_gone_and_is_written_again_goes_on_in_the_history() {
     assert_eq!(desk.text(newest.number, CLOSED).as_deref(), Some(text));
     assert_eq!(newest.authors(), [Author::You]);
     assert_eq!(desk.versions().len(), 3, "as it was, without the file, and written again");
+    // It is the same file, so what it was before can come back to its place.
+    assert_eq!(desk.plan(first, file(CLOSED)).obstacles, []);
+    desk.restore(first, file(CLOSED));
+    assert_eq!(desk.read(CLOSED), "Consider this interval.");
+}
+
+#[test]
+fn a_file_that_another_program_deletes_and_makes_again_is_the_same_file() {
+    let desk = study();
+    let first = desk.newest().number;
+    fs::remove_file(desk.root.join(CLOSED)).unwrap();
+    desk.look();
+    desk.write(CLOSED, "Consider another interval.");
+    desk.look();
+    assert_eq!(desk.newest().changes[0].happened, Happened::Added);
+    assert_eq!(desk.plan(first, Scope::Project).obstacles, []);
+    desk.restore(first, file(CLOSED));
+    assert_eq!(desk.read(CLOSED), "Consider this interval.");
+    let before = desk
+        .versions()
+        .into_iter()
+        .find(|one| desk.text(one.number, CLOSED).as_deref() == Some("Consider another interval."));
+    assert!(before.is_some(), "what was there stays in the history");
 }
 
 #[cfg(windows)]
