@@ -14,11 +14,11 @@ publish = false
 
 [workspace.dependencies]
 exposition-workspace = { path = "crates/exposition-workspace" }
-# What this program shares with Xvibecode. Its repository is the folder xvc beside this one.
-xvc-base = { path = "../xvc/crates/xvc-base" }
-xvc-core = { path = "../xvc/crates/xvc-core" }
+# What this program shares with Xvibecode. Both crates come from one commit, and both lines name it.
+xvc-base = { git = "https://github.com/Asztra-Systems/XVC-Core", rev = "6d5fbdd297328587041c4bdbc46f2bb14de50725" }
+xvc-core = { git = "https://github.com/Asztra-Systems/XVC-Core", rev = "6d5fbdd297328587041c4bdbc46f2bb14de50725" }
 
-# Floem is pinned to one revision: its API is still moving, and the editor,
+# Floem is pinned to one revision, the one that xvc-core names: its API is still moving, and the editor,
 # undo and text behaviour this application relies on is checked against it.
 floem = { git = "https://github.com/lapce/floem", rev = "80b5d76166c93e3a486020848437409f23d5d038" }
 floem_renderer = { git = "https://github.com/lapce/floem", rev = "80b5d76166c93e3a486020848437409f23d5d038" }
@@ -68,15 +68,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
-
-# They are changed together with this program, from the folder beside it.
-[profile.dev.package.xvc-base]
-opt-level = 0
-debug = "line-tables-only"
-
-[profile.dev.package.xvc-core]
-opt-level = 0
-debug = "line-tables-only"
 
 # It looks at every glyph of a paper with each edit, and is seldom changed.
 [profile.dev.package.exposition-typst]
