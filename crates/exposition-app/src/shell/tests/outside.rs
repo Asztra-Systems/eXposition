@@ -269,7 +269,7 @@ fn an_open_lean_file_follows_the_disk_too() {
     wait(&mut desk);
     let names: Vec<String> = desk.test.shell.lean.files.get_untracked().iter().map(|lean| lean.file.name()).collect();
     assert_eq!(names, ["One.lean", "Two.lean"]);
-    assert_eq!(desk.test.shell.panes.front.get_untracked(), Some(desk.at(one)));
+    assert_eq!(desk.front(), Some(desk.at(one)));
     desk.test.type_in("by ");
     let expected = theirs.replace("trivial", "by by trivial").replace('\n', "\r\n");
     desk.until("it is written on in the same place", |desk| desk.read(one).unwrap() == expected);

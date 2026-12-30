@@ -631,7 +631,7 @@ pub fn conflict(file: &Rc<OpenFile>) -> impl IntoView + use<> {
     let (paper, before) = (file.clone(), file.clone());
     let now = Stack::new()
         .children(move || {
-            let name = paper.name();
+            let name = paper.follow_name();
             let (message, choices): (_, &[Choice]) = match trouble.get() {
                 None | Some(SaveState::Saved | SaveState::Unsaved) => return Vec::new(),
                 Some(SaveState::ChangedOnDisk) => (
@@ -653,7 +653,7 @@ pub fn conflict(file: &Rc<OpenFile>) -> impl IntoView + use<> {
     let earlier = Stack::new()
         .children(move || {
             let Some(kept) = never_saved.with(|text| text.as_ref().map(|text| text.kept)) else { return Vec::new() };
-            let message = format!("{} has text of {} that was never saved.", before.name(), moment(kept));
+            let message = format!("{} has text of {} that was never saved.", before.follow_name(), moment(kept));
             vec![notice(
                 &before,
                 message,

@@ -457,11 +457,10 @@ impl Shell {
 
     /// Bring the tab of a source to the front, and act once it has its size.
     fn bring_up(self: &Rc<Self>, source: &Rc<SourceView>, act: impl Fn() + 'static) {
-        let front = self.front_of(source);
-        let was_open = Effect::untrack(|| {
-            self.tabs_show() && !self.panes.settings.get() && self.panes.front.with(|shown| *shown == front)
-        });
-        self.panes.show(front);
+        let number = source.file.number;
+        let was_open =
+            Effect::untrack(|| self.tabs_show() && !self.panes.settings.get() && self.panes.is_in_front(number));
+        self.panes.show(Some(number));
         if was_open {
             act();
         } else {
@@ -521,7 +520,7 @@ impl Shell {
         BeforeProof {
             spot: self.spot(),
             region: self.region.get_untracked(),
-            front: self.panes.front.get_untracked(),
+            front: Effect::untrack(|| self.front_path()),
             is_revealed: self.panes.revealed.get_untracked(),
         }
     }
@@ -535,7 +534,7 @@ impl Shell {
         });
         if left.region == Some(Region::Pages) {
             // The pages stay where they are while a proof is read.
-            self.panes.show(left.front.clone());
+            self.panes.show(left.front.as_deref().and_then(|front| self.number_at(front)));
             self.panes.revealed.set(left.is_revealed);
             self.focus(Region::Pages);
             return true;

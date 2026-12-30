@@ -253,11 +253,9 @@ impl Shell {
                 None => say_for_a_while(self.trouble, reason),
             };
         }
-        if let Some((file, _)) = losses.files.first() {
-            let is_main = Effect::untrack(|| self.is_main(&file.path()));
-            self.panes.show((!is_main).then(|| file.path()));
-        } else if let Some((paper, _)) = losses.notes.first() {
-            self.panes.show(Some(paper.path.clone()));
+        let file = losses.files.first().map(|(file, _)| file.number);
+        if let Some(number) = file.or_else(|| Some(losses.notes.first()?.0.number)) {
+            self.panes.show(Some(number));
         }
         let mut question = Question::new(losses.title(&self.sources), text, "Stay");
         if let Some((message, _)) = losses.message.as_ref().filter(|(message, _)| !message.is_empty()) {

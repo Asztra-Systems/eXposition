@@ -143,7 +143,11 @@ enum Found {
 }
 
 pub struct OpenFile {
-    path: RefCell<PathBuf>,
+    /// Names this document as long as it is open. Opened again it has another one.
+    pub number: u64,
+    /// It is never disposed. That would take along whatever still follows it, and names are shown by what outlives
+    /// a file.
+    path: RwSignal<PathBuf>,
     /// Names the path, and still does when its folder is gone.
     id: RefCell<PaperId>,
     /// The document makes every line end like this.
@@ -239,12 +243,14 @@ impl OpenFile {
             // It got there after all.
             let _ = unsaved::keep(&state, &id, None);
         }
+        let number = next_number();
         let open = Rc::new(Self {
-            path: RefCell::new(path.to_path_buf()),
+            number,
+            path: Scope::new().create_rw_signal(path.to_path_buf()),
             line_ending,
             has_old_line_ends: file.text != String::from(&text),
             scope,
-            document_id: format!("{}-{}-{}", std::process::id(), id.key, next_number()),
+            document_id: format!("{}-{}-{number}", std::process::id(), id.key),
             id: RefCell::new(id),
             document: document.clone(),
             bom: Cell::new(file.bom),
@@ -384,11 +390,21 @@ impl OpenFile {
     // Moving
 
     pub fn path(&self) -> PathBuf {
-        self.path.borrow().clone()
+        self.path.get_untracked()
+    }
+
+    /// The path for what shows it, and has to show another one once the file moves.
+    pub fn follow_path(&self) -> PathBuf {
+        self.path.get()
     }
 
     pub fn name(&self) -> String {
-        name_of(&self.path.borrow())
+        self.path.with_untracked(|path| name_of(path))
+    }
+
+    /// The same for a name.
+    pub fn follow_name(&self) -> String {
+        self.path.with(|path| name_of(path))
     }
 
     /// Whether anything was edited since the file was opened, which can be undone
@@ -401,7 +417,7 @@ impl OpenFile {
     /// opens it there meanwhile. Nothing if it is the same for the system.
     pub fn reserve(&self, to: &Path) -> Result<Option<Lock>, OpenError> {
         let id = PaperId::of(to);
-        if id == PaperId::of(&self.path.borrow()) {
+        if id == PaperId::of(&self.path()) {
             return Ok(None);
         }
         let lock = Lock::try_take(&self.state.paper_lock(&id)).map_err(StateError::from)?;
@@ -424,9 +440,8 @@ impl OpenFile {
 
     /// The file is at another path now. Text, caret, history and revisions go on.
     pub fn arrived(&self, to: &Path, reserved: Option<Lock>) {
-        let from = self.path.replace(to.to_path_buf());
         // How it is typeset goes with a main document.
-        let (from, to_id) = (PaperId::of(&from), PaperId::of(to));
+        let (from, to_id) = (PaperId::of(&self.path()), PaperId::of(to));
         let was = self.id.replace(to_id.clone());
         if let Some(text) = self.never_saved.get_untracked().filter(|_| was != to_id) {
             // The offer goes along.
@@ -445,9 +460,12 @@ impl OpenFile {
             // As when a file is opened: whatever is on record for this path.
             let _ = self.state.settle_edits(&PaperId::of(to), to);
         }
-        let mut disk = lock(&self.on_disk);
-        disk.path = to.to_path_buf();
-        disk.is_away = false;
+        {
+            let mut disk = lock(&self.on_disk);
+            disk.path = to.to_path_buf();
+            disk.is_away = false;
+        }
+        self.path.set(to.to_path_buf());
     }
 
     /// Follow no response any more. Their conversation is closed.

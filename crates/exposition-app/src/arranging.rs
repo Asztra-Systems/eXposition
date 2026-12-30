@@ -237,12 +237,9 @@ impl Shell {
         Effect::batch(|| {
             self.tree.naming.set(None);
             for (one, reserved) in kept.iter().zip(reserved) {
-                let (old, new) = (one.file.path(), moved_path(&one.file.path(), path, &to));
+                let new = moved_path(&one.file.path(), path, &to);
                 one.file.arrived(&new, reserved);
                 one.kind.set(Kind::of(&new));
-                if self.panes.front.with_untracked(|front| front.as_ref() == Some(&old)) {
-                    self.panes.front.set(Some(new));
-                }
             }
             self.open_again(closed, path, &to);
             self.tree.moved(path, &to);
@@ -300,10 +297,10 @@ impl Shell {
         files.extend(open.sources.iter().map(|one| (one.file.path(), Some(one.left()))));
         files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
         files.extend(open.references.iter().map(|one| (one.path.clone(), None)));
-        let front = self.panes.front.get_untracked().filter(|front| files.iter().any(|(path, _)| path == front));
+        let front = Effect::untrack(|| self.front_path()).filter(|front| files.iter().any(|(path, _)| path == front));
         Effect::batch(|| {
             if front.is_some() {
-                self.panes.front.set(None);
+                self.panes.bring_forward(None);
             }
             open.sources.iter().for_each(|one| self.sources.close(one));
             open.lean.iter().for_each(|one| self.lean.put_away(one));
@@ -314,7 +311,7 @@ impl Shell {
 
     /// Open what was closed, now that `from` is at `to`.
     fn open_again(self: &Rc<Self>, closed: Closed, from: &Path, to: &Path) {
-        let before = self.panes.front.get_untracked();
+        let before = Effect::untrack(|| self.panes.front());
         Effect::batch(|| {
             for (path, left) in &closed.files {
                 let path = moved_path(path, from, to);
@@ -336,15 +333,9 @@ impl Shell {
             self.sources.list.update(|list| {
                 list.sort_by_key(|one| order.iter().position(|path| *path == one.file.path()));
             });
-            let front = closed.front.map(|front| moved_path(&front, from, to)).filter(|front| self.is_open(front));
-            self.panes.front.set(front.or(before));
+            let front = closed.front.and_then(|front| self.number_at(&moved_path(&front, from, to)));
+            self.panes.bring_forward(front.or(before));
         });
-    }
-
-    pub fn is_open(&self, path: &Path) -> bool {
-        self.sources.find(path).is_some()
-            || self.lean.files.with_untracked(|all| all.iter().any(|one| one.file.path() == path))
-            || self.references.with_untracked(|all| all.iter().any(|one| one.path == path))
     }
 
     pub fn ask_to_delete(self: &Rc<Self>, entry: &Entry) {

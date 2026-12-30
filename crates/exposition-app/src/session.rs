@@ -2,7 +2,7 @@
 //! view and its conversation.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,52 +14,13 @@ use floem::prelude::*;
 
 use crate::conversation::{Conversation, Passage};
 use crate::file::next_number;
-use crate::layout::Arrangement;
 use crate::lean::Lean;
 use crate::manuscript::Viewer;
+use crate::panes::Panes;
 use crate::paper::Paper;
 use crate::reader::Desk;
 use crate::source::SourceView;
 use crate::sources::{CHANGED, PARTING, Sources};
-
-/// Which panes are shown, and what is in front in the working area.
-#[derive(Clone, Copy)]
-pub struct Panes {
-    /// What the researcher arranged, and what is remembered.
-    pub layout: RwSignal<Arrangement>,
-    /// Something behind the expanded conversation was asked for. It shows until
-    /// the researcher goes back, and the arrangement stays as it is.
-    pub revealed: RwSignal<bool>,
-    /// Settings lie over what is in front.
-    pub settings: RwSignal<bool>,
-    /// The file or the reference that is in front, or else the main document is.
-    pub front: RwSignal<Option<PathBuf>>,
-}
-
-impl Panes {
-    pub fn new(scope: Scope) -> Self {
-        Self {
-            layout: scope.create_rw_signal(Arrangement::default()),
-            revealed: scope.create_rw_signal(false),
-            settings: scope.create_rw_signal(false),
-            front: scope.create_rw_signal(None),
-        }
-    }
-
-    /// Bring a tab into sight.
-    pub fn show(&self, front: Option<PathBuf>) {
-        Effect::batch(|| {
-            self.settings.set(false);
-            self.revealed.set(true);
-            self.front.set(front);
-        });
-    }
-
-    /// Whether the conversation takes the place of the tabs.
-    pub fn is_lemma_expanded(&self) -> bool {
-        self.layout.with(|layout| layout.expanded) && !self.revealed.get() && !self.settings.get()
-    }
-}
 
 /// A paragraph without the headings right above it, unless `offset` is in one.
 fn below_headings(text: &str, passage: Range<usize>, offset: usize) -> Range<usize> {
@@ -210,17 +171,11 @@ impl Session {
         self.show_source(&source, start, start..start + length);
     }
 
-    /// The tab of a source: the main document has none of its own to name.
-    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
-        (!Rc::ptr_eq(source, &self.source)).then(|| source.file.path())
-    }
-
     fn show_source(&self, source: &Rc<SourceView>, caret: usize, passage: Range<usize>) {
-        let (panes, front) = (self.panes, self.front_of(source));
-        let was_open = Effect::untrack(|| {
-            !panes.is_lemma_expanded() && !panes.settings.get() && panes.front.with(|shown| *shown == front)
-        });
-        panes.show(front);
+        let (panes, number) = (self.panes, source.file.number);
+        let was_open =
+            Effect::untrack(|| !panes.is_lemma_expanded() && !panes.settings.get() && panes.is_in_front(number));
+        panes.show(Some(number));
         let source = source.clone();
         let show = move || source.reveal(caret, passage);
         if was_open {

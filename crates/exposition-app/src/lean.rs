@@ -33,7 +33,7 @@ use crate::file::{OpenError, OpenFile};
 use crate::infoview::{self, InfoView};
 use crate::inspect::Inspector;
 use crate::lean_editor::LeanView;
-use crate::session::Panes;
+use crate::panes::Panes;
 use crate::sources::OnReport;
 
 /// How long a server gets to end by itself.
@@ -254,8 +254,6 @@ pub struct Lean {
     state: Arc<State>,
     scope: Scope,
     pub files: RwSignal<Vec<Rc<LeanFile>>>,
-    /// The Lean file in front, while one is.
-    pub front: RwSignal<Option<PathBuf>>,
     panes: Panes,
     workspaces: RefCell<Vec<Rc<Workspace>>>,
     pub info: InfoView,
@@ -278,7 +276,6 @@ impl Lean {
             state,
             scope,
             files: scope.create_rw_signal(Vec::new()),
-            front: panes.front,
             panes,
             workspaces: RefCell::default(),
             info: InfoView::new(scope, panes.layout),
@@ -296,8 +293,8 @@ impl Lean {
 
     /// The file in front.
     pub fn front_file(&self) -> Option<Rc<LeanFile>> {
-        let front = self.front.get()?;
-        self.files.with(|files| files.iter().find(|file| file.file.path() == front).cloned())
+        let front = self.panes.front()?;
+        self.files.with(|files| files.iter().find(|lean| lean.file.number == front).cloned())
     }
 
     fn tab(&self, path: &Path) -> Option<Rc<LeanFile>> {
@@ -330,7 +327,7 @@ impl Lean {
                 }
             },
         };
-        self.panes.show(Some(file.file.path()));
+        self.panes.show(Some(file.file.number));
         file.view.focus();
         Some(file)
     }
@@ -398,23 +395,24 @@ impl Lean {
     pub fn put_away(self: &Rc<Self>, lean: &Rc<LeanFile>) {
         let path = &lean.file.path();
         let next = self.files.with_untracked(|files| {
-            let at = files.iter().position(|file| file.file.path() == *path)?;
-            files.get(at + 1).or_else(|| files.get(at.checked_sub(1)?)).map(|file| file.file.path())
+            let at = files.iter().position(|one| Rc::ptr_eq(one, lean))?;
+            files.get(at + 1).or_else(|| files.get(at.checked_sub(1)?)).map(|one| one.file.number)
         });
         lean.workspace.session(|session| session.close(path));
         self.info.closed(lean);
         let_go(lean);
-        if self.front.get_untracked().as_deref() == Some(path) {
-            self.front.set(next);
+        if Effect::untrack(|| self.panes.is_in_front(lean.file.number)) {
+            self.panes.bring_forward(next);
         }
-        self.files.update(|files| files.retain(|file| file.file.path() != *path));
+        self.files.update(|files| files.retain(|one| !Rc::ptr_eq(one, lean)));
         let (this, workspace) = (self.clone(), lean.workspace.clone());
         Timer::after(VISIT, move || this.end_unused(&workspace));
     }
 
     /// Read a file again that is another text now. Its tab and its place stay.
     pub fn open_anew(self: &Rc<Self>, lean: &Rc<LeanFile>) {
-        let (path, workspace, front) = (lean.file.path(), &lean.workspace, self.front.get_untracked());
+        let (path, workspace) = (lean.file.path(), &lean.workspace);
+        let was_in_front = Effect::untrack(|| self.panes.is_in_front(lean.file.number));
         let (before, left) = (lean.file.text(), lean.view.left());
         let at = self.files.with_untracked(|files| files.iter().position(|one| Rc::ptr_eq(one, lean)));
         self.put_away(lean);
@@ -423,11 +421,13 @@ impl Lean {
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         new.view.start_at(left.in_other(&before, &new.file.text()));
+        if was_in_front {
+            self.panes.bring_forward(Some(new.file.number));
+        }
         self.files.update(|files| {
             files.retain(|one| !Rc::ptr_eq(one, &new));
             files.insert(at.unwrap_or(files.len()).min(files.len()), new);
         });
-        self.front.set(front);
     }
 
     /// Close every tab, whatever is not saved.

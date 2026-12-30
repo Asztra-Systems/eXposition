@@ -967,8 +967,8 @@ fn push(runs: &mut Vec<Stretch>, word: &str, shared: bool) {
 fn composer(session: &Rc<Session>) -> impl IntoView + use<> {
     let conversation = session.conversation.clone();
     // Below a Lean file the answer needs the room more.
-    let panes = session.panes;
-    let small = Memo::new(move |_| !panes.is_lemma_expanded() && panes.front.with(Option::is_some));
+    let (panes, main) = (session.panes, session.source.file.number);
+    let small = Memo::new(move |_| !panes.is_lemma_expanded() && !panes.is_in_front(main));
     let (attached, refused) = (conversation.attached, conversation.refused);
     let busy = conversation.busy;
     let keys = KeypressMap::default();

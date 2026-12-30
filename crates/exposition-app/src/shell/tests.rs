@@ -12,6 +12,7 @@ use super::*;
 mod bibliography;
 mod citing;
 mod closing;
+mod documents;
 mod outside;
 mod pace;
 mod past;

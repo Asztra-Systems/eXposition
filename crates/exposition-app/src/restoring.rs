@@ -353,7 +353,7 @@ impl Shell {
         }
         let Some(source) = self.sources.find(path) else { return };
         let (before, left) = (source.file.text(), source.left());
-        let front = self.panes.front.get_untracked();
+        let was_in_front = Effect::untrack(|| self.panes.is_in_front(source.file.number));
         let list = self.sources.list.get_untracked();
         let at = list.iter().position(|one| Rc::ptr_eq(one, &source)).unwrap_or(list.len());
         let session = self.session.get_untracked().filter(|session| Rc::ptr_eq(&session.source, &source));
@@ -369,6 +369,9 @@ impl Shell {
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
         new.start_at(left.in_other(&before, &new.file.text()));
+        if was_in_front {
+            self.panes.bring_forward(Some(new.file.number));
+        }
         self.sources.list.update(|list| list.insert(at.min(list.len()), new.clone()));
         if let Some(draft) = draft {
             self.begin(&new);
@@ -376,7 +379,6 @@ impl Shell {
                 session.conversation.set_draft(&draft);
             }
         }
-        self.panes.front.set(front);
     }
 
     // A restore that was cut short

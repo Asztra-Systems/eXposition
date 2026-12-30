@@ -45,7 +45,7 @@ fn pdf(pages: &[&[&str]]) -> Vec<u8> {
     pdf_from(&objects.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-fn old() -> Vec<u8> {
+pub fn old() -> Vec<u8> {
     pdf(&[&["A title page."], &PROOF, &["The end."]])
 }
 

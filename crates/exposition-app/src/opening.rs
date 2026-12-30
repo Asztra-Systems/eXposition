@@ -128,11 +128,9 @@ impl Shell {
         self.focus(Region::Tabs);
     }
 
-    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<PathBuf> {
-        match self.session.get_untracked() {
-            Some(session) => session.front_of(source),
-            None => Some(source.file.path()),
-        }
+    /// How `Panes::show` is asked for a source.
+    pub fn front_of(&self, source: &Rc<SourceView>) -> Option<u64> {
+        Some(source.file.number)
     }
 
     /// Say something about the files for a while.
@@ -189,7 +187,7 @@ impl Shell {
         Effect::batch(|| {
             self.panes.settings.set(false);
             self.panes.revealed.set(false);
-            self.panes.front.set(None);
+            self.panes.bring_forward(None);
             if let Some(session) = self.session.get_untracked() {
                 self.session.set(None);
                 session.close();
@@ -265,8 +263,8 @@ impl Shell {
                 self.begin(source);
             }
             let front = known.front.as_deref().and_then(|front| known.path(front));
-            let front = front.and_then(|front| self.sources.find(&front));
-            self.panes.front.set(front.and_then(|front| self.front_of(&front)));
+            let front = front.and_then(|front| self.sources.find(&front)).or(source);
+            self.panes.bring_forward(front.map(|front| front.file.number));
         });
         self.track(Some(folder));
         self.look_for_lost_notes(folder);
@@ -328,7 +326,7 @@ impl Shell {
         self.trouble.set(None);
         let Some(session) = self.session.get_untracked() else { return self.change_main(path) };
         if is_same(&session.paper.path(), path) {
-            return self.panes.show(None);
+            return self.panes.show(Some(session.source.file.number));
         }
         if session.conversation.busy.get_untracked() {
             let name = &session.paper.name();
@@ -357,7 +355,6 @@ impl Shell {
             return self.trouble.set(Some(format!("{name} could not be saved, so it is not the main document yet.")));
         }
         self.save_places();
-        let before = Effect::untrack(|| self.front_path());
         Effect::batch(|| {
             if let Some(session) = self.session.get_untracked() {
                 self.session.set(None);
@@ -368,7 +365,6 @@ impl Shell {
                 list.insert(0, source.clone());
             });
             self.begin(&source);
-            self.panes.front.set(before.filter(|front| *front != source.file.path()));
         });
         self.record();
         self.focus(self.main_region());
@@ -517,7 +513,7 @@ impl Shell {
 
     /// Follow what is open, and keep it once nothing has changed for a moment.
     pub fn record_changes(self: &Rc<Self>) {
-        let (front, session, open) = (self.panes.front, self.session, self.tree.open);
+        let (session, open) = (self.session, self.tree.open);
         let sources: Rc<Sources> = self.sources.clone();
         let shell = Rc::downgrade(self);
         let (folder, seen) = (self.folder, shell.clone());
@@ -534,13 +530,11 @@ impl Shell {
             session.track();
             open.track();
             sources.list.track();
-            front.track();
             let Some(shell) = shell.upgrade() else { return };
-            Effect::untrack(|| {
-                if let Some(source) = shell.front_source() {
-                    shell.last_source.replace(Some(source.file.path()));
-                }
-            });
+            // Also when that gets another path.
+            if let Some(source) = shell.front_source() {
+                shell.last_source.replace(Some(source.file.follow_path()));
+            }
             let count = shell.recording.get() + 1;
             shell.recording.set(count);
             Timer::after(Duration::from_millis(800), move || {
