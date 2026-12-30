@@ -8,18 +8,24 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use xvc_base::fence::root;
 pub use xvc_base::fence::{IS_ON, check};
 
-/// Names the folder. Without it, tests have the one for temporary files, and
-/// neither an automated window nor its Lemma starts.
+/// Names the folder of a program. Without it, neither an automated window nor its
+/// Lemma starts. Tests have the folder for temporary files, whatever it says.
 const ROOT_VARIABLE: &str = "EXPOSITION_TEST_ROOT";
+
+/// This is a program that was told its folder, and not a test.
+static HAS_OWN_ROOT: AtomicBool = AtomicBool::new(false);
 
 /// Both programs call this before anything else, and end with what it says if it
 /// fails.
 pub fn start() -> Result<(), String> {
-    xvc_base::fence::start(ROOT_VARIABLE, "exposition-recycled")
+    xvc_base::fence::start(ROOT_VARIABLE, "exposition-recycled")?;
+    HAS_OWN_ROOT.store(IS_ON, Relaxed);
+    Ok(())
 }
 
 /// Where disposable copies are made.
@@ -27,10 +33,9 @@ pub fn temporary() -> PathBuf {
     if IS_ON { root().unwrap_or_else(|_| std::env::temp_dir()) } else { std::env::temp_dir() }
 }
 
-/// Where the stand-ins are. Tests without a root of their own share a folder.
+/// Where the stand-ins are. Tests have no root of their own and share a folder.
 fn stand_ins() -> io::Result<PathBuf> {
-    let is_named = std::env::var_os(ROOT_VARIABLE).is_some_and(|root| !root.is_empty());
-    Ok(if is_named { root()? } else { root()?.join("exposition-tests") })
+    Ok(if HAS_OWN_ROOT.load(Relaxed) { root()? } else { root()?.join("exposition-tests") })
 }
 
 /// What stands in for the folder for documents.
@@ -89,6 +94,9 @@ mod tests {
             let said = String::from_utf8(said).unwrap();
             return assert!(said.contains("1 passed"), "{said}");
         }
+        // Only a program is told its folder. Other tests never start one here, so they
+        // stay where they are although the variable is there.
+        assert_eq!(documents(), Some(root().unwrap().join("exposition-tests").join("Documents")));
         start().unwrap();
         let root = root().unwrap();
         // Whoever automates a window looks for these.
