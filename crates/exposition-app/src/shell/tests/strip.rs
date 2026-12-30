@@ -10,11 +10,16 @@ use floem::ui_events::pointer::{
     PointerButton, PointerButtonEvent, PointerEvent, PointerId, PointerInfo, PointerState, PointerType,
 };
 
+use super::citing::{refuse_notes, typed, with_note_open};
 use super::projects::{Desk, desk, patiently};
 use super::*;
 use crate::file::SaveState;
+use crate::over::Question;
 
 const CHAPTER: &str = "Book/open/proof.tex";
+
+/// In the list of files, where no tab can go.
+const ELSEWHERE: Point = Point::new(60.0, 600.0);
 
 /// A button, or whatever else has a name to be read out, in the window.
 struct Named {
@@ -268,6 +273,8 @@ fn the_middle_button_closes_a_tab_unless_it_is_the_main_document() {
     assert_eq!(desk.text_of(CHAPTER), "On An open proof.\n");
     desk.click_with(PointerButton::Auxiliary, desk.tab("main.tex"));
     assert_eq!((desk.names().len(), desk.front()), (3, Some(desk.at(CHAPTER))));
+    desk.test.type_in("and on ");
+    assert_eq!(desk.text_of(CHAPTER), "On and on An open proof.\n");
 }
 
 #[test]
@@ -320,6 +327,7 @@ fn a_file_that_is_renamed_keeps_the_place_its_tab_was_pulled_to() {
 fn escape_lets_go_of_a_tab_and_does_nothing_else() {
     let mut desk = mixed();
     desk.test.control("f");
+    desk.test.type_in("o");
     let (before, bar) = (desk.names(), desk.place_of("Match case, off"));
     let place = Point::new(desk.tab("main.tex").x - 20.0, desk.tab("main.tex").y);
     desk.hold("nash.pdf", place);
@@ -331,8 +339,95 @@ fn escape_lets_go_of_a_tab_and_does_nothing_else() {
     assert_eq!((desk.names(), desk.front()), (before, Some(desk.at(CHAPTER))));
     assert!(bar.is_some() && desk.place_of("Match case, off") == bar);
     assert!(!desk.test.shell.panes.settings.get_untracked());
-    desk.test.type_in("Still ");
-    assert_eq!(desk.text_of(CHAPTER), "Still An open proof.\n");
+    // Who was looking for something goes on with that, and what was found is not written over.
+    desk.test.type_in("pen");
+    let chapter = desk.test.shell.sources.find(&desk.at(CHAPTER)).unwrap();
+    assert_eq!((chapter.selected(), desk.text_of(CHAPTER).as_str()), (3..7, "An open proof.\n"));
+}
+
+#[test]
+fn a_press_on_a_tab_that_comes_to_nothing_leaves_the_keyboard_where_it_was() {
+    let mut desk = mixed();
+    desk.test.control("j");
+    desk.test.type_in("Dear ");
+    desk.hold("One.lean", ELSEWHERE);
+    desk.drop(ELSEWHERE);
+    desk.test.type_in("all, ");
+    desk.hold("One.lean", ELSEWHERE);
+    desk.test.press(NamedKey::Escape);
+    desk.drop(ELSEWHERE);
+    desk.test.type_in("this ");
+    // On a cross, and gone from there before it was let go of.
+    let cross = desk.place_of("Close nash.pdf").unwrap().center();
+    desk.test.window.pointer_down(cross.x, cross.y);
+    desk.test.window.pointer_move(ELSEWHERE.x, ELSEWHERE.y);
+    desk.drop(ELSEWHERE);
+    desk.test.type_in("is ");
+    // The main document does not close.
+    desk.click_with(PointerButton::Auxiliary, desk.tab("main.tex"));
+    desk.test.type_in("it");
+    assert_eq!(desk.test.draft(), "Dear all, this is it");
+    assert_eq!((desk.names().len(), desk.front()), (4, Some(desk.at(CHAPTER))));
+    assert_eq!(desk.text_of(CHAPTER), "An open proof.\n");
+}
+
+#[test]
+fn a_paper_that_stays_open_for_its_note_gives_the_note_the_keyboard() {
+    let (mut desk, _, _) = with_note_open();
+    let _db = refuse_notes(&desk);
+    desk.test.type_in("Not ");
+    let close = |desk: &mut Desk| {
+        desk.click(desk.place_of("Close nash.pdf").unwrap().center());
+        assert_eq!(desk.trouble(), "A note on nash.pdf is not saved, so it stays open.");
+    };
+    close(&mut desk);
+    desk.test.type_in("lost, ");
+    desk.click_with(PointerButton::Auxiliary, desk.tab("nash.pdf"));
+    desk.test.type_in("nor ");
+    desk.hold("nash.pdf", ELSEWHERE);
+    desk.test.press(NamedKey::Escape);
+    desk.drop(ELSEWHERE);
+    desk.test.type_in("this, ");
+    // Also when somebody was in the text meanwhile.
+    desk.click(desk.tab("main.tex"));
+    let before = desk.text_of("Book/main.tex");
+    close(&mut desk);
+    assert_eq!(desk.front(), Some(desk.at("nash.pdf")));
+    desk.test.type_in("nor that.");
+    assert!(typed(&desk).contains("Not lost, nor this, nor that."), "{}", typed(&desk));
+    assert_eq!(desk.text_of("Book/main.tex"), before);
+}
+
+#[test]
+fn a_question_that_comes_up_while_a_tab_is_held_keeps_the_keyboard() {
+    let mut desk = mixed();
+    let texts = |desk: &Desk| {
+        let lean = desk.test.shell.lean.files.get_untracked()[0].file.text();
+        (desk.text_of(CHAPTER), lean)
+    };
+    let mut hold = |is_dropped: bool| {
+        let end = desk.tab("nash.pdf") + (60.0, 0.0);
+        desk.hold("One.lean", end);
+        // As from an export that is ready.
+        desk.test.shell.ask(Question::new("Exported", "All of it is in one file.", "Good"));
+        desk.test.settle();
+        if !is_dropped {
+            desk.test.press(NamedKey::Escape);
+        }
+        desk.drop(end);
+        assert!(desk.test.shell.panes.dock.held().is_none());
+        let before = texts(&desk);
+        desk.test.type_in("behind");
+        assert!(desk.test.shell.over.with_untracked(Option::is_some));
+        assert_eq!(texts(&desk), before);
+        desk.test.press(NamedKey::Escape);
+        assert!(desk.test.shell.over.with_untracked(Option::is_none));
+        desk.test.type_in("- ");
+        texts(&desk)
+    };
+    assert_eq!(hold(false), ("- An open proof.\n".into(), "-- One.\n".into()));
+    // What was dropped is in front, and is written in once there is an answer.
+    assert_eq!(hold(true), ("- An open proof.\n".into(), "- -- One.\n".into()));
 }
 
 #[test]

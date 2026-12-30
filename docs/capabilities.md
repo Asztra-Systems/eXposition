@@ -269,8 +269,9 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 |---|---|
 | Hide and show files, Lemma, typeset paper and InfoView in any order, with something always left | Test for every order of four steps, driven |
 | Pull a tab to another place in the row, where it is again when the project is opened next time | Test |
-| Leave a tab where it was with Escape, and go on typing | Test |
+| Leave a tab where it was with Escape, and go on typing where you were: in the text, the search, a note or to Lemma | Test |
 | Keep the place that a tab was pulled to when its file is renamed or moved, also that of a PDF or a Lean file | Test |
+| Keep a PDF open whose note cannot be saved, and go on with the note | Test |
 | Close a tab with the middle button, but never that of the main document | Test |
 | Give Lemma the work area and come back: same draft, same undo history, same passage, to the pixel | Driven |
 | Change the arrangement without starting LaTeX, Lean or Lemma | Driven, by the record of what was started |

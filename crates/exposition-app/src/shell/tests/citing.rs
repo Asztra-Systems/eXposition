@@ -483,7 +483,7 @@ fn undo_beside_a_message_is_about_the_mark_that_it_names() {
 }
 
 /// The book with the note open that is on the proof.
-fn with_note_open() -> (Desk, Arc<Library>, i64) {
+pub(super) fn with_note_open() -> (Desk, Arc<Library>, i64) {
     let mut desk = noted();
     caret(&mut desk, "sh50,");
     follow(&mut desk);
@@ -499,7 +499,7 @@ fn write_elsewhere(other: &Library, number: i64, note: &str) {
     other.write_note(number, other.mark(number).unwrap().revision, note).unwrap();
 }
 
-fn typed(desk: &Desk) -> String {
+pub(super) fn typed(desk: &Desk) -> String {
     marks(desk).card.get_untracked().map(|card| String::from(&card.text.text())).unwrap_or_default()
 }
 
@@ -561,13 +561,19 @@ fn a_pdf_that_changes_under_an_open_note_loses_no_text() {
     assert!(typed(&desk).contains("Mine. "));
 }
 
+/// Have no note saved from now on.
+pub(super) fn refuse_notes(desk: &Desk) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(desk.test.shell.state.folder().join("references.db")).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON marks BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
+    db.execute_batch(refuse).unwrap();
+    db
+}
+
 #[test]
 fn a_note_that_cannot_be_saved_stays_open_until_it_can() {
     let (mut desk, other, number) = with_note_open();
     let before = other.mark(number).unwrap().note;
-    let db = rusqlite::Connection::open(desk.test.shell.state.folder().join("references.db")).unwrap();
-    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON marks BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
-    db.execute_batch(refuse).unwrap();
+    let db = refuse_notes(&desk);
     desk.test.type_in("Not lost. ");
     for _ in 0..2 {
         desk.test.press(NamedKey::Escape);

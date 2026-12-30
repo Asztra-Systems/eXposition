@@ -159,6 +159,8 @@ pub struct Shell {
 
     /// The region that has the keyboard, or had it last.
     pub region: RwSignal<Option<Region>>,
+    /// The view that has it. While a press is on its way, this is still the one that had it before.
+    pub keyboard: Cell<Option<ViewId>>,
     /// It was reached with a key, so it is marked.
     is_marked: RwSignal<bool>,
     /// What gets the keyboard in a region that has no text of its own.
@@ -230,6 +232,7 @@ impl Shell {
             saving: Cell::default(),
             body: scope.create_rw_signal(Size::new(1440.0, 828.0)),
             region: scope.create_rw_signal(None),
+            keyboard: Cell::default(),
             is_marked: scope.create_rw_signal(false),
             stops: RefCell::default(),
             first_setting: Cell::default(),
@@ -557,6 +560,11 @@ impl Shell {
         }
     }
 
+    /// Whether something lies over the window that the keyboard belongs to.
+    pub fn is_covered(&self) -> bool {
+        self.over.with_untracked(Option::is_some) || self.frame.popup.with_untracked(Option::is_some)
+    }
+
     /// Follow whether the keyboard is in this region.
     fn region<V: IntoView + 'static>(&self, region: Region, view: V) -> Stack {
         let now = self.region;
@@ -633,7 +641,8 @@ impl Shell {
             self.trouble.set(Some(reason));
             if let OpenDocument::Reference(paper) = document {
                 // Its note is there to be seen to.
-                return self.panes.show(Some(paper.number));
+                self.panes.show(Some(paper.number));
+                return paper.reader.write_note();
             }
         }
         self.focus(self.main_region());
@@ -956,8 +965,8 @@ impl Shell {
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
     shell.say_what_was_damaged();
     let (closing, keys, focused, unclaimed) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
-    let pressed = shell.clone();
-    let (size, is_marked) = (shell.lean.window, shell.is_marked);
+    let (pressed, gained, lost) = (shell.clone(), shell.clone(), shell.clone());
+    let (size, is_marked, dock) = (shell.lean.window, shell.is_marked, shell.panes.dock);
     let tabs = Tabs::new(&shell);
     let window = Stack::vertical()
         .children((frame::title_bar(&shell), body(&shell, tabs), status_bar(&shell)))
@@ -972,6 +981,8 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             }
         })
         .on_event_cont(listener::LayoutChanged, move |_, e| size.set(e.new_box.size()))
+        .on_event_cont(listener::FocusGained, move |cx, _| gained.keyboard.set(cx.window_state.focused_view()))
+        .on_event_cont(listener::FocusLost, move |cx, _| lost.keyboard.set(cx.window_state.focused_view()))
         .on_event_cont(listener::WindowGainedFocus, move |_, _| {
             focused.look_again();
             crate::motion::follow_system();
@@ -1000,6 +1011,15 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                 // Floem moves the focus with some of them, even if they go no further.
                 cx.prevent_default();
                 EventPropagation::Stop
+            },
+        )
+        // Composed text comes without a key, and is for nothing either while a tab is held.
+        .on_event_with_config(
+            listener::ImeCommit,
+            EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+            move |_, _| {
+                let is_held = Effect::untrack(|| dock.held()).is_some();
+                if is_held { EventPropagation::Stop } else { EventPropagation::Continue }
             },
         )
         .on_event_with_config(
@@ -1113,6 +1133,15 @@ fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
         // What lies under Settings is not there for the keyboard either.
         let open = Stack::new()
             .children(work_area(tabs))
+            // Before the tab hears of it, which may close then.
+            .on_event_with_config(
+                listener::PointerDown,
+                EventCallbackConfig { phases: Phases::CAPTURE },
+                move |cx, _| {
+                    tabs.hand_back(cx.window_state.focused_view());
+                    EventPropagation::Continue
+                },
+            )
             .style(move |s| s.size_full().apply_if(in_settings.get(), |s| s.hide()));
         let views = Stack::new()
             .children((open, settings_pane(shell), message))

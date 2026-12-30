@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use exposition_workspace::project;
-use floem::AnyView;
 use floem::kurbo::Point;
 use floem::prelude::*;
-use xvc_core::{Dock, Face, GroupKey, Key, Mark, TabHost};
+use floem::{AnyView, ViewId};
+use xvc_core::{Dock, Face, GroupKey, Key, Layout, Mark, TabHost};
 
 use crate::file::SaveState;
 use crate::panes::{Kind, OpenDocument, Panes};
@@ -47,6 +47,28 @@ impl Tabs {
     /// What a tab is of. `Panes` lets none of them come before its document, or stay after it.
     fn document(self, tab: Key) -> OpenDocument {
         self.panes.document(tab).expect("a document that is open")
+    }
+
+    /// What has the keyboard, unless that is a tab in the row. During a press it is what had it before.
+    fn keyboard(self, shell: &Shell) -> Option<ViewId> {
+        shell.keyboard.get().filter(|view| view.is_valid() && !self.is_in_row(*view))
+    }
+
+    fn is_in_row(self, view: ViewId) -> bool {
+        let dock = self.panes.dock;
+        let tabs = dock.layout.with_untracked(Layout::tabs);
+        let tabs: Vec<ViewId> = tabs.into_iter().filter_map(|tab| dock.tab_view(tab)).collect();
+        std::iter::successors(Some(view), ViewId::parent).any(|view| tabs.contains(&view))
+    }
+
+    /// A press on a tab leaves the keyboard where it was, as one on any other button does. Floem has moved it to
+    /// `pressed` by now, so it is asked for again.
+    pub fn hand_back(self, pressed: Option<ViewId>) {
+        if pressed.is_some_and(|pressed| self.is_in_row(pressed))
+            && let Some(view) = self.shell().and_then(|shell| self.keyboard(&shell))
+        {
+            view.request_focus();
+        }
     }
 }
 
@@ -176,17 +198,20 @@ impl TabHost for Tabs {
     }
 
     fn focus(self, tab: Key) {
-        if let Some(document) = self.panes.document(tab) {
-            // It may have to be laid out first.
-            Timer::next_frame(move || document.focus());
-        }
+        let Some(document) = self.panes.document(tab) else { return };
+        // It may have to be laid out first.
+        Timer::next_frame(move || match self.shell() {
+            // Something can have come up while the tab was held. The keyboard goes there once that is gone.
+            Some(shell) if shell.is_covered() => shell.region.set(Some(Region::Tabs)),
+            Some(_) => document.focus(),
+            None => {}
+        });
     }
 
     fn return_keyboard(self) {
-        let is_covered = |shell: &Rc<Shell>| {
-            shell.over.with_untracked(Option::is_some) || shell.frame.popup.with_untracked(Option::is_some)
-        };
-        if let Some(shell) = self.shell().filter(|shell| !is_covered(shell)) {
+        let Some(shell) = self.shell().filter(|shell| !shell.is_covered()) else { return };
+        // The press handed it back, unless there was nothing that had it, or that is gone since.
+        if self.keyboard(&shell).is_none() {
             shell.give_keyboard_back();
         }
     }
@@ -197,8 +222,6 @@ impl TabHost for Tabs {
         }
     }
 
-    /// There is nothing to choose yet. The press has taken the keyboard from the text all the same.
-    fn menu(self, _: Point, _: Key) {
-        self.return_keyboard();
-    }
+    /// There is nothing to choose yet.
+    fn menu(self, _: Point, _: Key) {}
 }
