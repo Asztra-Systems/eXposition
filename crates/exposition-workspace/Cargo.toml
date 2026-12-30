@@ -7,9 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# For tests and automated windows: a fence around a folder that may be thrown
-# away, with stand-ins for the folder for documents and the Recycle Bin.
-disposable = []
+# For tests and automated windows: the fence of xvc-base around a folder that may
+# be thrown away, with stand-ins for the folder for documents and the Recycle Bin.
+disposable = ["xvc-base/disposable"]
 
 [dependencies]
 flate2.workspace = true
@@ -31,18 +31,14 @@ zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 widestring.workspace = true
-# For the Recycle Bin, whose interface is an object that windows-sys cannot make.
-windows = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
-windows-core.workspace = true
+# Knows where the documents of this user are.
+windows = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
-    "Win32_Security",
     "Win32_Storage_FileSystem",
-    "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
-    "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -55,6 +51,8 @@ harness = false
 
 [dev-dependencies]
 tempfile.workspace = true
+# Tests stay in the folder for temporary files, and away from the Recycle Bin.
+xvc-base = { workspace = true, features = ["disposable"] }
 
 [lints]
 workspace = true

@@ -52,7 +52,6 @@ ureq = { version = "3.3", default-features = false, features = ["native-tls-no-d
 uuid = { version = "1", features = ["v4"] }
 widestring = "1"
 windows = "0.62"
-windows-core = "0.62"
 windows-sys = "0.61"
 # For the archive of a paper's sources. What compresses it is there already.
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }

@@ -1,45 +1,31 @@
 //! Builds for tests stay in a folder of their own, whatever is asked of them.
 //!
-//! With the feature `disposable`, which an automated window and the tests of the
-//! desktop have, everything that makes, writes, moves or deletes a file for the
-//! researcher asks here first. Such a build knows neither the researcher's own
-//! folder for documents nor the Recycle Bin of Windows. An ordinary build has
-//! no fence.
+//! With the feature `disposable`, which an automated window and all tests have,
+//! everything that makes, writes, moves or deletes a file for the researcher asks
+//! the fence of `xvc-base` first. Such a build knows neither the researcher's own
+//! folder for documents nor the Recycle Bin of Windows, and gives nothing to other
+//! programs. What it uses instead is in its folder. An ordinary build has no fence.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::project::is_within;
+use xvc_base::fence::root;
+pub use xvc_base::fence::{IS_ON, check};
 
-/// Names the folder. Without it, tests have the one for temporary files, and an
-/// automated window does not start.
-pub const ROOT_VARIABLE: &str = "EXPOSITION_TEST_ROOT";
+/// Names the folder of a program. Without it, neither an automated window nor its
+/// Lemma starts. Tests have the folder for temporary files, whatever it says.
+const ROOT_VARIABLE: &str = "EXPOSITION_TEST_ROOT";
 
-pub const IS_ON: bool = cfg!(any(test, feature = "disposable"));
+/// This is a program that was told its folder, and not a test.
+static HAS_OWN_ROOT: AtomicBool = AtomicBool::new(false);
 
-pub fn named_root() -> Option<PathBuf> {
-    std::env::var_os(ROOT_VARIABLE).filter(|root| !root.is_empty()).map(PathBuf::from)
-}
-
-fn root() -> io::Result<PathBuf> {
-    std::fs::canonicalize(named_root().unwrap_or_else(std::env::temp_dir))
-}
-
-/// An error if a build for tests must not touch this. Links are followed, so
-/// none leads out.
-pub fn check(path: &Path) -> io::Result<()> {
-    if IS_ON { check_in(&root()?, path) } else { Ok(()) }
-}
-
-fn check_in(root: &Path, path: &Path) -> io::Result<()> {
-    let whole = std::path::absolute(path)?;
-    // What is not there yet is where the folder is that will hold it.
-    let real = whole.ancestors().find_map(|part| std::fs::canonicalize(part).ok());
-    if real.is_some_and(|real| is_within(root, &real)) {
-        return Ok(());
-    }
-    let reason = format!("this build is for tests and leaves {} alone", path.display());
-    Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
+/// Both programs call this before anything else, and end with what it says if it
+/// fails.
+pub fn start() -> Result<(), String> {
+    xvc_base::fence::start(ROOT_VARIABLE, "exposition-recycled")?;
+    HAS_OWN_ROOT.store(IS_ON, Relaxed);
+    Ok(())
 }
 
 /// Where disposable copies are made.
@@ -47,9 +33,9 @@ pub fn temporary() -> PathBuf {
     if IS_ON { root().unwrap_or_else(|_| std::env::temp_dir()) } else { std::env::temp_dir() }
 }
 
-/// Where the stand-ins are. Tests without a root of their own share a folder.
+/// Where the stand-ins are. Tests have no root of their own and share a folder.
 fn stand_ins() -> io::Result<PathBuf> {
-    Ok(if named_root().is_some() { root()? } else { root()?.join("exposition-tests") })
+    Ok(if HAS_OWN_ROOT.load(Relaxed) { root()? } else { root()?.join("exposition-tests") })
 }
 
 /// What stands in for the folder for documents.
@@ -57,12 +43,6 @@ pub(crate) fn documents() -> Option<PathBuf> {
     let folder = stand_ins().ok()?.join("Documents");
     std::fs::create_dir_all(&folder).ok()?;
     Some(folder)
-}
-
-/// What stands in for the Recycle Bin. A file `refuses` in it makes it one that
-/// takes nothing.
-pub fn bin() -> io::Result<PathBuf> {
-    Ok(stand_ins()?.join("exposition-recycled"))
 }
 
 /// Where it is written down what other programs would have been given.
@@ -76,50 +56,66 @@ pub(crate) fn open_elsewhere(path: &Path) -> io::Result<()> {
     writeln!(list, "{}", path.display())
 }
 
-pub(crate) fn recycle(path: &Path) -> Result<(), crate::os::Kept> {
-    use crate::os::Kept;
-    let bin = bin().map_err(Kept::Io)?;
-    if bin.join("refuses").exists() {
-        return Err(Kept::NoBin);
-    }
-    let place = bin.join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&place).map_err(Kept::Io)?;
-    let kept = crate::os::move_without_replacing(path, &place.join(path.file_name().unwrap_or_default()));
-    kept.map_err(|error| match error.raw_os_error() {
-        Some(5 | 32 | 33) => Kept::InUse,
-        _ => Kept::Io(error),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrange::{Project, new_paper};
+    use crate::files::{self, ContentHash};
+    use crate::project::Kind;
+    use crate::state::State;
+
+    // The tests would use the folders and the Recycle Bin of whoever runs them.
+    const _: () = assert!(IS_ON, "tests need xvc-base with its feature `disposable`");
 
     #[test]
-    fn nothing_outside_the_folder_of_the_test_is_touched() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(folder.path()).unwrap().join("root");
-        std::fs::create_dir_all(root.join("a")).unwrap();
-        for inside in ["", "a", "a/new.tex", "new/folder/new.tex"] {
-            assert!(check_in(&root, &root.join(inside)).is_ok(), "{inside}");
-        }
-        for outside in ["..", "../root-2", "a/../../x.tex"] {
-            assert!(check_in(&root, &root.join(outside)).is_err(), "{outside}");
-        }
-        // Whatever the test itself may use, this is not it.
+    fn nothing_that_belongs_to_the_researcher_is_touched() {
+        // This only asks, so nothing is changed even if it fails.
         for own in ["USERPROFILE", "LOCALAPPDATA", "HOME"] {
             if let Some(own) = std::env::var_os(own) {
                 assert!(check(Path::new(&own)).is_err() && check(&Path::new(&own).join("Documents/x")).is_err());
             }
         }
         assert!(crate::os::documents().is_some_and(|folder| check(&folder).is_ok()));
-        #[cfg(windows)]
-        {
-            let link = root.join("a/link");
-            std::os::windows::fs::symlink_dir(folder.path(), &link).ok();
-            if link.exists() {
-                assert!(check_in(&root, &link.join("x.tex")).is_err());
-            }
+    }
+
+    #[test]
+    fn everything_that_changes_a_file_asks_first() {
+        // Tests may write to all of the folder for temporary files, and even this
+        // program can be in there. So it runs this test again with a smaller fence, and
+        // then there is a place outside that is thrown away as well.
+        const SMALLER: &str = "EXPOSITION_SMALLER_FENCE";
+        if std::env::var_os(SMALLER).is_none() {
+            let folder = tempfile::tempdir().unwrap();
+            let [inside, outside] = ["inside", "outside"].map(|name| folder.path().join(name));
+            std::fs::create_dir(&inside).and_then(|()| std::fs::create_dir(outside)).unwrap();
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "fence::tests::everything_that_changes_a_file_asks_first"]);
+            let said = again.env(SMALLER, "1").env(ROOT_VARIABLE, inside).output().unwrap().stdout;
+            let said = String::from_utf8(said).unwrap();
+            return assert!(said.contains("1 passed"), "{said}");
         }
+        // Only a program is told its folder. Other tests never start one here, so they
+        // stay where they are although the variable is there.
+        assert_eq!(documents(), Some(root().unwrap().join("exposition-tests").join("Documents")));
+        start().unwrap();
+        let root = root().unwrap();
+        // Whoever automates a window looks for these.
+        assert_eq!(documents(), Some(root.join("Documents")));
+        assert_eq!(xvc_base::fence::bin(&root).unwrap(), root.join("exposition-recycled"));
+        let folder = &root.with_file_name("outside");
+        let (path, new, theirs) = (folder.join("theirs.tex"), folder.join("new.tex"), ContentHash::of(b"theirs"));
+        std::fs::write(&path, "theirs").unwrap();
+        for text in ["theirs", "mine"] {
+            assert!(files::save(&path, text, false, theirs).is_err(), "{text}");
+        }
+        assert!(files::create(&new, b"mine").is_err());
+        assert!(crate::export::save(&path, b"mine").is_err() && crate::export::save(&new, b"mine").is_err());
+        assert!(State::open(&folder.join("state")).is_err());
+        let project = Project { root: folder };
+        assert!(project.new_file(folder, "new.tex").is_err() && project.new_folder(folder, "new").is_err());
+        assert!(project.relocate(&path, folder, "new.tex").is_err() && project.recycle(&path).is_err());
+        assert!(new_paper(folder, "new", Kind::Tex).is_err());
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
     }
 }

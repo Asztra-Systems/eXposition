@@ -119,6 +119,7 @@ pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result
 
 /// The same for contents that need not be text.
 pub fn replace(path: &Path, bytes: &[u8], expected: ContentHash) -> Result<ContentHash, FileError> {
+    // For contents that are there already, nothing else would ask.
     crate::fence::check(path).map_err(io_error(path))?;
     let is_expected = |file: &mut dyn Read| Ok(ContentHash::of_all(file)? == expected);
     let hash = ContentHash::of(bytes);
@@ -148,7 +149,6 @@ pub(crate) fn as_io(error: WriteError) -> io::Error {
 /// Write a file where there is none. One that comes there at the last moment is
 /// not replaced.
 pub fn create(path: &Path, bytes: &[u8]) -> Result<ContentHash, FileError> {
-    crate::fence::check(path).map_err(io_error(path))?;
     create_file(path, [bytes].into_iter()).map_err(io_error(path))?;
     let hash = ContentHash::of(bytes);
     crate::rehearsal::trace("write", &format!("{hash:?} new"));

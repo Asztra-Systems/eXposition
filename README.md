@@ -220,7 +220,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 | `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
 | `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
-| `xvc-base`, in the repository beside this one | What this program shares with Xvibecode and needs no window: a file is replaced whole, and never by a program that has not seen what is in it. |
+| `xvc-base`, in the repository beside this one | What this program shares with Xvibecode and needs no window: a file is replaced whole, and never by a program that has not seen what is in it. What is deleted can be restored from the Recycle Bin, or it stays. Compilers and language servers end with the program that started them. |
 | `xvc-core`, also there | What both windows have in common, on Floem: how the window starts and which way to the graphics card it takes. |
 | `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 380 crates are not built or linked with them. |
 
@@ -241,7 +241,9 @@ The `automation` feature of `exposition-app` serves the window to a local driver
 
 Tests never use your own `%LOCALAPPDATA%\eXposition Native`. A desktop built with `automation` does not start unless `EXPOSITION_STATE` names a folder, and neither does `lemma.exe`, which gets the folder from the desktop. Only the normal desktop falls back to yours.
 
-Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. Everything in `cargo test` works in folders that it makes among the temporary files. The tests of the window and the unit tests of `exposition-workspace` cannot write elsewhere.
+Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. The `lemma.exe` that is built with it asks for the same folder, which it gets from the desktop. Everything in `cargo test` works in folders that it makes among the temporary files, and is kept there in the same way.
+
+`cargo test` leaves such an `exposition.exe` and `lemma.exe` in `target\debug`. Run `cargo build` before you start the window again.
 
 ## Third-party material
 

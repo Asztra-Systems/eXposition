@@ -16,6 +16,7 @@ use std::error::Error;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use exposition_workspace::fence;
 use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::{Lock, State};
 use exposition_workspace::wire;
@@ -26,6 +27,10 @@ use crate::runtime::Runtime;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
+    if let Err(why) = fence::start() {
+        eprintln!("{why}");
+        return ExitCode::from(2);
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

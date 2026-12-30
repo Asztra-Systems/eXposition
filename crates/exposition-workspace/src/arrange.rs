@@ -8,9 +8,10 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use xvc_base::{Kept, Older, move_without_replacing, recycle};
+
 use crate::fence;
 use crate::files;
-use crate::os::{self, Kept};
 use crate::project::{self, Kind, is_hidden};
 use crate::state::{Lock, PaperId, State};
 
@@ -200,7 +201,7 @@ impl Project<'_> {
         let to = self.plan(path, folder, name)?;
         if to != path {
             // The typesetter may be reading a chapter that was just written.
-            files::retry(|| os::move_without_replacing(path, &to)).map_err(|error| match error.kind() {
+            files::retry(|| move_without_replacing(path, &to)).map_err(|error| match error.kind() {
                 io::ErrorKind::AlreadyExists => ArrangeError::Taken(self.name(&to)),
                 _ => self.trouble(path, error),
             })?;
@@ -208,16 +209,29 @@ impl Project<'_> {
         Ok(to)
     }
 
-    /// Put something in the Recycle Bin of Windows, or leave it.
+    /// Put something in the Recycle Bin of Windows, or leave it. Nothing in there
+    /// is lost for it.
     pub fn recycle(&self, path: &Path) -> Result<()> {
         self.check_item(path)?;
-        os::recycle(path).map_err(|kept| match kept {
-            Kept::NoBin => ArrangeError::NoBin(self.name(path)),
+        recycle(path, Older::Stay).map_err(|kept| self.not_deleted(path, kept))
+    }
+
+    fn not_deleted(&self, path: &Path, kept: Kept) -> ArrangeError {
+        match kept {
+            Kept::NoBin | Kept::NoRoom | Kept::TooLarge { .. } | Kept::TooLong => ArrangeError::NoBin(self.name(path)),
             Kept::InUse => ArrangeError::Busy(self.name(path)),
             Kept::Stopped => ArrangeError::Stopped(self.name(path)),
             Kept::Lost => ArrangeError::Lost(self.name(path)),
+            // Something in it could not be measured, so nobody can tell. What Windows
+            // could not get at itself is `InUse`.
+            Kept::Io(error)
+                if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound)
+                    && path.symlink_metadata().is_ok() =>
+            {
+                ArrangeError::NoBin(self.name(path))
+            }
             Kept::Io(error) => self.trouble(path, error),
-        })
+        }
     }
 
     /// Keep other windows from opening what is about to be renamed, moved or
@@ -420,7 +434,7 @@ mod tests {
         assert_eq!((desk.read("main.tex"), desk.read("a/proof.tex")), (Some("main".into()), Some("a".into())));
         assert_eq!(desk.read("b/proof.tex"), Some("b".into()));
         // The call itself refuses as well, whatever was seen before it.
-        let error = os::move_without_replacing(&desk.at("a/proof.tex"), &desk.at("b/proof.tex")).unwrap_err();
+        let error = move_without_replacing(&desk.at("a/proof.tex"), &desk.at("b/proof.tex")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(desk.read("b/proof.tex"), Some("b".into()));
     }
@@ -505,21 +519,39 @@ mod tests {
         let desk = Desk::new();
         let root = desk.root();
         let project = Project { root: &root };
-        let folder = format!("exposition-test-{}", std::process::id());
-        fs::rename(desk.at("a"), desk.at(&folder)).unwrap();
-        project.recycle(&desk.at(&folder)).unwrap();
-        let places = fs::read_dir(fence::bin().unwrap()).unwrap().flatten().map(|place| place.path());
-        let kept = places.into_iter().find(|place| place.join(&folder).exists()).unwrap();
-        assert_eq!(fs::read_to_string(kept.join(&folder).join("proof.tex")).unwrap(), "a");
-        fs::remove_dir_all(kept).unwrap();
-        fs::remove_file(desk.at("main.tex")).unwrap();
-        assert_eq!(project::list(&root).unwrap().len(), 1);
+        project.recycle(&desk.at("a")).unwrap();
+        let bin = xvc_base::fence::bin(&desk.at("a")).unwrap();
+        assert_eq!(fs::read_to_string(bin.join("0/a/proof.tex")).unwrap(), "a");
+        assert_eq!(project::list(&root).unwrap().len(), 2);
         // A file that is held open stays.
         use std::os::windows::fs::OpenOptionsExt;
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(desk.at("b/proof.tex")).unwrap();
         let error = project.recycle(&desk.at("b/proof.tex")).unwrap_err();
         assert!(matches!(error, ArrangeError::Busy(_)), "{error:?}");
         drop(held);
+        // So does everything where there is no bin.
+        fs::write(bin.join("refuses"), "").unwrap();
+        let error = project.recycle(&desk.at("b/proof.tex")).unwrap_err();
+        assert!(matches!(error, ArrangeError::NoBin(_)), "{error:?}");
         assert_eq!(desk.read("b/proof.tex"), Some("b".into()));
+    }
+
+    /// The bin of the tests measures nothing. This is what the one of Windows says
+    /// about a folder with another in it that may not be listed, or with a file that
+    /// goes just then.
+    #[test]
+    #[cfg(windows)]
+    fn a_folder_that_cannot_be_measured_is_neither_in_use_nor_gone() {
+        const NOT_FOUND: i32 = 2;
+        const ACCESS_DENIED: i32 = 5;
+        let desk = Desk::new();
+        let root = desk.root();
+        let project = Project { root: &root };
+        let said = |name, code| project.not_deleted(&desk.at(name), Kept::Io(io::Error::from_raw_os_error(code)));
+        for code in [NOT_FOUND, ACCESS_DENIED] {
+            let error = said("a", code);
+            assert!(matches!(error, ArrangeError::NoBin(_)), "{code}: {error:?}");
+        }
+        assert!(matches!(said("missing", NOT_FOUND), ArrangeError::Gone(_)));
     }
 }

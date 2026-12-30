@@ -6,9 +6,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use exposition_workspace::{export, os};
+use exposition_workspace::export;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use xvc_base::move_without_replacing;
 
 /// It is read again for each question, as another window may have written it.
 pub struct Kept {
@@ -42,7 +43,7 @@ impl Kept {
         const MOST: u32 = 100;
         for number in 1..=MOST {
             let name = self.file.with_extension(format!("damaged-{number}.json"));
-            match os::move_without_replacing(&self.file, &name) {
+            match move_without_replacing(&self.file, &name) {
                 Ok(()) => {
                     self.aside.replace(Some(name));
                     return true;

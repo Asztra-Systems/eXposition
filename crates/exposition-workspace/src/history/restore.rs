@@ -523,7 +523,7 @@ impl Timeline {
                 })
                 .map_err(io)
         });
-        let arrived = written.and_then(|()| retry(|| crate::os::move_without_replacing(&draft, &new)).map_err(io));
+        let arrived = written.and_then(|()| retry(|| xvc_base::move_without_replacing(&draft, &new)).map_err(io));
         if let Err(error) = arrived {
             // Only what was just made here goes again.
             let _ = fs::remove_dir_all(&draft);

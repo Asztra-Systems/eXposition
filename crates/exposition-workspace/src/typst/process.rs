@@ -10,8 +10,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use xvc_base::{Family, Leftover};
+
 use super::wire::{self, Answer, Question};
-use crate::os::Family;
 use crate::rehearsal::trace;
 use crate::tex::CancelFlag;
 
@@ -48,7 +49,7 @@ impl Process {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let family = Family::new()?;
+        let family = Family::new(Leftover::End)?;
         let mut child = command.spawn()?;
         if let Err(error) = family.adopt(&child) {
             let _ = child.kill();

@@ -12,7 +12,6 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::builds::Input;
-use crate::fence;
 use crate::files::{ContentHash, as_io, retry};
 use crate::project::{Kind, is_within, relative};
 
@@ -84,7 +83,6 @@ pub fn archive(
 
 /// Write a file that the researcher chose a place for, whole or not at all.
 pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    fence::check(path)?;
     replace_file(path, [bytes].into_iter(), Expected::Anything).map_err(as_io)
 }
 

@@ -88,6 +88,10 @@ a new copy of it. A build for development also takes --conversation-demo: the wo
 look at, which reaches neither Lemma nor the record.";
 
 fn main() {
+    if let Err(why) = fence::start() {
+        eprintln!("{why}");
+        std::process::exit(2);
+    }
     let argument = std::env::args_os().nth(1);
     if argument.as_ref().is_some_and(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
@@ -98,13 +102,6 @@ fn main() {
         eprintln!("This build is for automated tests. Set {FOLDER_VARIABLE} to a folder of the test.");
         std::process::exit(2);
     };
-    if fence::IS_ON && fence::named_root().is_none() {
-        eprintln!(
-            "This build is for automated tests. Set {} to a folder that may be thrown away.",
-            fence::ROOT_VARIABLE
-        );
-        std::process::exit(2);
-    }
     let state = match State::open(&folder) {
         Ok(state) => state,
         Err(error) => {
@@ -206,6 +203,9 @@ fn serve_automation() -> Option<floem_mcp::McpServer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The tests would use the folders and the Recycle Bin of whoever runs them.
+    const _: () = assert!(fence::IS_ON, "tests need exposition-workspace with its feature `disposable`");
 
     #[test]
     fn an_automated_window_never_falls_back_to_the_folder_of_this_user() {

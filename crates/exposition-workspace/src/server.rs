@@ -14,9 +14,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use xvc_base::{Family, Leftover};
 
 use crate::lean::frames;
-use crate::os::Family;
 
 pub(crate) fn hold<T: ?Sized>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
@@ -114,7 +114,7 @@ impl Server {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let family = Family::new()?;
+        let family = Family::new(Leftover::End)?;
         let mut child = command.spawn()?;
         if let Err(error) = family.adopt(&child) {
             let _ = child.kill();
