@@ -1,12 +1,15 @@
 //! Reading and safely replacing text files.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+/// On Windows another process that has the file open for a moment (the
+/// typesetter, an indexer, a virus scanner) makes reads and moves fail.
+pub(crate) use xvc_base::patiently as retry;
+use xvc_base::{Expected, WriteError, create_file, replace_file};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -18,6 +21,13 @@ pub struct ContentHash([u8; 32]);
 impl ContentHash {
     pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// Of all that can still be read from it.
+    pub fn of_all(from: &mut dyn Read) -> io::Result<Self> {
+        let mut digest = Sha256::new();
+        io::copy(from, &mut digest)?;
+        Ok(Self(digest.finalize().into()))
     }
 }
 
@@ -101,8 +111,8 @@ pub fn decode(bytes: Vec<u8>) -> Option<LoadedFile> {
 }
 
 /// Replace the contents of `path`, provided they still are the `expected`
-/// ones. The new contents are written beside the file and renamed over it, so
-/// a reader sees the old file or the new one, never part of one.
+/// ones. A reader sees the old file or the new one, never part of one, and
+/// whoever writes it at the last moment keeps what they wrote.
 pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result<ContentHash, FileError> {
     replace(path, &encode(text, bom), expected)
 }
@@ -110,67 +120,45 @@ pub fn save(path: &Path, text: &str, bom: bool, expected: ContentHash) -> Result
 /// The same for contents that need not be text.
 pub fn replace(path: &Path, bytes: &[u8], expected: ContentHash) -> Result<ContentHash, FileError> {
     crate::fence::check(path).map_err(io_error(path))?;
-    let on_disk = ContentHash::of(&retry(|| fs::read(path)).map_err(io_error(path))?);
-    if on_disk != expected {
-        return Err(FileError::ChangedOnDisk(path.to_path_buf()));
-    }
+    let is_expected = |file: &mut dyn Read| Ok(ContentHash::of_all(file)? == expected);
     let hash = ContentHash::of(bytes);
-    if hash == on_disk {
-        return Ok(hash);
+    if hash == expected {
+        let is_same = retry(|| is_expected(&mut File::open(path)?)).map_err(io_error(path))?;
+        return if is_same { Ok(hash) } else { Err(FileError::ChangedOnDisk(path.to_path_buf())) };
     }
-    write_beside(path, bytes, |temporary| fs::rename(temporary, path))?;
+    let replaced = replace_file(path, [bytes].into_iter(), Expected::Version(&is_expected));
+    replaced.map_err(|error| match error {
+        WriteError::Changed => FileError::ChangedOnDisk(path.to_path_buf()),
+        error => io_error(path)(as_io(error)),
+    })?;
     crate::rehearsal::trace("write", &format!("{hash:?}"));
     Ok(hash)
+}
+
+/// The same with the kind of error that others ask for.
+pub(crate) fn as_io(error: WriteError) -> io::Error {
+    match error {
+        WriteError::Io(error) => error,
+        WriteError::Missing => io::Error::new(io::ErrorKind::NotFound, error),
+        WriteError::ReadOnly => io::Error::new(io::ErrorKind::PermissionDenied, error),
+        WriteError::Changed => io::Error::other(error),
+    }
 }
 
 /// Write a file where there is none. One that comes there at the last moment is
 /// not replaced.
 pub fn create(path: &Path, bytes: &[u8]) -> Result<ContentHash, FileError> {
     crate::fence::check(path).map_err(io_error(path))?;
-    write_beside(path, bytes, |temporary| crate::os::move_without_replacing(temporary, path))?;
+    create_file(path, [bytes].into_iter()).map_err(io_error(path))?;
     let hash = ContentHash::of(bytes);
     crate::rehearsal::trace("write", &format!("{hash:?} new"));
     Ok(hash)
-}
-
-fn write_beside(path: &Path, bytes: &[u8], arrive: impl Fn(&Path) -> io::Result<()>) -> Result<(), FileError> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{name}.{}.saving", std::process::id()));
-    let written = write_new(&temporary, bytes).and_then(|()| retry(|| arrive(&temporary)));
-    written.map_err(|error| {
-        let _ = fs::remove_file(&temporary);
-        io_error(path)(error)
-    })
 }
 
 /// The bytes a text is saved as.
 pub fn encode(text: &str, bom: bool) -> Vec<u8> {
     let mark = if bom { BOM } else { &[] };
     [mark, text.as_bytes()].concat()
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-/// On Windows another process that has the file open for a moment (the
-/// typesetter, an indexer, a virus scanner) makes reads and renames fail.
-pub(crate) fn retry<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let mut wait = Duration::from_millis(5);
-    loop {
-        match operation() {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32) => {
-                if wait > Duration::from_millis(400) {
-                    return Err(error);
-                }
-                std::thread::sleep(wait);
-                wait *= 2;
-            }
-            other => return other,
-        }
-    }
 }
 
 /// Which revision of a document is on disk, and which save is under way.
@@ -256,6 +244,51 @@ mod tests {
         fs::write(&path, "theirs").unwrap();
         assert!(matches!(save(&path, "mine, edited", false, file.hash), Err(FileError::ChangedOnDisk(_))));
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_a_reader_and_keeps_what_else_the_file_has() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const HIDDEN: u32 = 2;
+        const NOBODY_MAY_REPLACE_IT: u32 = 3;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paper.tex");
+        drop(File::options().write(true).create_new(true).attributes(HIDDEN).open(&path).unwrap());
+        fs::write(dir.path().join("paper.tex:note"), "stays").unwrap();
+        let held = File::options().read(true).share_mode(NOBODY_MAY_REPLACE_IT).open(&path).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        save(&path, "mine", false, ContentHash::of(b"")).unwrap();
+        reader.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        assert_ne!(fs::metadata(&path).unwrap().file_attributes() & HIDDEN, 0);
+        assert_eq!(fs::read_to_string(dir.path().join("paper.tex:note")).unwrap(), "stays");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_save_of_the_same_text_writes_nothing_and_still_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paper.tex");
+        fs::write(&path, "mine").unwrap();
+        let (hash, written) = (ContentHash::of(b"mine"), || fs::metadata(&path).unwrap().modified().unwrap());
+        let before = written();
+        assert_eq!(save(&path, "mine", false, hash).unwrap(), hash);
+        assert_eq!(written(), before);
+        fs::write(&path, "theirs").unwrap();
+        assert!(matches!(save(&path, "mine", false, hash), Err(FileError::ChangedOnDisk(_))));
+        fs::remove_file(&path).unwrap();
+        for text in ["mine", "mine, edited"] {
+            let Err(FileError::Io { source, .. }) = save(&path, text, false, hash) else { panic!("it is gone") };
+            assert_eq!(source.kind(), io::ErrorKind::NotFound);
+        }
+        assert!(!path.exists());
+        create(&path, b"new").unwrap();
+        let Err(FileError::Io { source, .. }) = create(&path, b"newer") else { panic!("it is there") };
+        assert_eq!((source.kind(), fs::read_to_string(&path).unwrap().as_str()), (io::ErrorKind::AlreadyExists, "new"));
     }
 
     #[test]

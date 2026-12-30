@@ -26,6 +26,7 @@ typst-syntax.workspace = true
 unicode-normalization.workspace = true
 ureq.workspace = true
 uuid.workspace = true
+xvc-base.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]

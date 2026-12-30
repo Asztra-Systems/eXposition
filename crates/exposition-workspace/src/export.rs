@@ -7,12 +7,13 @@ use std::fs;
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 
+use xvc_base::{Expected, replace_file};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::builds::Input;
 use crate::fence;
-use crate::files::{ContentHash, retry};
+use crate::files::{ContentHash, as_io, retry};
 use crate::project::{Kind, is_within, relative};
 
 pub struct Archive {
@@ -84,13 +85,7 @@ pub fn archive(
 /// Write a file that the researcher chose a place for, whole or not at all.
 pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fence::check(path)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let draft = path.with_file_name(format!(".{name}.{}.saving", std::process::id()));
-    let written = fs::write(&draft, bytes).and_then(|()| retry(|| fs::rename(&draft, path)));
-    if written.is_err() {
-        let _ = fs::remove_file(&draft);
-    }
-    written
+    replace_file(path, [bytes].into_iter(), Expected::Anything).map_err(as_io)
 }
 
 /// A copy of the pages for other programs to open. They may keep it open, and

@@ -139,32 +139,9 @@ pub fn in_code_page(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
-/// Move a file or a folder on its volume. When something is at `to` already,
-/// nothing happens and the error says so.
-#[cfg(windows)]
-pub fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-    // With its folder looked up, a path may have any length.
-    let whole = |path: &Path| -> io::Result<Vec<u16>> {
-        let folder = std::fs::canonicalize(path.parent().unwrap_or(Path::new(".")))?;
-        Ok(folder.join(path.file_name().unwrap_or_default()).as_os_str().encode_wide().chain([0]).collect())
-    };
-    let (from, to) = (whole(from)?, whole(to)?);
-    // SAFETY: both are live and end with a zero.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    if std::fs::symlink_metadata(to).is_ok() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    std::fs::rename(from, to)
-}
+/// Move a file or a folder on its volume. When something is at the second path
+/// already, nothing happens and the error says so.
+pub use xvc_base::move_without_replacing;
 
 /// Show where something is in File Explorer. Returns whether that was started.
 pub fn reveal(path: &Path) -> bool {

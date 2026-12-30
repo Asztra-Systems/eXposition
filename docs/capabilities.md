@@ -11,6 +11,8 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | Edit, autosave, reopen with the same text | Driven |
 | Keep line endings, byte order mark, and newer edits during a save | Test |
 | Never overwrite a file another program changed | Test, driven |
+| Keep the version of a program that writes the file in the middle of a save | Test |
+| Wait for a program that holds the file for a moment, and keep the attributes and other streams of the file | Test |
 | Build with pdfLaTeX, XeLaTeX or LuaLaTeX and show the pages | Test, driven |
 | Keep the last good pages when a build fails, and list the errors | Test, driven |
 | Show them also when a paper that does not compile is opened | Test, driven |

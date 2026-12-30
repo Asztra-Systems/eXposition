@@ -13,6 +13,7 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 
 - Windows 11, 64-bit. Nothing else has been tried.
 - [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
+- The repository [Xvibecode](https://github.com/Asztra-Systems/Xvibecode) in a folder called `xvc` beside this one. eXposition is built with the crates in its folder `crates`, which both programs share.
 - For papers in LaTeX, a distribution: TeX Live, MiKTeX or TinyTeX. Papers with a bibliography or an index also need `latexmk`, with Perl, and `bibtex`, `biber` or `makeindex` from it. TeX Live for Windows brings Perl along. eXposition installs none of this and says what is missing. Only TeX Live 2026 was tried. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
 - For suggestions, definitions and the outline in LaTeX files, [TexLab](https://github.com/latex-lsp/texlab/releases) 5.26.0, the version that was tried. Put `texlab.exe` in a folder on `PATH`, or set `EXPOSITION_TEXLAB` to its full path. eXposition does not install or update it. Without it, everything else works.
 - For papers in Typst, nothing more: Typst 0.15.1 is built along with eXposition, see [Run](#run). Packages have to be on your computer already. To have one, compile a paper that uses it once with [Typst's own program](https://github.com/typst/typst/releases).
@@ -219,6 +220,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 | `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
 | `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
+| `xvc-base`, in the repository beside this one | What this program shares with Xvibecode and needs no window: a file is replaced whole, and never by a program that has not seen what is in it. |
 | `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 380 crates are not built or linked with them. |
 
 ```

@@ -129,7 +129,7 @@ One undo takes back what was typed in one place without a pause of a second. An 
 
 - The text is saved 400 ms after you stop typing, and at least about every 2 seconds while you keep typing.
 - Saves run in the background. If you type during a save, the newer text is saved next. A build that is running makes way for a save, and starts again with the new text.
-- A save replaces the file in one step, so another program never reads half a file. Line endings and a byte order mark are kept.
+- A save replaces the file in one step, so another program never reads half a file. Line endings, a byte order mark, and the file's permissions and attributes are kept. If another program writes the file at the same moment, its version stays and you are asked. While another program holds the file, a save waits for up to about half a second.
 - If another program changes an open file, you are asked as soon as you come back to the window, and autosave stops for it. **Keep mine** writes your text. **Use theirs** loads the other version as an edit, which you can undo.
 - Closing the window saves first. If that fails, the window stays open and says so. Closing it again discards the changes.
 - A file can be open in one window at a time.
