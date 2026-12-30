@@ -39,7 +39,6 @@ use crate::lean_style::{LeanStyle, Words};
 use crate::popup::{self, wave};
 use crate::source::{self, Left, Place, bring_into_view, is_there};
 use crate::theme::{self, StyleExt};
-use crate::undo;
 use crate::widgets::keep_caret;
 
 /// How long the pointer rests before it asks.
@@ -743,7 +742,7 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
     let (carried, place) = (text.clone(), view.place.clone());
     file.file.on_replace(move |change, after| place.carry(&carried, change, after));
     source::follow_settings(&text, &view.place, move || Rc::new(LeanStyle::new(document.clone(), words.clone())));
-    undo::by_place(&text, &file.file.document());
+    xvc_core::undo_by_place(&text);
     let (revision, settled, scrolled) = (file.file.revision, view.clone(), view.clone());
     Effect::new(move |_| {
         text.cursor.track();

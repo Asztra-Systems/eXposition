@@ -35,7 +35,6 @@ use crate::popup;
 use crate::shell::Shell;
 use crate::source_style::SourceStyle;
 use crate::theme;
-use crate::undo;
 use crate::widgets::{Emphasis, button, icon, keep_caret};
 use crate::writing::{self, Writing};
 
@@ -557,7 +556,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
         now
     });
     follow_settings(editor.editor(), &source.place, move || styling());
-    undo::by_place(editor.editor(), &file.document());
+    xvc_core::undo_by_place(editor.editor());
     let (text, revision, settled) = (editor.editor().clone(), file.revision, source.writing.clone());
     Effect::new(move |_| {
         text.cursor.track();

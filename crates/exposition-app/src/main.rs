@@ -66,7 +66,6 @@ mod statements;
 mod theme;
 mod tiles;
 mod tracking;
-mod undo;
 mod wayfinding;
 mod widgets;
 mod writing;

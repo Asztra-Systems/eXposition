@@ -1267,3 +1267,6 @@ impl TextSource for RopeSource<'_> {
         whole.then(|| self.0.slice_to_cow(range).into_owned())
     }
 }
+
+#[cfg(test)]
+mod tests;
