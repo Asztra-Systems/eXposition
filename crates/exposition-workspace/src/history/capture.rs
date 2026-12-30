@@ -94,6 +94,11 @@ pub(super) type Authors = HashMap<String, Vec<Author>>;
 impl Timeline {
     // Files that this application writes
 
+    /// Whether what this file was before is kept when it is saved.
+    pub fn keeps(&self, path: &Path) -> bool {
+        self.name(path).is_some_and(|name| policy::is_kept(&self.root, &name))
+    }
+
     /// Say that a file is about to be written. What is in it now is kept first,
     /// if it is not kept yet.
     pub fn announce(&self, save: &Save) -> Result<()> {
@@ -104,7 +109,11 @@ impl Timeline {
         let transaction = begin(&mut db)?;
         let row = self.row(&transaction, &name)?;
         let read = || -> Result<Option<Packed>> {
-            let bytes = retry(|| fs::read(&save.path))?;
+            let bytes = match retry(|| fs::read(&save.path)) {
+                // It is about to be made again.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                read => read?,
+            };
             // If it is not what is to be replaced, the write will find out too.
             Ok((ContentHash::of(&bytes) == save.before).then(|| Packed::of(&bytes)).transpose()?)
         };

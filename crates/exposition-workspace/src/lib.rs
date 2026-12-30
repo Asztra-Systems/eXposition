@@ -16,6 +16,7 @@
 //! * [`search`] finds and replaces text in a source, and finds it in a project.
 //! * [`tex`] compiles LaTeX, reads the PDF and maps its glyphs to the source.
 //! * [`state`] is what the desktop and Lemma share on disk, with its locks.
+//! * [`unsaved`] keeps text there that cannot be saved where it belongs.
 //! * [`runs`] records what was asked of Lemma and what became of it.
 //! * [`wire`] is the connection between the two.
 //! * [`lean`] talks to Lean's language server for the desktop, and [`language`] to
@@ -53,4 +54,5 @@ pub mod server;
 pub mod state;
 pub mod tex;
 pub mod typst;
+pub mod unsaved;
 pub mod wire;

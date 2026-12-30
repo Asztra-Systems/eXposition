@@ -569,6 +569,26 @@ fn a_restore_that_changed_nothing_protects_nothing() {
     assert_eq!(desk.timeline.interrupted().unwrap(), None);
 }
 
+/// Nothing is there that would have to be kept first.
+#[test]
+fn a_file_that_was_gone_and_is_written_again_goes_on_in_the_history() {
+    let desk = study();
+    let path = desk.root.join(CLOSED);
+    fs::remove_file(&path).unwrap();
+    desk.look();
+    let text = "Consider this interval again.";
+    let (before, after) = (ContentHash::of(b"Consider this interval."), ContentHash::of(text.as_bytes()));
+    let save = Save { path: path.clone(), before, after, by: vec![Author::You], run: None };
+    desk.timeline.announce(&save).unwrap();
+    files::create(&path, text.as_bytes()).unwrap();
+    desk.timeline.confirm(&save, text.as_bytes()).unwrap();
+    desk.timeline.close().unwrap();
+    let newest = desk.newest();
+    assert_eq!(desk.text(newest.number, CLOSED).as_deref(), Some(text));
+    assert_eq!(newest.authors(), [Author::You]);
+    assert_eq!(desk.versions().len(), 3, "as it was, without the file, and written again");
+}
+
 #[cfg(windows)]
 #[test]
 fn a_file_that_another_program_holds_is_not_gone() {
