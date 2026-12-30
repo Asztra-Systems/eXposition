@@ -507,6 +507,22 @@ fn what_lies_over_the_window_keeps_the_keyboard_when_the_list_goes() {
 }
 
 #[test]
+fn a_list_that_was_put_away_stays_away_when_its_key_finds_no_room() {
+    let mut desk = beside();
+    desk.test.control("m");
+    desk.test.control("b");
+    desk.resize(980.0, 620.0);
+    for _ in 0..2 {
+        desk.test.control("b");
+        assert!(desk.trouble().contains("no room for the list of files"), "{}", desk.trouble());
+    }
+    desk.resize(1440.0, 900.0);
+    assert!(!desk.has_list(), "it was put away");
+    desk.test.control("b");
+    assert!(desk.has_list());
+}
+
+#[test]
 fn lemma_leaves_documents_above_each_other_the_height_that_they_need() {
     let mut desk = mixed();
     desk.split("nash.pdf", "proof.tex", Side::Below);

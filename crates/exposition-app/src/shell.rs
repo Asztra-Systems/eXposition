@@ -284,10 +284,11 @@ impl Shell {
         }
         let shows = || Effect::untrack(|| self.shows(Region::Files));
         let is_wanted = !shows();
-        self.panes.layout.update(|layout| layout.files = is_wanted);
+        // Where it has no room, it stays as it was chosen, or it would come up some time later.
+        self.arrangement.resize(|| self.columns().files, |layout| layout.files = is_wanted);
         if is_wanted && !shows() {
-            let reason = "There is no room for the list of files. It comes back when the window is wider, or when less \
-                          stands beside it.";
+            let reason =
+                "There is no room for the list of files. It needs a wider window, or less that stands beside it.";
             // As trouble it is seen also while the list is hidden.
             say_for_a_while(self.trouble, reason.into());
         }

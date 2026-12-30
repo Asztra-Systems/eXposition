@@ -161,8 +161,8 @@ impl ShownArrangement {
         }
     }
 
-    /// Change a size by its divider. `shown` tells what is drawn of it. Where there is no room for the change, the size
-    /// that is remembered stays as it was.
+    /// Change a size, as its divider does. `shown` tells what is drawn of it. Where there is no room for the change, the
+    /// size that is remembered stays as it was.
     pub fn resize(&self, shown: impl Fn() -> f64, change: impl Fn(&mut Arrangement)) {
         let layout = self.layout;
         Effect::batch(|| {
