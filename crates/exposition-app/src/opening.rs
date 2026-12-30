@@ -445,9 +445,9 @@ impl Shell {
                     self.trouble.set(Some(format!("The lines of {name} end otherwise on disk now. {reason}")));
                     return false;
                 }
-                // They know the file by the text it had.
-                self.retire_servers();
-                self.open_anew(&path);
+                if !self.open_anew(&path) {
+                    return false;
+                }
                 if let Some(session) = session.filter(|_| !is_main) {
                     session.paper.other_written(is_typeset(&path));
                 }

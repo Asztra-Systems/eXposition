@@ -143,11 +143,29 @@ impl Sources {
     /// Read a file that is not open yet. The main document may be waited for,
     /// since Lemma can be about to finish a write.
     pub fn load(&self, path: &Path, is_main: bool) -> Result<Rc<SourceView>, OpenError> {
-        if std::fs::metadata(path).is_ok_and(|data| data.len() > LARGEST) {
-            return Err(OpenError::TooLarge(self.name(path)));
-        }
+        self.check_size(path)?;
         let patience = if is_main { LAST_WRITE } else { Duration::ZERO };
-        let file = OpenFile::open(self.state.clone(), path, patience)?;
+        Ok(self.host(OpenFile::open(self.state.clone(), path, patience)?))
+    }
+
+    /// Read a file again for a source that takes the place of this one, with its caret where it was.
+    pub fn read_anew(&self, old: &SourceView) -> Result<Rc<SourceView>, OpenError> {
+        self.check_size(&old.file.path())?;
+        let new = self.host(old.file.read_anew()?);
+        new.start_at(old.left().in_other(&old.file.text(), &new.file.text()));
+        Ok(new)
+    }
+
+    fn check_size(&self, path: &Path) -> Result<(), OpenError> {
+        match std::fs::metadata(path) {
+            Ok(data) if data.len() > LARGEST => Err(OpenError::TooLarge(self.name(path))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Give a file its editor, and have those hear of it who want to.
+    fn host(&self, file: Rc<OpenFile>) -> Rc<SourceView> {
+        let kind = Kind::of(&file.path());
         let (this, saving) = (Rc::downgrade(&file), self.on_saving.borrow().clone());
         file.on_saving(move |step| {
             if let (Some(file), Some(saving)) = (this.upgrade(), &saving) {
@@ -163,7 +181,7 @@ impl Sources {
         if let Some(reported) = self.on_report.borrow().clone() {
             file.on_report(move |file, report| reported(file, report));
         }
-        let source = SourceView::new(file, Kind::of(path));
+        let source = SourceView::new(file, kind);
         let (this, edited) = (Rc::downgrade(&source), self.on_edited.borrow().clone());
         source.file.on_edit(move |splices, after| {
             let Some(source) = this.upgrade() else { return };
@@ -172,7 +190,7 @@ impl Sources {
                 edited(&source.file.path(), splices, after, source.file.log().revision());
             }
         });
-        Ok(source)
+        source
     }
 
     /// Whether a file that LaTeX named may be opened from here.

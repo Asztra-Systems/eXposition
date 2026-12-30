@@ -181,6 +181,18 @@ impl Panes {
         at
     }
 
+    /// Have a document that was read anew take the place of this one, which is closed as it is.
+    pub fn replace(&self, old: &OpenDocument, new: OpenDocument) {
+        let (number, was_in_front) = (new.number(), self.front.get_untracked() == Some(old.number()));
+        Effect::batch(|| {
+            let at = self.give_up(old);
+            self.open_at(at, new);
+            if was_in_front {
+                self.front.set(Some(number));
+            }
+        });
+    }
+
     /// Put the tabs of the sources in this order. Those that are equal in it stay as they are.
     pub fn order_sources<K: Ord>(&self, order: impl FnMut(&Rc<SourceView>) -> K) {
         self.sources.update(|all| all.sort_by_key(order));

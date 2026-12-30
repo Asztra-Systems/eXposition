@@ -12,6 +12,7 @@ use floem::views::editor::text::Document;
 
 use super::projects::{Desk, desk};
 use super::*;
+use crate::file::SaveState;
 use crate::over::Over;
 use crate::past::{Past, Sight, Standing};
 use crate::restoring::Phase;
@@ -228,6 +229,27 @@ fn a_file_with_other_line_endings_is_opened_anew() {
         EditType::InsertChars,
     );
     desk.until("that is saved", |desk| desk.read("Book/main.tex").unwrap().starts_with("% x\r\n"));
+}
+
+#[test]
+fn a_version_that_is_no_text_leaves_the_open_file_as_it_is() {
+    let mut desk = desk();
+    desk.make(&[("Book/main.tex", MAIN), (OPEN, "An open proof.\n"), (CLOSED, "")]);
+    let bytes = b"caf\xE9\n";
+    fs::write(desk.at(CLOSED), bytes).unwrap();
+    desk.open(&desk.at("Book"));
+    desk.until("the project was gone through", |desk| !desk.versions().is_empty());
+    let first = desk.versions().remove(0);
+    fs::write(desk.at(CLOSED), "A closed proof.\n").unwrap();
+    desk.timeline().observe(&[], || false).unwrap();
+    desk.open(&desk.at(CLOSED));
+    let file = desk.source(CLOSED).file.clone();
+    desk.restore(&first, What::File("closed/proof.tex".into()));
+    assert_eq!(fs::read(desk.at(CLOSED)).unwrap(), bytes);
+    assert!(Rc::ptr_eq(&desk.source(CLOSED).file, &file) && !file.is_read_only());
+    assert_eq!(file.text(), "A closed proof.\n");
+    assert!(desk.trouble().contains("not UTF-8"), "{}", desk.trouble());
+    desk.until("it asks which one stays", |_| file.save_state.get_untracked() == SaveState::ChangedOnDisk);
 }
 
 #[test]

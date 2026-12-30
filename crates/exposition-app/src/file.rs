@@ -220,15 +220,31 @@ impl OpenFile {
         // Whoever was writing the file is gone or done. What came of it is
         // settled before the text is read, and so before it can be saved.
         state.settle_edits(&id, path)?;
-        Self::load(state, path, Some(lock))
+        let file = Self::load(state, path, true)?;
+        file.lock.replace(Some(lock));
+        Ok(file)
     }
 
     /// Open a file that is only read.
     pub fn read(state: Arc<State>, path: &Path) -> Result<Rc<Self>, OpenError> {
-        Self::load(state, path, None)
+        Self::load(state, path, false)
     }
 
-    fn load(state: Arc<State>, path: &Path, lock: Option<Lock>) -> Result<Rc<Self>, OpenError> {
+    /// Open the file again, for a document that takes the place of this one. This one writes nothing from then on, and
+    /// nobody else gets to write the file in between. If the file cannot be read, this one goes on as it was.
+    pub fn read_anew(&self) -> Result<Rc<Self>, OpenError> {
+        let path = self.path();
+        // Held, so that no save comes between.
+        let mut disk = lock(&self.on_disk);
+        self.state.settle_edits(&self.id.borrow(), &path)?;
+        let new = Self::load(self.state.clone(), &path, true)?;
+        disk.is_away = true;
+        new.lock.replace(self.lock.take());
+        Ok(new)
+    }
+
+    /// The caller has the lock of a file that is edited, and gives it to it.
+    fn load(state: Arc<State>, path: &Path, is_edited: bool) -> Result<Rc<Self>, OpenError> {
         let file = files::load(path)?;
         let id = PaperId::of(path);
         let scope = Scope::new();
@@ -237,7 +253,7 @@ impl OpenFile {
         // What the document makes of every line that is put into it.
         let line_ending = LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars();
         // A file that is only read is not written, so nothing is brought back into it.
-        let kept = lock.as_ref().and_then(|_| unsaved::find(&state, &id));
+        let kept = is_edited.then(|| unsaved::find(&state, &id)).flatten();
         let is_known = |kept: &str| with_line_ends(kept, line_ending) == String::from(&text);
         let never_saved = kept.clone().and_then(|kept| kept.unless(&is_known));
         if kept.is_some() && never_saved.is_none() {
@@ -256,7 +272,7 @@ impl OpenFile {
             document: document.clone(),
             bom: Cell::new(file.bom),
             state,
-            lock: RefCell::new(lock),
+            lock: RefCell::default(),
             log: RefCell::default(),
             text: RefCell::new(text),
             revision: scope.create_rw_signal(0),

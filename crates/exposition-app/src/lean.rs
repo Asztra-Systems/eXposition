@@ -334,7 +334,7 @@ impl Lean {
             Some(file) => file,
             None => match self.scope.enter(|| self.load(path, workspace, own.is_none())) {
                 Ok(file) => {
-                    self.take_in(usize::MAX, &file);
+                    self.take_in(&file);
                     file
                 }
                 Err(error) => {
@@ -352,7 +352,20 @@ impl Lean {
         let state = self.state.clone();
         // Only windows write Lean files, and what a window holds it keeps.
         let file = if foreign { OpenFile::read(state, path) } else { OpenFile::open(state, path, Duration::ZERO) }?;
-        let scope = file.scope;
+        Ok(self.host(file, workspace))
+    }
+
+    /// Read a file again for a tab that takes the place of this one, with its caret where it was.
+    pub fn read_anew(self: &Rc<Self>, old: &LeanFile) -> Result<Rc<LeanFile>, OpenError> {
+        let file = old.file.read_anew()?;
+        let new = self.scope.enter(|| self.host(file, &old.workspace));
+        new.view.start_at(old.view.left().in_other(&old.file.text(), &new.file.text()));
+        Ok(new)
+    }
+
+    /// Give a file its editor, and have those hear of it who want to.
+    fn host(self: &Rc<Self>, file: Rc<OpenFile>, workspace: &Rc<Workspace>) -> Rc<LeanFile> {
+        let (scope, path) = (file.scope, file.path());
         let lean = Rc::new_cyclic(|this: &Weak<LeanFile>| LeanFile {
             workspace: workspace.clone(),
             messages: scope.create_rw_signal(Rc::default()),
@@ -365,13 +378,13 @@ impl Lean {
             view: LeanView::new(scope, this.clone(), Rc::downgrade(self)),
             file,
         });
-        if foreign {
-            return Ok(lean);
+        if lean.is_foreign() {
+            return lean;
         }
         if let Some(reported) = self.on_report.borrow().clone() {
             lean.file.on_report(move |file, report| reported(file, report));
         }
-        let (this, path) = (Rc::downgrade(&lean), path.to_path_buf());
+        let this = Rc::downgrade(&lean);
         lean.file.on_edit(move |splices, after| {
             if let Some(lean) = this.upgrade() {
                 lean.workspace.session(|session| session.change(&path, splices, after));
@@ -379,17 +392,17 @@ impl Lean {
                 lean.refresh();
             }
         });
-        Ok(lean)
+        lean
     }
 
-    /// Give a file a tab at this place among the others, and have Lean know of it.
-    fn take_in(self: &Rc<Self>, at: usize, lean: &Rc<LeanFile>) {
+    /// Give a file a tab, and have Lean know of it.
+    fn take_in(self: &Rc<Self>, lean: &Rc<LeanFile>) {
         let document = |lean: &Rc<LeanFile>| OpenDocument::Lean(lean.clone());
         if lean.is_foreign() {
             // One tab is enough for looking things up.
             let shown = self.files.with_untracked(|files| files.iter().find(|file| file.is_foreign()).cloned());
             return Effect::batch(|| {
-                self.panes.open_at(at, document(lean));
+                self.panes.open(document(lean));
                 let Some(shown) = shown else { return };
                 if Effect::untrack(|| self.panes.is_in_front(shown.file.number)) {
                     self.panes.bring_forward(Some(lean.file.number));
@@ -397,27 +410,16 @@ impl Lean {
                 self.panes.give_up(&document(&shown));
             });
         }
-        self.panes.open_at(at, document(lean));
+        self.panes.open(document(lean));
+        self.introduce(lean);
+    }
+
+    /// Have the server of a file know that it is open.
+    pub fn introduce(self: &Rc<Self>, lean: &Rc<LeanFile>) {
         lean.workspace.visits.borrow_mut().remove(&lean.file.path());
         match lean.workspace.status.get_untracked() {
             Status::Off => self.start(&lean.workspace),
             _ => hand_over(lean),
-        }
-    }
-
-    /// Read a file again that is another text now. Its tab and its place stay.
-    pub fn open_anew(self: &Rc<Self>, lean: &Rc<LeanFile>) {
-        let was_in_front = Effect::untrack(|| self.panes.is_in_front(lean.file.number));
-        let (before, left) = (lean.file.text(), lean.view.left());
-        let at = self.panes.give_up(&OpenDocument::Lean(lean.clone()));
-        let new = match self.scope.enter(|| self.load(&lean.file.path(), &lean.workspace, false)) {
-            Ok(new) => new,
-            Err(error) => return self.trouble.set(Some(error.to_string())),
-        };
-        new.view.start_at(left.in_other(&before, &new.file.text()));
-        self.take_in(at, &new);
-        if was_in_front {
-            self.panes.bring_forward(Some(new.file.number));
         }
     }
 

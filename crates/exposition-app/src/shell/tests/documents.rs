@@ -178,3 +178,33 @@ fn one_tab_is_enough_for_looking_things_up_in_lean() {
         assert_eq!(names, ["One.lean", name]);
     }
 }
+
+#[test]
+fn a_file_that_cannot_be_read_again_stays_open_as_it_was() {
+    let mut desk = book();
+    desk.make(&[("Book/One.lean", "-- One.\n")]);
+    desk.open(&desk.at("Book/One.lean"));
+    let shell = desk.test.shell.clone();
+    let (session, draft) = (desk.test.session().number, "What about this?");
+    desk.test.session().conversation.set_draft(draft);
+    let lean = shell.lean.files.get_untracked()[0].file.clone();
+    for (path, file) in
+        [("Book/main.tex", desk.file("Book/main.tex")), (OPEN, desk.file(OPEN)), ("Book/One.lean", lean)]
+    {
+        let (before, front) = (file.text(), desk.front());
+        let bytes = b"caf\xE9\r\n";
+        patiently(|| fs::write(desk.at(path), bytes));
+        shell.open_anew(&desk.at(path));
+        desk.test.settle();
+        assert!(desk.trouble().contains("not UTF-8"), "{path}: {}", desk.trouble());
+        assert_eq!(shell.document_at(&desk.at(path)).map(|one| one.number()), Some(file.number), "{path}");
+        assert!(!file.is_read_only() && file.text() == before);
+        assert_eq!(desk.front(), front);
+        assert_eq!((desk.test.session().number, desk.test.draft().as_str()), (session, draft));
+        assert_eq!(fs::read(desk.at(path)).unwrap(), bytes);
+        // It can be edited, and whose text stays is asked as ever.
+        file.write_in(&[(0..0, "% Mine.\n".into())]);
+        desk.until("it asks", |_| file.save_state.get_untracked() == SaveState::ChangedOnDisk);
+    }
+    assert_eq!(desk.tabs(), ["main.tex", "closed/proof.tex", "open/proof.tex"]);
+}

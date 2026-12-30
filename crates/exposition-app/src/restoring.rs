@@ -30,7 +30,6 @@ use crate::panes::OpenDocument;
 use crate::paper::BuildState;
 use crate::past::{called, moment, people};
 use crate::shell::{Region, Shell};
-use crate::source::SourceView;
 use crate::start::shortened;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, icon, press_button, quiet_scroll, spacer, text};
@@ -263,7 +262,7 @@ impl Shell {
                     let restored = files::decode(bytes);
                     if !restored.is_some_and(|restored| file.take_over(&restored, Author::Restored)) {
                         file.stay();
-                        again.push(path);
+                        again.push(file);
                     }
                 }
                 None => {
@@ -273,11 +272,16 @@ impl Shell {
             }
         }
         let has_written = !written.is_empty();
-        if has_written && (open.len() < plan.steps.len() || !again.is_empty()) {
+        if has_written && open.len() < plan.steps.len() {
             // It knows files that are not open only from reading them earlier.
             self.retire_servers();
         }
-        again.iter().for_each(|path| self.open_anew(path));
+        for file in again {
+            if !self.open_anew(&file.path()) {
+                // Its text is not that of the file any more, so it is asked which one stays.
+                file.look_at_disk();
+            }
+        }
         self.build_restored(plan, open, &written);
         if has_written {
             self.tree.refresh(self.scope);
@@ -344,40 +348,49 @@ impl Shell {
     }
 
     /// The lines of this file end otherwise now, which its editor cannot take over.
-    /// It is read again, and whoever writes in it goes on in the same place.
-    pub fn open_anew(self: &Rc<Self>, path: &Path) {
+    /// It is read again, and whoever writes in it goes on in the same place. If it
+    /// cannot be read, it is said why and everything stays as it is. Returns
+    /// whether it was read.
+    pub fn open_anew(self: &Rc<Self>, path: &Path) -> bool {
+        let Some(old) = self.document_at(path) else { return false };
+        let read = match &old {
+            OpenDocument::Source(source) => self.sources.read_anew(source).map(OpenDocument::Source),
+            OpenDocument::Lean(lean) => self.lean.read_anew(lean).map(OpenDocument::Lean),
+            OpenDocument::Reference(_) => return false,
+        };
+        let new = match read {
+            Ok(new) => new,
+            Err(error) => {
+                self.trouble.set(Some(error.to_string()));
+                return false;
+            }
+        };
         if self.is_in_tabs() {
             self.focus(Region::Tabs);
         }
-        if let Some(lean) = self.lean.files.get_untracked().iter().find(|lean| lean.file.path() == path) {
-            return self.lean.open_anew(lean);
-        }
-        let Some(source) = self.sources.find(path) else { return };
-        let (before, left) = (source.file.text(), source.left());
-        let was_in_front = Effect::untrack(|| self.panes.is_in_front(source.file.number));
-        let session = self.session.get_untracked().filter(|session| Rc::ptr_eq(&session.source, &source));
-        let draft = session.map(|session| {
-            self.save_places();
-            self.session.set(None);
-            session.close();
-            session.conversation.draft_text()
-        });
-        let at = self.panes.give_up(&OpenDocument::Source(source));
-        let new: Rc<SourceView> = match self.sources.load(path, draft.is_some()) {
-            Ok(new) => new,
-            Err(error) => return self.trouble.set(Some(error.to_string())),
-        };
-        new.start_at(left.in_other(&before, &new.file.text()));
-        if was_in_front {
-            self.panes.bring_forward(Some(new.file.number));
-        }
-        self.panes.open_at(at, OpenDocument::Source(new.clone()));
-        if let Some(draft) = draft {
-            self.begin(&new);
-            if let Some(session) = self.session.get_untracked().filter(|_| !draft.is_empty()) {
-                session.conversation.set_draft(&draft);
+        // They know the file by the text it had.
+        self.retire_servers();
+        let session = self.session.get_untracked().filter(|session| session.source.file.number == old.number());
+        Effect::batch(|| {
+            let draft = session.map(|session| {
+                self.save_places();
+                self.session.set(None);
+                session.close();
+                session.conversation.draft_text()
+            });
+            self.panes.replace(&old, new.clone());
+            match (&new, draft) {
+                (OpenDocument::Lean(lean), _) => self.lean.introduce(lean),
+                (OpenDocument::Source(source), Some(draft)) => {
+                    self.begin(source);
+                    if let Some(session) = self.session.get_untracked().filter(|_| !draft.is_empty()) {
+                        session.conversation.set_draft(&draft);
+                    }
+                }
+                _ => {}
             }
-        }
+        });
+        true
     }
 
     // A restore that was cut short
