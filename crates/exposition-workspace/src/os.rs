@@ -4,7 +4,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 use crate::fence;
 
@@ -244,99 +243,6 @@ fn own_documents() -> Option<std::path::PathBuf> {
 #[cfg(not(windows))]
 fn own_documents() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(Into::into)
-}
-
-/// Processes that end together, with whatever they start: when this is dropped
-/// and also when this process ends, however it does.
-#[cfg(windows)]
-pub struct Family(usize);
-
-#[cfg(windows)]
-impl Family {
-    pub fn new() -> io::Result<Self> {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-        };
-        // SAFETY: the structure is plain data for which zero is valid, and the
-        // size passed is its own.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let family = Self(job as usize);
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let set = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                std::ptr::from_ref(&limits).cast(),
-                size_of_val(&limits) as u32,
-            );
-            if set == 0 { Err(io::Error::last_os_error()) } else { Ok(family) }
-        }
-    }
-
-    pub fn adopt(&self, child: &Child) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        // SAFETY: both handles are open.
-        if unsafe { AssignProcessToJobObject(self.0 as _, child.as_raw_handle() as _) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    /// End all of them now, and wait until none has a file open any more.
-    pub fn end(&self) {
-        use windows_sys::Win32::System::JobObjects::{
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
-            TerminateJobObject,
-        };
-        // SAFETY: the handle is open.
-        unsafe { TerminateJobObject(self.0 as _, 1) };
-        for _ in 0..400 {
-            // SAFETY: the structure is plain data for which zero is valid, and the
-            // size passed is its own.
-            let left = unsafe {
-                let mut count: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-                let size = size_of_val(&count) as u32;
-                let told = std::ptr::from_mut(&mut count).cast();
-                let none = std::ptr::null_mut();
-                QueryInformationJobObject(self.0 as _, JobObjectBasicAccountingInformation, told, size, none);
-                count.ActiveProcesses
-            };
-            if left == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Family {
-    fn drop(&mut self) {
-        // SAFETY: the handle is open and closed only here.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
-    }
-}
-
-#[cfg(not(windows))]
-pub struct Family;
-
-#[cfg(not(windows))]
-impl Family {
-    pub fn new() -> io::Result<Self> {
-        Ok(Self)
-    }
-
-    pub fn adopt(&self, _: &Child) -> io::Result<()> {
-        Ok(())
-    }
-
-    pub fn end(&self) {}
 }
 
 #[cfg(test)]

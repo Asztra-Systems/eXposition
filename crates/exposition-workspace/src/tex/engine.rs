@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use xvc_base::{Family, Leftover};
+
 use super::latex;
 use super::latexmk::{self, Needs};
 use super::log::{self, LogMessage, LogMessageKind, Severity};
@@ -38,7 +40,7 @@ use super::synctex::{SyncTex, bytes_as_text};
 use super::toolchain::{Compiler, Toolchain};
 use crate::builds::{self, BuildOutcome, Input, Known};
 use crate::files::{self, ContentHash};
-use crate::os::{self, Family};
+use crate::os;
 use crate::rehearsal::trace;
 use crate::state::{Lock, PaperId, State};
 
@@ -638,7 +640,7 @@ impl Engine {
         }
         let started = Instant::now();
         // Ends with this process, together with what it started.
-        let family = Family::new()?;
+        let family = Family::new(Leftover::End)?;
         let mut child = command.spawn()?;
         trace("compiler", &format!("{} {:?}", child.id(), job.hash));
         if let Err(error) = family.adopt(&child) {
