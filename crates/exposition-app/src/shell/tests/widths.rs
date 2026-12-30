@@ -436,6 +436,29 @@ fn a_caret_in_a_row_that_is_cut_moves_nothing_at_another_size() {
 }
 
 #[test]
+fn the_wheel_turns_a_text_that_is_about_to_go_back() {
+    for name in KINDS {
+        let mut sheet = Sheet::scrolled(name, Some(4));
+        let (before, place) = (sheet.page().top(), sheet.desk.pane(name).center());
+        // Before the next frame, which looks after the place once more.
+        let turned = sheet.after(|desk| {
+            desk.test.window.set_size(1400.0, 900.0);
+            desk.test.window.scroll_lines(place.x, place.y, 0.0, -9.0);
+        });
+        assert!(turned.top().at > before.at + 500, "{name}: {:?} after {before:?}", turned.top());
+        let page = sheet.after(|desk| _ = desk.test.window.set_size(1440.0, 900.0));
+        page.assert_begins_as(&turned, name);
+        let (other, tab) = (sheet.desk.tab("main.tex"), sheet.desk.tab(name));
+        sheet.desk.click(other);
+        let turned = sheet.after(|desk| {
+            desk.test.window.click(tab.x, tab.y);
+            desk.test.window.scroll_lines(place.x, place.y, 0.0, -9.0);
+        });
+        assert!(turned.top().at > page.top().at + 500, "{name}: {:?} after {:?}", turned.top(), page.top());
+    }
+}
+
+#[test]
 fn another_height_alone_moves_nothing() {
     for name in KINDS {
         for row in [0, 1, 5, 12, 13, 14, 36, 37, 38] {

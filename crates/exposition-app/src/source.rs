@@ -557,6 +557,16 @@ fn row_at(editor: &Editor, down: f64) -> (usize, f64) {
     (editor.offset_of_vline(VLine(line as usize)), down - line * row)
 }
 
+/// A turn of the wheel counts, also in the frames after another size, in which the text goes back to its place.
+pub fn heed_wheel(editor: TextEditor, place: &Rc<Place>) -> TextEditor {
+    let place = place.clone();
+    let config = EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET };
+    editor.on_event_with_config(listener::PointerWheel, config, move |_, _| {
+        place.returning.set(false);
+        EventPropagation::Continue
+    })
+}
+
 /// Set the text anew when its size or the theme changes. The document, its
 /// history and the caret stay as they are.
 pub fn follow_settings(editor: &Editor, place: &Rc<Place>, style: impl Fn() -> Rc<dyn Styling> + 'static) {
@@ -687,7 +697,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
     });
     let (moved, left) = (source.writing.clone(), source.writing.clone());
     let (shell, clicked) = (shell.clone(), source.clone());
-    let editor = keep_caret(editor)
+    let editor = heed_wheel(keep_caret(editor), &source.place)
         .accessible_label(match language {
             Kind::Tex => "LaTeX source",
             Kind::Typst => "Typst source",

@@ -758,8 +758,9 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
         }
         top
     });
+    let editor = source::heed_wheel(keep_caret(editor), &view.place);
     let (moved, left, clicked) = (view.clone(), view.clone(), view);
-    keep_caret(editor)
+    editor
         .accessible_label("Lean source")
         .on_event_cont(listener::PointerMove, move |_, e| {
             moved.pointer_moved(e.current.logical_point(), !e.current.buttons.is_empty());
