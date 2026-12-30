@@ -333,6 +333,29 @@ fn a_note_that_is_being_written_goes_along_with_its_paper() {
 }
 
 #[test]
+fn what_was_typed_last_in_a_note_is_undone_by_itself() {
+    let (mut desk, ..) = with_note_open();
+    let before = desk.note("nash.pdf");
+    desk.test.type_in(" One.");
+    // Time goes by.
+    desk.test.settle();
+    desk.test.settle();
+    desk.test.type_in(" Two.");
+    assert_eq!(desk.note("nash.pdf"), format!("{before} One. Two."));
+    desk.test.control("z");
+    assert_eq!(desk.note("nash.pdf"), format!("{before} One."));
+    // The same for another place in it.
+    desk.test.press(NamedKey::Home);
+    desk.test.type_in("So ");
+    desk.test.control("z");
+    assert_eq!(desk.note("nash.pdf"), format!("{before} One."));
+    desk.test.control("z");
+    assert_eq!(desk.note("nash.pdf"), before);
+    desk.test.control("y");
+    assert_eq!(desk.note("nash.pdf"), format!("{before} One."));
+}
+
+#[test]
 fn no_document_gets_less_room_than_it_needs_while_the_window_has_it() {
     let mut desk = beside();
     let shell = desk.test.shell.clone();

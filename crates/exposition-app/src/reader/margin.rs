@@ -215,6 +215,7 @@ fn field(reader: &Rc<Reader>, card: &Card, rows: RwSignal<usize>) -> AnyView {
             .scroll_beyond_last_line(false)
     });
     let ed = editor.editor().clone();
+    xvc_core::undo_by_place(&ed);
     let (revision, measured) = (card.revision(), ed.clone());
     Effect::new(move |_| {
         revision.track();
