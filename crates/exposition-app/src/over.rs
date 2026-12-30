@@ -73,6 +73,13 @@ impl Question {
         Self { title, text, quotes: Vec::new(), choices: vec![safe], is_about_closing: false, is_about_loss: false }
     }
 
+    /// One where any other answer gives up what is saved nowhere. So to stay is what stands out.
+    pub fn about_loss(title: impl Into<String>, text: impl Into<String>) -> Self {
+        let mut question = Self { is_about_loss: true, ..Self::new(title, text, "Stay") };
+        question.choices[0].emphasis = Emphasis::Primary;
+        question
+    }
+
     /// Show a text as it is written.
     pub fn quoting(mut self, name: impl Into<String>, text: impl Into<String>) -> Self {
         self.quotes.push((name.into(), text.into()));
@@ -80,7 +87,8 @@ impl Question {
     }
 
     pub fn or(mut self, label: &str, action: impl Fn(&Rc<Shell>) + 'static) -> Self {
-        self.choices.push(Choice { label: label.into(), emphasis: Emphasis::Primary, action: Rc::new(action) });
+        let emphasis = if self.is_about_loss { Emphasis::Plain } else { Emphasis::Primary };
+        self.choices.push(Choice { label: label.into(), emphasis, action: Rc::new(action) });
         self
     }
 

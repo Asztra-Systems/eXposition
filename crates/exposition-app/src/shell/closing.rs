@@ -258,12 +258,11 @@ impl Shell {
             (None, Some((paper, _))) => self.panes.show_drawn(paper.number),
             (None, None) => {}
         }
-        let mut question = Question::new(losses.title(&self.sources), text, "Stay");
+        let mut question = Question::about_loss(losses.title(&self.sources), text);
         if let Some((message, _)) = losses.message.as_ref().filter(|(message, _)| !message.is_empty()) {
             question = question.quoting("To Lemma", message);
         }
         question.is_about_closing = is_about_closing;
-        question.is_about_loss = true;
         self.ask(question.or(label, move |shell| shell.go(way.clone(), &losses)));
     }
 

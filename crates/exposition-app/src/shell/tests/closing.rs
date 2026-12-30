@@ -11,6 +11,7 @@ use crate::file::SaveState;
 use crate::opening::Wanted;
 use crate::over::Question;
 use crate::restoring::Phase;
+use crate::widgets::Emphasis;
 
 const CHAPTER: &str = "Book/closed/proof.tex";
 const NOTES: &str = "Book/notes.md";
@@ -131,6 +132,36 @@ impl Test {
 
 fn labels(asked: &Question) -> Vec<&str> {
     asked.choices.iter().map(|choice| choice.label.as_str()).collect()
+}
+
+/// The choices that are coloured.
+fn coloured(asked: &Question) -> Vec<&str> {
+    let is_coloured = |at: &usize| asked.choices[*at].emphasis == Emphasis::Primary;
+    (0..asked.choices.len()).filter(is_coloured).map(|at| labels(asked)[at]).collect()
+}
+
+#[test]
+fn what_keeps_unsaved_work_is_what_stands_out() {
+    let (mut desk, _block) = blocked();
+    desk.request_close();
+    assert_eq!(coloured(&desk.asked().unwrap()), ["Stay"]);
+    desk.test.press(NamedKey::Escape);
+    desk.quit();
+    desk.until("it is asked", |desk| desk.asked().is_some());
+    assert_eq!(coloured(&desk.asked().unwrap()), ["Stay"]);
+    desk.test.press(NamedKey::Escape);
+    // A message that is not sent goes with another main document.
+    let mut desk = book();
+    desk.test.control("j");
+    desk.type_to_lemma("a question");
+    desk.test.shell.set_main(&desk.at(CHAPTER));
+    let asked = desk.asked().expect("it is asked");
+    assert_eq!((labels(&asked), coloured(&asked)), (vec!["Stay", "Change the main document"], vec!["Stay"]));
+    desk.discard();
+    assert!(desk.test.shell.is_main(&desk.at(CHAPTER)));
+    // To delete is what was asked for, and nothing is lost by it.
+    let asked = Question::new("Delete it?", "", "Cancel").or("Delete", |_| {});
+    assert_eq!(coloured(&asked), ["Delete"]);
 }
 
 #[test]

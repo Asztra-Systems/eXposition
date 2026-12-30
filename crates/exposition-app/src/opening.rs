@@ -372,10 +372,9 @@ impl Shell {
         if !session.has_draft() {
             return self.change_main(path);
         }
-        let question = Question::new(
+        let question = Question::about_loss(
             "Leave the message to Lemma unsent?",
             format!("Lemma works on the main document. What you wrote about {} is not kept.", session.paper.name()),
-            "Stay",
         );
         let path = path.to_path_buf();
         self.ask(question.or("Change the main document", move |shell| shell.change_main(&path)));
