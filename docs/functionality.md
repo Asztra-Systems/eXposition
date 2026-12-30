@@ -103,7 +103,7 @@ Pull a tab to the left, right, upper or lower side of what is shown, and let go.
 
 **Where a document opens.** Where it is open already. Otherwise a text opens with the texts, a Lean file with the Lean files or else with the texts, and a PDF with the PDFs, in the row that you used last. So a double-click on the page never covers the paper that you are reading. Without one of its kind it opens in the row you work in.
 
-**Two PDFs at a time** draw their pages, besides the paper you write. A third one that could be seen shows its name and **Show here**. That draws it, and of the other two the one that you used last goes on. A PDF that you open is always drawn.
+**Two PDFs at a time** draw their pages, besides the paper you write. A third one that could be seen shows its name and **Show here**. That draws it, and so does moving its tab, and of the other two the one that you used last goes on. A PDF that you open is always drawn.
 
 ### What is remembered
 

@@ -667,6 +667,29 @@ fn only_two_papers_draw_their_pages() {
 }
 
 #[test]
+fn a_paper_that_is_moved_draws_its_pages() {
+    let mut desk = desk();
+    let book = desk.book("Book");
+    desk.open(&book.join("notes.md"));
+    for name in ["a.pdf", "b.pdf", "c.pdf"] {
+        fs::write(book.join(name), old()).unwrap();
+        desk.open(&book.join(name));
+    }
+    desk.split("b.pdf", "c.pdf", Side::Right);
+    desk.split("c.pdf", "b.pdf", Side::Below);
+    assert_eq!(desk.groups(), ["main.tex notes.md [a.pdf]", "[b.pdf]", "[c.pdf]"]);
+    assert_eq!(desk.drawn(), ["b.pdf", "c.pdf"]);
+    desk.choose_of("a.pdf", "Split below");
+    assert_eq!(desk.groups(), ["main.tex [notes.md]", "[a.pdf]", "[b.pdf]", "[c.pdf]"]);
+    // The one that was used last goes on.
+    assert_eq!((desk.used().as_str(), desk.drawn()), ("a.pdf", vec!["a.pdf".into(), "c.pdf".into()]));
+    desk.split("b.pdf", "notes.md", Side::Right);
+    assert_eq!((desk.used().as_str(), desk.drawn()), ("b.pdf", vec!["a.pdf".into(), "b.pdf".into()]));
+    let reader = desk.reader("b.pdf");
+    desk.until("it is read", |_| reader.shown.with_untracked(Option::is_some));
+}
+
+#[test]
 fn what_is_looked_for_is_in_the_text_that_was_used_last() {
     let mut desk = beside();
     desk.press_in("proof.tex");

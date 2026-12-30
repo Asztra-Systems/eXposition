@@ -280,6 +280,10 @@ impl TabHost for Tabs {
 
     fn focus(self, tab: Key) {
         let Some(document) = self.panes.document(tab) else { return };
+        // Whoever moves a paper wants to read it there.
+        if let OpenDocument::Reference(paper) = &document {
+            self.panes.draw(paper.number);
+        }
         // It may have to be laid out first.
         Timer::next_frame(move || match self.shell() {
             // Something can have come up while the tab was held. The keyboard goes there once that is gone.
