@@ -29,6 +29,7 @@ use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::WrapMethod;
+use floem::views::editor::view::EditorViewClass;
 use floem::views::scroll::{ScrollClass, ScrollCustomStyle, ScrollHandleClass};
 
 use crate::glow::Glow;
@@ -155,7 +156,7 @@ impl LeanView {
         })
     }
 
-    fn editor(&self) -> Option<Editor> {
+    pub fn editor(&self) -> Option<Editor> {
         self.editor.borrow().clone().filter(is_there)
     }
 
@@ -757,8 +758,9 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
         }
         top
     });
+    let editor = source::heed_wheel(keep_caret(editor), &view.place);
     let (moved, left, clicked) = (view.clone(), view.clone(), view);
-    keep_caret(editor)
+    editor
         .accessible_label("Lean source")
         .on_event_cont(listener::PointerMove, move |_, e| {
             moved.pointer_moved(e.current.logical_point(), !e.current.buttons.is_empty());
@@ -783,10 +785,15 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
             s.absolute()
                 .size_full()
                 .color(theme::text())
-                // As in the LaTeX source: lines wrap, so nothing is beside them.
+                // As in the LaTeX source: lines wrap, so nothing is beside them, and
+                // no letter is under the bar.
                 .class(ScrollClass, |s| {
-                    s.scrollbar_width(6.0).custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0))
+                    s.scrollbar_width(6.0)
+                        .border_right(6.0)
+                        .border_color(Color::TRANSPARENT)
+                        .custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0))
                 })
+                .class(EditorViewClass, |s| s.max_width_full())
                 .class(ScrollHandleClass, |s| s.background(theme::scrollbar()).border_radius(3.0))
         })
 }
