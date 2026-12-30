@@ -2,6 +2,7 @@
 
 use std::fs;
 
+use floem::accessibility::tree_update;
 use floem::event::Event;
 use floem::headless::HeadlessHarness;
 use floem::ui_events::keyboard::Code;
@@ -86,7 +87,11 @@ impl Test {
 
     fn press(&mut self, key: NamedKey) {
         // Floem tells by the code whether a button is pressed.
-        let code = if key == NamedKey::Enter { Code::Enter } else { Code::Unidentified };
+        let code = match key {
+            NamedKey::Enter => Code::Enter,
+            NamedKey::Tab => Code::Tab,
+            _ => Code::Unidentified,
+        };
         self.window.key_press(Key::Named(key), code, Modifiers::empty());
         self.settle();
     }
@@ -264,6 +269,19 @@ fn the_view_menu_gives_the_keyboard_back_however_it_is_closed() {
 }
 
 #[test]
+fn the_tab_key_stays_in_an_open_menu() {
+    let mut test = open();
+    test.shell.toggle_menu();
+    test.settle();
+    let focus = |test: &Test| tree_update(test.window.root_id()).focus;
+    let first = focus(&test);
+    test.press(NamedKey::ArrowUp);
+    assert_ne!(focus(&test), first);
+    test.press(NamedKey::Tab);
+    assert_eq!(focus(&test), first, "after the last row");
+}
+
+#[test]
 fn closing_settings_leaves_the_keyboard_in_a_pane_that_was_chosen_since() {
     let mut test = open();
     test.focus(Region::Tabs);
@@ -328,6 +346,28 @@ fn a_window_that_is_minimized_comes_back_to_the_same_lines() {
         test.settle();
         assert_eq!(source.first_in_view(), before, "{lines} lines further");
     }
+}
+
+#[test]
+fn a_divider_leaves_the_keyboard_where_it_was() {
+    let mut test = open();
+    test.focus(Region::Tabs);
+    let divider = theme::GAP * 1.5 + Effect::untrack(|| test.shell.columns().files);
+    test.window.pointer_down(divider, 300.0);
+    test.window.pointer_move(divider + 20.0, 300.0);
+    test.settle();
+    test.type_in("a");
+    test.window.pointer_up(divider + 20.0, 300.0);
+    test.settle();
+    test.type_in("b");
+    assert_eq!(test.text(), format!("ab{PAPER}"));
+    // A list has no caret, and the arrow keys are for it.
+    test.focus(Region::Files);
+    let list = test.shell.stops.borrow()[&Region::Files];
+    assert!(test.window.is_focused(list));
+    test.window.click(divider + 20.0, 300.0);
+    test.settle();
+    assert!(test.window.is_focused(list));
 }
 
 #[test]

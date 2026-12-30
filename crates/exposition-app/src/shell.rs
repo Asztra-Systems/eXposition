@@ -19,7 +19,7 @@ use exposition_workspace::tex::Effort;
 use floem::ViewId;
 use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
-use floem::kurbo::Size;
+use floem::kurbo::{Point, Size};
 use floem::prelude::*;
 use floem::reactive::ReadSignal;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
@@ -51,8 +51,7 @@ use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
 use crate::wayfinding::{BeforeProof, Trail, Ways};
 use crate::widgets::{
-    Axis, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, notice, pointer_went_down, press_button,
-    spacer, splitter, text, with_live_tip,
+    give_caret_back, has_caret, icon, icon_button, icon_of, notice, press_button, spacer, text, with_live_tip,
 };
 use crate::{demo, explorer, infoview, lemma, manuscript, menu, past_view, settings, start};
 
@@ -587,6 +586,21 @@ impl Shell {
         self.is_marked.get() && self.region.get() == Some(region)
     }
 
+    /// The gap between two regions. `moved` is told how far it was brought from where it is. The
+    /// caret stays in the text that has it, and without one the keyboard returns to its region.
+    fn divider(self: &Rc<Self>, is_row: bool, name: &'static str, moved: impl Fn(&Self, f64) + 'static) -> Stack {
+        let (dragged, let_go) = (self.clone(), self.clone());
+        let place = Stack::new();
+        let id = place.view_id();
+        let drag = move |to: Point| {
+            let by = to - id.visual_rect_no_clip().center();
+            moved(&dragged, if is_row { by.x } else { by.y });
+        };
+        let grip = xvc_core::grip(is_row, name, drag, move || let_go.keep_keyboard())
+            .on_event_cont(listener::PointerDown, |_, _| give_caret_back());
+        place.children(grip).style(move |s| if is_row { s.height_full() } else { s.width_full() }.flex_shrink(0.0))
+    }
+
     /// The edge of a region, which shows where a key led to.
     fn edge(&self, region: Region) -> impl Fn() -> Color + use<> {
         let (now, is_marked) = (self.region, self.is_marked);
@@ -785,7 +799,7 @@ impl Shell {
             return true;
         }
         let key = match &pressed.key {
-            Key::Named(key) => return !is_covered && self.named_key(focused, *key, pressed.modifiers),
+            Key::Named(key) => return !is_covered && self.named_key(*key, pressed.modifiers),
             Key::Character(key) if pressed.modifiers == Modifiers::CONTROL => key.to_lowercase(),
             _ => return false,
         };
@@ -816,7 +830,7 @@ impl Shell {
     }
 
     /// Keys that lead through the window, and Escape for what lies over it.
-    fn named_key(self: &Rc<Self>, focused: Option<ViewId>, key: NamedKey, modifiers: Modifiers) -> bool {
+    fn named_key(self: &Rc<Self>, key: NamedKey, modifiers: Modifiers) -> bool {
         let is_menu_open = self.frame.popup.with_untracked(Option::is_some);
         match key {
             NamedKey::F6 if modifiers.is_empty() || modifiers == Modifiers::SHIFT => {
@@ -830,9 +844,6 @@ impl Shell {
                 }
             }
             NamedKey::Escape if is_menu_open => _ = self.close_menu(),
-            NamedKey::ArrowDown | NamedKey::ArrowUp if is_menu_open => {
-                self.frame.step_in_menu(focused, key == NamedKey::ArrowDown);
-            }
             // What lies over the pages goes first while they have the keyboard.
             NamedKey::Escape
                 if self.panes.settings.get_untracked() && self.region.get_untracked() != Some(Region::Pages) =>
@@ -997,11 +1008,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                     theme::set_by_key(true);
                 }
                 let focused = cx.window_state.focused_view();
-                let is_ours = keys.shortcut(focused, &e.event);
-                if matches!(e.event.code, Code::Enter | Code::NumpadEnter | Code::Space) && !e.event.repeat {
-                    key_went_down(focused.filter(|_| !is_ours));
-                }
-                if !is_ours {
+                if !keys.shortcut(focused, &e.event) {
                     return EventPropagation::Continue;
                 }
                 // What was offered for the text is not what is wanted now.
@@ -1027,16 +1034,11 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |_, _| {
                 theme::set_by_key(false);
-                pointer_went_down();
                 pressed.asking.set(pressed.asking.get() + 1);
                 is_marked.set(false);
                 EventPropagation::Continue
             },
         )
-        .on_event_with_config(listener::KeyUp, EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET }, |_, _| {
-            key_came_up();
-            EventPropagation::Continue
-        })
         .on_event(listener::KeyDown, move |cx, e| unclaimed.unclaimed(cx, &e.event))
         .style(|s| {
             s.size_full()
@@ -1051,7 +1053,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
 
 fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
     let explorer = {
-        let (shown, sized, dragged) = (shell.clone(), shell.clone(), shell.clone());
+        let (shown, sized) = (shell.clone(), shell.clone());
         let edge = shell.edge(Region::Files);
         Stack::horizontal()
             .children((
@@ -1059,9 +1061,9 @@ fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
                     let s = s.sheet(theme::plane()).border_color(edge());
                     s.height_full().width(sized.columns().files).flex_shrink(0.0)
                 }),
-                splitter(Axis::Horizontal, "Resize the file list", move |by| {
-                    let width = (dragged.columns().files + by).clamp(FILES.0, FILES.1);
-                    dragged.resize(|shell| shell.columns().files, |layout| layout.files_width = width);
+                shell.divider(true, "Resize the file list", |shell, by| {
+                    let width = (shell.columns().files + by).clamp(FILES.0, FILES.1);
+                    shell.resize(|shell| shell.columns().files, |layout| layout.files_width = width);
                 }),
             ))
             .style(move |s| s.height_full().flex_shrink(0.0).apply_if(!shown.shows(Region::Files), |s| s.hide()))
@@ -1072,13 +1074,13 @@ fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
         move || shell.pages_show()
     };
     let columns = {
-        let (shell, shows) = (shell.clone(), shows.clone());
-        let columns = splitter(Axis::Horizontal, "Resize the pages", move |by| {
+        let shows = shows.clone();
+        let columns = shell.divider(true, "Resize the pages", |shell, by| {
             let columns = shell.columns();
             let share = layout::share((columns.pages - by) / (columns.pages + columns.work));
             shell.resize(|shell| shell.columns().pages, |layout| layout.pages_share = share);
         });
-        Stack::new().children(columns).style(move |s| s.height_full().flex_shrink(0.0).apply_if(!shows(), |s| s.hide()))
+        columns.style(move |s| s.apply_if(!shows(), |s| s.hide()))
     };
     let pages = {
         let sized = shell.clone();
@@ -1154,23 +1156,19 @@ fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
             s.apply_if(!shown.tabs_show(), |s| s.hide())
         })
     };
-    let between = |axis: Axis| {
-        let (shell, shown) = (shell.clone(), shell.clone());
-        let moved = move |by: f64| {
-            let rows = (shell.info_height() - by) / shell.rows_above_dock().max(1.0);
-            let columns = (shell.info_width() - by) / (shell.columns().work - theme::GAP).max(1.0);
-            match axis {
-                Axis::Vertical => shell.resize(Shell::info_height, |layout| layout.info_rows = layout::share(rows)),
-                Axis::Horizontal => {
-                    shell.resize(Shell::info_width, |layout| layout.info_columns = layout::share(columns));
-                }
+    let between = |place: Placement| {
+        let shown = shell.clone();
+        let divider = shell.divider(place == Placement::Right, "Resize InfoView", move |shell, by| match place {
+            Placement::Below => {
+                let share = layout::share((shell.info_height() - by) / shell.rows_above_dock().max(1.0));
+                shell.resize(Shell::info_height, |layout| layout.info_rows = share);
             }
-        };
-        let place = if axis == Axis::Vertical { Placement::Below } else { Placement::Right };
-        Stack::new().children(splitter(axis, "Resize InfoView", moved)).style(move |s| {
-            let s = if axis == Axis::Vertical { s.width_full() } else { s.height_full() };
-            s.flex_shrink(0.0).apply_if(!shown.info_shows() || shown.placement() != place, |s| s.hide())
-        })
+            Placement::Right => {
+                let share = layout::share((shell.info_width() - by) / (shell.columns().work - theme::GAP).max(1.0));
+                shell.resize(Shell::info_width, |layout| layout.info_columns = share);
+            }
+        });
+        divider.style(move |s| s.apply_if(!shown.info_shows() || shown.placement() != place, |s| s.hide()))
     };
     let info = {
         let (shell, placed, roomy, hidden) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
@@ -1200,22 +1198,20 @@ fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
     };
     let source = {
         let shell = shell.clone();
-        Stack::new().children((source, between(Axis::Vertical), between(Axis::Horizontal), info)).style(move |s| {
+        Stack::new().children((source, between(Placement::Below), between(Placement::Right), info)).style(move |s| {
             let s = s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0);
             let s = if shell.placement() == Placement::Right { s.flex_row() } else { s.flex_col() };
             s.apply_if(!shell.tabs_show(), |s| s.hide())
         })
     };
     let rows = {
-        let (shell, shown) = (shell.clone(), shell.clone());
-        let rows = splitter(Axis::Vertical, "Resize Lemma", move |by| {
+        let shown = shell.clone();
+        let rows = shell.divider(false, "Resize Lemma", |shell, by| {
             let height = (shell.body.get_untracked().height - theme::GAP).max(1.0);
             let share = layout::share((shell.dock_height() - by) / height);
             shell.resize(Shell::dock_height, |layout| layout.dock_share = share);
         });
-        Stack::new().children(rows).style(move |s| {
-            s.width_full().flex_shrink(0.0).apply_if(!shown.lemma_shows() || !shown.tabs_show(), |s| s.hide())
-        })
+        rows.style(move |s| s.apply_if(!shown.lemma_shows() || !shown.tabs_show(), |s| s.hide()))
     };
     let lemma = {
         let (shell, own) = (shell.clone(), shell.clone());

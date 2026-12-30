@@ -4,15 +4,14 @@ use std::rc::Rc;
 
 use floem::kurbo::Point;
 use floem::prelude::*;
+use xvc_core::{MENU_PADDING, MENU_RULE, menu_rule};
 
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{maybe, menu_row, menu_rule};
+use crate::widgets::{maybe, menu_row};
 
 pub const WIDTH: f64 = 248.0;
 const ROW: f64 = 28.0;
-const RULE: f64 = 11.0;
-const PADDING: f64 = 5.0;
 
 const LINE: f64 = 17.0;
 /// So many letters of a note fit in a line.
@@ -87,9 +86,9 @@ impl Menu {
         let height = |part: &Part| match part {
             Part::Item(_) => ROW,
             Part::Note(text) => (text.chars().count() / LETTERS + 1) as f64 * LINE + 8.0,
-            Part::Rule => RULE,
+            Part::Rule => MENU_RULE,
         };
-        self.parts.iter().map(height).sum::<f64>() + 2.0 * PADDING + 2.0
+        self.parts.iter().map(height).sum::<f64>() + 2.0 * MENU_PADDING + 2.0
     }
 }
 
@@ -133,8 +132,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
 fn rows(shell: &Rc<Shell>, popup: &Popup) -> impl IntoView + use<> {
     let is_choice = |part: &Part| matches!(part, Part::Item(Item { chosen: Some(_), .. }));
     let has_choices = popup.menu.parts.iter().any(is_choice);
-    let mut stops = Vec::new();
-    let mut views = Vec::new();
+    let (mut views, mut rows) = (Vec::new(), Vec::new());
     for part in &popup.menu.parts {
         let item = match part {
             Part::Item(item) => item,
@@ -163,26 +161,9 @@ fn rows(shell: &Rc<Shell>, popup: &Popup) -> impl IntoView + use<> {
         };
         let chosen = has_choices.then_some(move || chosen == Some(true));
         let row = menu_row(item.label.clone(), item.keys.clone(), chosen, act).into_view();
-        stops.push(row.id());
+        rows.push(row.id());
         views.push(row.into_any());
     }
-    let first = stops.first().copied();
-    shell.frame.rows.replace(stops);
-    Timer::next_frame(move || {
-        if let Some(first) = first {
-            first.request_focus();
-        }
-    });
-    let at = popup.at;
-    Stack::vertical().children(views).on_event_stop(listener::PointerDown, |_, _| {}).style(move |s| {
-        s.absolute()
-            .inset_top(at.y)
-            .inset_left(at.x)
-            .width(WIDTH)
-            .padding(PADDING)
-            .background(theme::raised())
-            .border_radius(10.0)
-            .ring(theme::border())
-            .floating()
-    })
+    let shell = shell.clone();
+    xvc_core::menu(popup.at, WIDTH, views, rows, 0, move || _ = shell.close_menu()).style(|s| s.floating())
 }
