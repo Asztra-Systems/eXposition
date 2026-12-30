@@ -10,6 +10,8 @@ use std::rc::Rc;
 use exposition_workspace::arrange::{ArrangeError, Project};
 use exposition_workspace::os;
 use exposition_workspace::project::{self, Entry, Kind};
+use exposition_workspace::state::PaperId;
+use exposition_workspace::unsaved::{self, Unsaved};
 use floem::prelude::*;
 
 use crate::explorer::{Naming, moved_path};
@@ -41,6 +43,8 @@ impl Open {
 /// What was open and has to be opened again.
 struct Closed {
     files: Vec<(PathBuf, Option<Left>)>,
+    /// What was offered in them and has no answer yet.
+    never_saved: Vec<(PathBuf, PaperId, Unsaved)>,
     /// All sources, to put them back in their order.
     order: Vec<PathBuf>,
     front: Option<PathBuf>,
@@ -300,6 +304,8 @@ impl Shell {
         files.extend(open.sources.iter().map(|one| (one.file.path(), Some(one.left()))));
         files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
         files.extend(open.references.iter().map(|one| (one.path.clone(), None)));
+        let offered = |file: &Rc<OpenFile>| Some((file.path(), file.id(), file.never_saved.get_untracked()?));
+        let never_saved = open.files().filter_map(offered).collect();
         let front = self.panes.front.get_untracked().filter(|front| files.iter().any(|(path, _)| path == front));
         Effect::batch(|| {
             if front.is_some() {
@@ -309,12 +315,20 @@ impl Shell {
             open.lean.iter().for_each(|one| self.lean.put_away(one));
             open.references.iter().for_each(|one| self.close_reference(&one.path));
         });
-        Closed { files, order, front }
+        Closed { files, never_saved, order, front }
     }
 
     /// Open what was closed, now that `from` is at `to`.
     fn open_again(self: &Rc<Self>, closed: Closed, from: &Path, to: &Path) {
         let before = self.panes.front.get_untracked();
+        for (path, id, text) in closed.never_saved {
+            let path = moved_path(&path, from, to);
+            // What is no text any more is not opened. Where this is now, it is found once the file
+            // has its name again.
+            if Kind::of(&path) == Kind::Lean || Kind::of(&path).is_source() {
+                let _ = unsaved::carry(&self.state, Some(text), &id, &path);
+            }
+        }
         Effect::batch(|| {
             for (path, left) in &closed.files {
                 let path = moved_path(path, from, to);

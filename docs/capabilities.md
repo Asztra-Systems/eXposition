@@ -71,10 +71,10 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Show links to other folders without entering or changing them | Test, driven |
 | Follow what another program writes into an open file when the window is used again, without writing anything, with the caret and the view at their text; ask if something in it is not saved | Test; the question also driven |
 | The same for an open Lean file, and for a file whose lines end otherwise afterwards | Test |
-| Say that an open file is gone, write it again only when told to, and never over one that came back | Test |
+| Say that an open file is gone, write it again only when told to, and never over one that came back; close it or restore it from the history if nothing in it was unsaved | Test |
 | Keep your text against a version that is no UTF-8 | Test |
 | Try a save again that failed, without a word from you | Test |
-| Keep text that cannot be saved, and offer it when the file is opened again | Test |
+| Keep text that cannot be saved, offer it when the file is opened again, and take the offer along when the file is renamed or moved here, Lean files too | Test |
 | Find files by name and path | Test, driven |
 | Come back to the same tabs, caret, folders, layout and page, without compiling again | Test, driven |
 | Keep two projects apart; ask before a message to Lemma is left behind | Test, driven |
@@ -630,7 +630,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - A file that LaTeX only asks about, as with `\InputIfFileExists`, and that is made later, is not noticed until the next build. F5 helps.
 - Files over 4 MB, such as figures, count as unchanged when their size and time are.
 - What another program changes is noticed when you come back to the window, not while you are away.
-- Text that was never saved is offered when its file is opened. If the file was deleted, or was renamed while it was closed, nothing offers it. It stays in the folder `unsaved` of the data folder.
+- Text that was never saved is offered when its file is opened. If the file was deleted, was renamed while it was closed, or has a name now that is not that of a text, nothing offers it. It stays in the folder `unsaved` of the data folder.
 - With a bibliography or an index, each build goes through latexmk, which adds about 0.2 s.
 - Settings for latexmk and Biber in the folder of a paper are not read, since they can run programs. Papers that need them, or shell escape, as `minted` does, do not compile here.
 - latexmk refuses a main document with `$`, `%` or `~` in its name. Such a paper is compiled without its bibliography.

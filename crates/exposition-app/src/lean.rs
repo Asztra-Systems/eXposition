@@ -387,7 +387,7 @@ impl Lean {
     /// Close a tab. What cannot be saved stays open.
     pub fn close(self: &Rc<Self>, path: &Path) {
         let Some(lean) = self.tab(path) else { return };
-        if !lean.file.settle() {
+        if !lean.file.settle() && !lean.file.is_only_gone() {
             lean.file.save();
             return self.trouble.set(Some(format!("{} could not be saved, so it stays open.", lean.file.name())));
         }

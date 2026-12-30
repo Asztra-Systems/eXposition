@@ -140,6 +140,8 @@ enum Found {
     Known,
     Other(Vec<u8>),
     Nothing,
+    /// Another program holds it just now.
+    Unreadable,
 }
 
 pub struct OpenFile {
@@ -233,8 +235,7 @@ impl OpenFile {
         let line_ending = LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars();
         // A file that is only read is not written, so nothing is brought back into it.
         let kept = lock.as_ref().and_then(|_| unsaved::find(&state, &id));
-        let is_known = |kept: &str| with_line_ends(kept, line_ending) == String::from(&text);
-        let never_saved = kept.clone().and_then(|kept| kept.unless(&is_known));
+        let never_saved = kept.clone().and_then(|kept| unless_there(kept, &String::from(&text), line_ending));
         if kept.is_some() && never_saved.is_none() {
             // It got there after all.
             let _ = unsaved::keep(&state, &id, None);
@@ -391,6 +392,11 @@ impl OpenFile {
         name_of(&self.path.borrow())
     }
 
+    /// By this its text is kept, also once its folder is gone.
+    pub fn id(&self) -> PaperId {
+        self.id.borrow().clone()
+    }
+
     /// Whether anything was edited since the file was opened, which can be undone
     /// for as long as it stays open.
     pub fn has_history(&self) -> bool {
@@ -428,11 +434,9 @@ impl OpenFile {
         // How it is typeset goes with a main document.
         let (from, to_id) = (PaperId::of(&from), PaperId::of(to));
         let was = self.id.replace(to_id.clone());
-        if let Some(text) = self.never_saved.get_untracked().filter(|_| was != to_id) {
-            // The offer goes along.
-            if unsaved::keep(&self.state, &to_id, Some(&text)).is_ok() {
-                let _ = unsaved::keep(&self.state, &was, None);
-            }
+        // What is offered goes along.
+        if let Ok(kept) = unsaved::carry(&self.state, self.never_saved.get_untracked(), &was, to) {
+            self.never_saved.set(kept.and_then(|kept| unless_there(kept, &self.text(), self.line_ending)));
         }
         let typesetting = self.state.typesetting(&from);
         for (paper, wanted) in [(to_id, typesetting), (from, Typesetting::default())] {
@@ -666,6 +670,13 @@ impl OpenFile {
         self.saves.borrow().is_saved() && self.save_state.with_untracked(|state| *state != SaveState::Missing)
     }
 
+    /// Whether the file is gone and nothing was written here since it was there. Then
+    /// nothing is lost if it is closed, or if another version takes its place.
+    pub fn is_only_gone(&self) -> bool {
+        self.save_state.get_untracked() == SaveState::Missing
+            && self.saves.borrow().saved_revision() == self.revision.get_untracked()
+    }
+
     fn cancel_autosave(&self) {
         if let Some((timer, _)) = self.autosave.take() {
             timer.cancel();
@@ -686,7 +697,8 @@ impl OpenFile {
             return;
         }
         if self.is_paused() {
-            return self.keep_unsaved();
+            self.keep_unsaved();
+            return self.look_whether_it_is_back();
         }
         let Some(revision) = self.saves.borrow_mut().begin() else { return };
         announce();
@@ -774,8 +786,17 @@ impl OpenFile {
         });
         self.announce(Saving::Failed);
         self.keep_unsaved();
-        if !self.is_paused() {
+        if self.is_paused() {
+            self.look_whether_it_is_back();
+        } else {
             self.try_again_later();
+        }
+    }
+
+    /// A program that puts a new file in the place of another may take it away first.
+    fn look_whether_it_is_back(self: &Rc<Self>) {
+        if self.save_state.get_untracked() == SaveState::Missing {
+            self.look_at_disk();
         }
     }
 
@@ -870,7 +891,7 @@ impl OpenFile {
                 self.save_state.set(SaveState::Unsaved);
                 self.save();
             }
-            Found::Known => {}
+            Found::Known | Found::Unreadable => {}
             // It is about to be written there.
             Found::Nothing if is_wanted => {}
             Found::Nothing => {
@@ -954,6 +975,9 @@ impl OpenFile {
         }
         self.bom.set(theirs.bom);
         self.edited_by.take();
+        // An edit of Lemma's that never got there is not what is saved next.
+        self.report_edit(Err(format!("{} changed on disk, so it was not saved.", self.name())));
+        self.unrecorded.take();
         self.saves.borrow_mut().settled(revision);
         self.versions.borrow_mut().push((theirs.hash, revision));
         self.save_state.set(SaveState::Saved);
@@ -1050,7 +1074,8 @@ impl OpenFile {
     /// undone. It stays in the state folder until it is on disk.
     pub fn bring_back(self: &Rc<Self>) {
         let Some(text) = self.never_saved.get_untracked() else { return };
-        let (before, after) = (self.text(), with_line_ends(&text.text, self.line_ending));
+        let before = self.text();
+        let after = brought_into(&before, &text.text, self.line_ending);
         let differences = Differences::between(&before, &after);
         if differences.stretches.is_empty() {
             return self.discard_never_saved();
@@ -1074,7 +1099,7 @@ impl OpenFile {
     }
 }
 
-/// See what is at the path of a file, unless it cannot be read just now.
+/// See what is at the path of a file, unless it is closed or just being moved.
 fn look(on_disk: &Mutex<OnDisk>) -> Option<(ContentHash, Found)> {
     // Held, so that no save of ours is taken for another's.
     let disk = lock(on_disk);
@@ -1085,7 +1110,7 @@ fn look(on_disk: &Mutex<OnDisk>) -> Option<(ContentHash, Found)> {
         Ok(bytes) if ContentHash::of(&bytes) == disk.hash => Found::Known,
         Ok(bytes) => Found::Other(bytes),
         Err(error) if error.kind() == ErrorKind::NotFound => Found::Nothing,
-        Err(_) => return None,
+        Err(_) => Found::Unreadable,
     };
     Some((disk.hash, found))
 }
@@ -1098,7 +1123,9 @@ fn look_until_at_rest(on_disk: &Mutex<OnDisk>) -> Option<(ContentHash, Found)> {
         }
         std::thread::sleep(REST);
         let next = look(on_disk)?;
-        if std::mem::replace(&mut last, next) == last {
+        let is_at_rest = next == last && next.1 != Found::Unreadable;
+        last = next;
+        if is_at_rest {
             break;
         }
     }
@@ -1123,6 +1150,24 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 fn with_line_ends(text: &str, line_ending: &str) -> String {
     let text = text.replace("\r\n", "\n");
     if line_ending == "\n" { text } else { text.replace('\n', line_ending) }
+}
+
+/// A text that is kept, as a document that has `before` now can take it. What is the same
+/// in both stays as it is, however its lines end. The rest gets the line ends of the
+/// document.
+fn brought_into(before: &str, kept: &str, line_ending: &str) -> String {
+    let (mut after, mut done) = (String::with_capacity(kept.len()), 0);
+    for (range, new) in Differences::between(before, kept).stretches {
+        after += &before[done..range.start];
+        after += &with_line_ends(new, line_ending);
+        done = range.end;
+    }
+    after + &before[done..]
+}
+
+/// What is kept, without what a document with this text has already.
+fn unless_there(kept: Unsaved, text: &str, line_ending: &str) -> Option<Unsaved> {
+    kept.unless(&|kept| brought_into(text, kept, line_ending) == text)
 }
 
 /// Write a file that is gone. One that came back meanwhile is replaced only if it is
@@ -1169,6 +1214,12 @@ fn write(
             Err(EditError::State(_)) if files::load(&path).is_ok_and(|file| file.hash == after) => Ok(after),
             Err(EditError::State(_)) => save(),
         }
+    });
+    // Windows also says that there is no file when it does not let this application write one.
+    let is_there = |source: &io::Error| source.kind() == ErrorKind::NotFound && path.try_exists().unwrap_or_default();
+    let written = written.map_err(|error| match error {
+        FileError::Io { path, source } if is_there(&source) => FileError::Io { path, source: io::Error::other(source) },
+        error => error,
     });
     // It is asked about again, unless this is only tried once more.
     let is_answered = |error: &FileError| {
