@@ -246,7 +246,7 @@ impl Engine {
             return Ok(Outcome::Failed(errors));
         };
         let pdf = Arc::new(pages.pdf);
-        let document = PdfDocument::open(pdf.to_vec()).map_err(io::Error::other)?;
+        let document = PdfDocument::open(pdf.clone()).map_err(io::Error::other)?;
         let places: Arc<[Option<usize>]> = places.into();
         let views = pages.sheets.into_iter().enumerate();
         let views = views.map(|(page, sheet)| view(page, sheet, &places)).collect::<Vec<_>>();

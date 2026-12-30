@@ -14,7 +14,7 @@ use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
     InterpreterSettings, SoftMask, interpret_page,
 };
-use hayro::hayro_syntax::{LoadPdfError, Pdf};
+use hayro::hayro_syntax::{LoadPdfError, Pdf, PdfData};
 use hayro::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
@@ -135,7 +135,8 @@ pub struct PdfDocument {
 }
 
 impl PdfDocument {
-    pub fn open(bytes: Vec<u8>) -> Result<Self, PdfError> {
+    /// Bytes that somebody else keeps as well are not copied.
+    pub fn open(bytes: impl Into<PdfData>) -> Result<Self, PdfError> {
         let pdf = Pdf::new(bytes).map_err(|e| match e {
             LoadPdfError::Decryption(reason) => PdfError::Encrypted(format!("{reason:?}")),
             other => PdfError::Load(format!("{other:?}")),
