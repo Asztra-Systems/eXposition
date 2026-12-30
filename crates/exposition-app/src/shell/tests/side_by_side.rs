@@ -8,7 +8,7 @@ use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::text::Document as _;
 use xvc_core::Side;
 
-use super::citing::{old, with_note_open};
+use super::citing::{old, refuse_notes, with_note_open};
 use super::projects::{Desk, desk, patiently};
 use super::strip::{CHAPTER, Named, mixed};
 use super::*;
@@ -106,6 +106,11 @@ impl Desk {
 
     fn is_searching(&self) -> bool {
         self.place_of("Match case, off").is_some()
+    }
+
+    /// Close a tab with its cross.
+    fn close_tab(&mut self, name: &str) {
+        self.click(self.place_of(&format!("Close {name}")).unwrap().center());
     }
 
     /// Have what another program wrote to a file on the disk noticed.
@@ -615,6 +620,35 @@ fn going_to_the_document_beside_and_back_is_no_step_of_the_way() {
         desk.key(NamedKey::ArrowLeft, alt);
         assert_eq!(desk.used(), name);
     }
+}
+
+#[test]
+fn a_paper_that_waits_shows_the_note_that_it_stays_open_for() {
+    let (mut desk, ..) = with_note_open();
+    let _db = refuse_notes(&desk);
+    desk.test.type_in("Not ");
+    for name in ["b.pdf", "c.pdf"] {
+        fs::write(desk.at(name), old()).unwrap();
+        desk.open(&desk.at(name));
+    }
+    desk.split("b.pdf", "c.pdf", Side::Right);
+    desk.split("c.pdf", "b.pdf", Side::Below);
+    assert_eq!(
+        (desk.groups()[0].as_str(), desk.drawn()),
+        ("main.tex [nash.pdf]", vec!["b.pdf".into(), "c.pdf".into()])
+    );
+    desk.close_tab("nash.pdf");
+    assert_eq!(desk.trouble(), "A note on nash.pdf is not saved, so it stays open.");
+    assert!(desk.drawn().contains(&"nash.pdf".into()), "{:?}", desk.drawn());
+    desk.test.type_in("lost");
+    assert!(desk.note("nash.pdf").contains("Not lost"), "{}", desk.note("nash.pdf"));
+    // The same for the question before the window closes.
+    for _ in 0..2 {
+        desk.click(desk.place_of("Show here").unwrap().center());
+    }
+    assert_eq!(desk.drawn(), ["b.pdf", "c.pdf"]);
+    desk.request_close();
+    assert!(!desk.is_closed() && desk.drawn().contains(&"nash.pdf".into()), "{:?}", desk.drawn());
 }
 
 #[test]

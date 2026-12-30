@@ -253,9 +253,10 @@ impl Shell {
                 None => say_for_a_while(self.trouble, reason),
             };
         }
-        let file = losses.files.first().map(|(file, _)| file.number);
-        if let Some(number) = file.or_else(|| Some(losses.notes.first()?.0.number)) {
-            self.panes.show(Some(number));
+        match (losses.files.first(), losses.notes.first()) {
+            (Some((file, _)), _) => self.panes.show(Some(file.number)),
+            (None, Some((paper, _))) => self.panes.show_drawn(paper.number),
+            (None, None) => {}
         }
         let mut question = Question::new(losses.title(&self.sources), text, "Stay");
         if let Some((message, _)) = losses.message.as_ref().filter(|(message, _)| !message.is_empty()) {

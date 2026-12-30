@@ -540,9 +540,8 @@ impl Shell {
             self.panes.open(OpenDocument::Reference(reference.clone()));
             reference
         });
-        self.panes.show(Some(reference.number));
         // Who asks for a paper wants to read it.
-        self.panes.draw(reference.number);
+        self.panes.show_drawn(reference.number);
         // Its pages may have to be laid out first.
         Timer::next_frame(move || reference.focus());
     }
@@ -566,7 +565,7 @@ impl Shell {
             self.trouble.set(Some(reason));
             if let OpenDocument::Reference(paper) = document {
                 // Its note is there to be seen to.
-                self.panes.show(Some(paper.number));
+                self.panes.show_drawn(paper.number);
                 return paper.reader.write_note();
             }
         }

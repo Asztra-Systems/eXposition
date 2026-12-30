@@ -234,6 +234,14 @@ impl Panes {
         });
     }
 
+    /// Bring a PDF into sight, with its pages.
+    pub fn show_drawn(&self, number: u64) {
+        Effect::batch(|| {
+            self.show(Some(number));
+            self.draw(number);
+        });
+    }
+
     /// Put a document in front of the others, whatever lies over them. Without one, or if it was closed meanwhile, it
     /// is the main document, and where there is none, another file.
     pub fn bring_forward(&self, number: Option<u64>) {
