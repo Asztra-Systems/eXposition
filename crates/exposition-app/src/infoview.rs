@@ -1,10 +1,10 @@
 //! InfoView: the goals of the proof at the caret, those of a place that was pinned, and
 //! what Lean says about the file.
 //!
-//! The first follows the researcher's caret in the file in front and nothing else. The
-//! second stays with the place it was put on, wherever the caret goes. Each asks for
-//! itself. An answer is shown only if it is the one waited for, so one about an earlier
-//! place, text or session never gets here.
+//! The first follows the researcher's caret in the Lean file that was used last of those
+//! that can be seen. The second stays with the place it was put on, wherever the caret
+//! goes. Each asks for itself. An answer is shown only if it is the one waited for, so one
+//! about an earlier place, text or session never gets here.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;

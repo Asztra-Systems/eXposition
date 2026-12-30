@@ -144,7 +144,7 @@ Checked with generated papers: 90 pages of text; 100 pages with 400 displayed fo
 
 ### Writing LaTeX
 
-Checked with TexLab 5.26.0, with the two small papers of the assignment (five and three files) and, for speed, with a generated one of 41 files and 1,000 theorems. "Driven" was the real window with the real TexLab.
+Checked with TexLab 5.26.0, with two small papers (five and three files) and, for speed, with a generated one of 41 files and 1,000 theorems. "Driven" was the real window with the real TexLab.
 
 | Capability | Checked by |
 |---|---|
@@ -745,7 +745,8 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Lean runs code from the project and its packages with your permissions as soon as a file is opened. Open only projects you trust.
 
 **Interface**
-- Settings are the theme and the text size. The theme does not follow Windows.
+- Settings are the theme, the text size and whether a paper may be looked up. The theme does not follow Windows.
+- The window is drawn with OpenGL where the driver can do that. If your driver shows something wrong, set the variable `WGPU_BACKEND` to `vulkan` before you start eXposition. It then takes more memory.
 - Files are moved with the menu, not by dragging, and one at a time. There is no undo for it, but deleted files can be restored from the Recycle Bin.
 - After a project was moved and found again with **Locate…**, its tabs come back where they were, but which parts of the window are shown, and the place on the pages, start anew.
 - Open Lean files are not opened again with a project.

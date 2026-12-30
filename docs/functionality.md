@@ -124,6 +124,7 @@ They lie over the tabs until you close them with the cross, Escape or Ctrl+,.
 
 - **Theme:** dark or light. The typeset pages and other PDFs keep their own colours.
 - **Text size:** 10 to 24, for LaTeX, Typst, Lean and the conversation with Lemma. Zoom of the pages is separate.
+- **Research:** whether **Look up** may ask Crossref, DataCite and arXiv. See [Add a paper to the bibliography](#add-a-paper-to-the-bibliography).
 
 A change shows at once and is kept without a button. The caret, the selection and the undo history stay.
 
@@ -424,7 +425,7 @@ A PDF that is not your paper is only read. Nothing is written to it or beside it
 | Ctrl+C | Copy the selected text |
 | Escape | Put away what is in front: a menu, the search, full screen, the selection |
 
-These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the paper that you worked with last in the tabs. While you type in the source or to Lemma, all keys belong to the text, and Ctrl+F finds in the source.
+These keys belong to the pages that were clicked last. After a click elsewhere, Ctrl+F, F3 and F11 still reach the PDF that you work with in the tabs, or else the typeset paper. While you type in the source or to Lemma, all keys belong to the text, and Ctrl+F finds in the source.
 
 - **Rest the pointer on a link** to see where it leads: the theorem, the equation or the entry of the bibliography, drawn from the page itself, with the number of that page. You stay where you are. The pointer can go into the preview, and **Go there** follows the link, as a click on it does. A link that names only a page shows the whole page.
 - **Without the mouse**, Ctrl+L shows this for the first link in view. Ctrl+L again, Tab or the arrow keys go to the next, Shift+Tab to the one before, Enter follows the link and Escape puts the preview away.
@@ -461,7 +462,7 @@ All of them are in the menu of a right-click too.
 
 - **The first time**, you choose the PDF. The file stays where it is and is not changed. Nothing is guessed from a printed number such as [7], and nothing is looked for on your disk.
 - If a citation names several works, you are asked which one. If a key is in no bibliography of the paper, or is there twice, the window says so.
-- **Return to writing**, the bent arrow beside the paper, brings back the file, the caret, the selection and the place of the text in the window in one step, however far you read. Alt+Right goes to the paper again, and Alt+Left goes one step at a time. With the text and the paper [beside each other](#beside-each-other), a click into the one and back into the other is no such step.
+- **Return to writing**, the bent arrow at the right end of its row of tabs, brings back the file, the caret, the selection and the place of the text in the window in one step, however far you read. Alt+Right goes to the paper again, and Alt+Left goes one step at a time. With the text and the paper [beside each other](#beside-each-other), a click into the one and back into the other is no such step.
 - If the entry stands for another work than when it was linked, you are asked whether the PDF is still the right one.
 - If the PDF is gone, you are asked where it is now. A file with other contents is only taken if you say that it is another version.
 
@@ -560,7 +561,7 @@ Before it starts, the project is checked: the Lean version it names is installed
 - Below them are Lean's messages about the whole file, with those at the caret highlighted. Clicking the line number of one goes to its place.
 - It tells apart that Lean is starting, that it is still checking, that there is no goal at this position, that no goals remain, and that Lean is unavailable. An answer that belongs to an older text or another place is dropped.
 - Its text can be selected and copied, and the button at the top copies the goals.
-- It can be closed, or moved beside the source. It stays that way until you change it or close the window.
+- It can be closed, or moved beside the source. That is remembered for each paper.
 
 ### Look into a goal
 

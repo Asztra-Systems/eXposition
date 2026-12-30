@@ -221,7 +221,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 | `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
 | `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
 | `xvc-base`, in the repository beside this one | What this program shares with Xvibecode and needs no window: a file is replaced whole, and never by a program that has not seen what is in it. What is deleted can be restored from the Recycle Bin, or it stays. Compilers and language servers end with the program that started them. |
-| `xvc-core`, also there | What both windows have in common, on Floem: how the window starts and which way to the graphics card it takes. |
+| `xvc-core`, also there | What both windows have in common, on Floem: how the window starts and which way to the graphics card it takes, its edges and its three buttons, the colours, the font and the icons that both draw, buttons, menus and the grips between parts, and the tabs with their places beside each other. It knows nothing of papers. |
 | `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 380 crates are not built or linked with them. |
 
 ```
@@ -229,6 +229,8 @@ cargo check --workspace --all-targets
 cargo build -p exposition-typst
 cargo test --workspace
 ```
+
+The two shared crates have their tests in the repository beside this one. If you change them, run `cargo test` there as well.
 
 The tests that compile a paper need `pdflatex`, and those with a bibliography latexmk, BibTeX and Biber. On a machine without LaTeX they pass without checking anything. Those for Typst fail if `exposition-typst` was not built, since `cargo test` does not build it for them. The test `prerequisites` prints what was found and what is therefore not checked, and fails if `exposition-typst` is missing or older than its source. Look at its lines before you trust a run. The test against a real Lean server passes without checking anything unless `EXPOSITION_LEAN_PROJECT` names a project that is ready and has Mathlib. It works on a file that it never writes to disk:
 
@@ -247,4 +249,4 @@ Tests also keep to a folder that may be thrown away. A desktop built with `autom
 
 ## Third-party material
 
-The interface font is IBM Plex Sans under another name (SIL Open Font License 1.1). Icons come from Lucide (ISC) and Material Icon Theme (MIT). The licence texts are beside the files in `crates/exposition-app/assets`.
+The interface font is IBM Plex Sans under another name (SIL Open Font License 1.1). It is in `crates/xvc-core/assets` of the repository beside this one, with some of the icons. Icons come from Lucide (ISC) and Material Icon Theme (MIT). The licence texts are beside the files, there and in `crates/exposition-app/assets`. The two shared crates are under the Apache License 2.0.

@@ -27,7 +27,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
-# What it shares with Xvibecode: how files are moved, and how the window starts.
+# What it shares with Xvibecode: how files are saved and moved, how the window starts and looks, its controls and its
+# tabs.
 xvc-base.workspace = true
 xvc-core.workspace = true
 floem_mcp = { workspace = true, optional = true }
