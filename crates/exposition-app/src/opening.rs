@@ -299,10 +299,11 @@ impl Shell {
         let (state, sources) = (self.state.clone(), self.sources.clone());
         let session = Session::open(state, source.clone(), sources, self.panes, self.desk.clone(), &self.lean);
         manuscript::follow(self, &session);
-        let (shell, asked) = (self.clone(), session.conversation.quit_asked);
+        // The paper has a scope of its own, which can outlive the window.
+        let (shell, asked) = (Rc::downgrade(self), session.conversation.quit_asked);
         session.paper.scope.create_effect(move |before: Option<()>| {
             asked.track();
-            if before.is_some() {
+            if let (Some(()), Some(shell)) = (before, shell.upgrade()) {
                 Effect::untrack(|| shell.quit());
             }
         });

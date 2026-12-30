@@ -519,3 +519,19 @@ fn quitting_saves_what_was_typed_while_lemma_ended() {
     desk.waits_for_the_end();
     assert_eq!(desk.read(CHAPTER).unwrap(), "Mine. A closed proof.\n");
 }
+
+#[test]
+fn nothing_of_a_window_outlives_it() {
+    let mut desk = book();
+    desk.make(&[("Book/One.lean", "-- One.\n")]);
+    fs::write(desk.at("Book/nash.pdf"), super::citing::old()).unwrap();
+    for name in ["One.lean", "nash.pdf"] {
+        desk.open(&desk.at("Book").join(name));
+    }
+    desk.test.control(",");
+    let Test { window, shell, folder, .. } = desk.test;
+    let left = Rc::downgrade(&shell);
+    drop((window, shell));
+    assert_eq!(left.strong_count(), 0);
+    drop(folder);
+}
