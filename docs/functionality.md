@@ -85,7 +85,7 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Tabs** can be pulled to another place in their row, to another row, or to a side of what is shown, and keep their place when the file gets another name. Press Escape while you hold one, and it stays where it was and you go on typing where you were. A right-click on a tab opens a menu that does the same. The cross on a tab, or the middle mouse button, closes it, and you go on typing where you were. If that was in this document, you go on in the one that comes up. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row. A name that is longer than the row is shortened.
 
-**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. In a small window the list of files gives way first. The widths you chose come back when there is room again.
+**Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. Typing goes on where it was. A text keeps the line at its top, however wide it gets, and moves only if the caret would go out of sight. At the first width it is where it was. In a small window the list of files gives way first. The widths you chose come back when there is room again.
 
 **InfoView** is about the Lean file that you used last of those that can be seen. It stays while you read a paper beside it. It is below the source when the typeset paper is shown beside it, and to the right when a Lean file was opened alone. The button in its header moves it. Without room beside the source it is below.
 

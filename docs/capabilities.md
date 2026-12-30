@@ -37,6 +37,7 @@ What works in the prototype, how it was checked, and what has not been tried. Fo
 | One undo for what was typed in one place, also in the paper's source | Test, driven |
 | Keep caret and scroll position of an editor that is out of sight | Driven |
 | Leave the text of the source where it is while typing, however far down in a long paper | Test, driven |
+| Keep the line at the top of a source, and the caret in sight, when its place gets wider, narrower, higher or lower, also behind another tab, and go back to the same picture with the first size | Test |
 
 ### Projects and files
 

@@ -26,6 +26,7 @@ mod side_by_side;
 mod strip;
 mod typesetting;
 mod typst;
+mod widths;
 
 const PAPER: &str = "\\documentclass{article}\n\\begin{document}\nFirst passage.\n\nSecond passage.\n\\end{document}\n";
 

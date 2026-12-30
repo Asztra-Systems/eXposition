@@ -155,7 +155,7 @@ impl LeanView {
         })
     }
 
-    fn editor(&self) -> Option<Editor> {
+    pub fn editor(&self) -> Option<Editor> {
         self.editor.borrow().clone().filter(is_there)
     }
 

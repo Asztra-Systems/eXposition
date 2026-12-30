@@ -303,14 +303,17 @@ fn bring_soon(editor: Editor, passage: Range<usize>, checks: u32, patience: u32)
     }
 }
 
-/// The place an editor is scrolled to, kept while the editor is out of sight and
-/// while its text changes. Without a size it wraps its lines anew, and an edit
-/// makes it forget the wrapping of every line, so the text would move under the
+/// The place an editor is scrolled to, kept while the editor is out of sight, while its text
+/// changes and while it gets another size. An edit and another width make it forget the wrapping
+/// of every line, and without a size it wraps them all anew, so the text would move under the
 /// eyes of who writes.
 #[derive(Default)]
 pub struct Place {
-    /// Where the first line in view starts, and how much of it is above.
+    /// Where the first line in view starts, and how much of it is above. Another size leaves this
+    /// as it is, so the view is where it was once the size is, too.
     top: Cell<Option<(usize, f64)>>,
+    /// The size when somebody last scrolled or moved the caret, and whether the caret was in view.
+    seen: Cell<Option<(Size, bool)>>,
     returning: Cell<bool>,
     /// Its room went while it was in sight, as in a window that is minimized.
     is_squeezed: Cell<bool>,
@@ -329,6 +332,7 @@ impl Place {
 
     pub fn start_at(&self, left: Left) {
         self.top.set(Some((left.top, left.above)));
+        self.seen.set(None);
         self.is_given.set(true);
         // Until then nothing else is noted.
         self.returning.set(true);
@@ -346,26 +350,39 @@ impl Place {
                 Effect::untrack(|| place.stay(&edited, 1));
             }
         });
-        // Before the next one, which would note where Floem has scrolled to meanwhile.
-        let (place, sized) = (self.clone(), editor.clone());
-        Effect::new(move |before: Option<bool>| {
-            let has_room = sized.viewport.get().width() > NARROW;
-            if !has_room {
-                place.is_squeezed.set(place.is_squeezed.get() || (before == Some(true) && shown.get_untracked()));
-            } else if place.is_squeezed.take() && shown.get_untracked() {
-                place.returning.set(true);
-                Effect::untrack(|| place.go_back(&sized, 8));
+        // For how many frames to go back.
+        let resized = RwSignal::new(0);
+        let (place, moved) = (self.clone(), editor.clone());
+        Effect::new(move |before: Option<Size>| {
+            let (view, is_shown) = (moved.viewport.get(), shown.get_untracked());
+            let had_room = before.is_some_and(|before| before.width > NARROW);
+            if view.width() <= NARROW {
+                place.is_squeezed.set(place.is_squeezed.get() || (had_room && is_shown));
+            } else if is_shown {
+                let returns = place.is_squeezed.take() || had_room || place.returning.get();
+                if returns && before != Some(view.size()) {
+                    place.returning.set(true);
+                    resized.set(if had_room { 1 } else { 8 });
+                } else if !place.returning.get() {
+                    Effect::untrack(|| place.note(&moved));
+                }
             }
-            has_room
+            view.size()
         });
-        let (place, noted) = (self.clone(), editor.clone());
+        // On its own, since Floem may hear of the size after the one before, and wraps the lines when it does.
+        let (place, wrapped) = (self.clone(), editor.clone());
         Effect::new(move |_| {
-            let view = noted.viewport.get();
-            if shown.get_untracked() && !place.returning.get() && view.width() > NARROW {
-                let row = f64::from(noted.line_height(0));
-                let line = (view.y0 / row).floor();
-                let offset = Effect::untrack(|| noted.offset_of_vline(VLine(line as usize)));
-                place.top.set(Some((offset, view.y0 - line * row)));
+            let frames = resized.get();
+            if frames > 0 {
+                Effect::untrack(|| place.go_back(&wrapped, frames));
+            }
+        });
+        let (place, followed) = (self.clone(), editor.clone());
+        Effect::new(move |_| {
+            followed.cursor.track();
+            if shown.get_untracked() && !place.returning.get() {
+                place.seen.set(None);
+                Effect::untrack(|| place.look(&followed));
             }
         });
         let place = self.clone();
@@ -378,6 +395,25 @@ impl Place {
             }
             now
         });
+    }
+
+    /// Note what is in view.
+    fn note(&self, editor: &Editor) {
+        let (view, row) = (editor.viewport.get_untracked(), f64::from(editor.line_height(0)));
+        let line = (view.y0 / row).floor();
+        self.top.set(Some((editor.offset_of_vline(VLine(line as usize)), view.y0 - line * row)));
+        self.seen.set(None);
+        self.look(editor);
+    }
+
+    /// Note whether the caret is in view, unless what is known of it is about another size.
+    fn look(&self, editor: &Editor) {
+        let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
+        if self.seen.get().is_none_or(|(size, _)| size == view.size()) {
+            let line = editor.vline_of_offset(caret.offset(), caret.affinity()).get() as f64;
+            let middle = (line + 0.5) * f64::from(editor.line_height(0));
+            self.seen.set(Some((view.size(), view.y0 < middle && middle < view.y1)));
+        }
     }
 
     /// Something else decides where to scroll now.
@@ -421,7 +457,6 @@ impl Place {
     /// Keep the first line in view where it is after an edit, or move only as
     /// far as the caret needs.
     fn stay(self: &Rc<Self>, editor: &Editor, frames: u32) {
-        const FAR: usize = 200;
         let returning = self.returning.get() && is_there(editor);
         let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.returning.set(false) };
         let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
@@ -443,7 +478,9 @@ impl Place {
         let target = target.max(at + 2.0 * row - view.height()).min(at - row).max(0.0);
         editor.scroll_to.set(Some(Vec2::new(0.0, target)));
         if frames == 0 {
-            return self.returning.set(false);
+            self.returning.set(false);
+            self.seen.set(None);
+            return self.look(editor);
         }
         let (place, editor) = (self.clone(), editor.clone());
         Timer::next_frame(move || place.stay(&editor, frames - 1));
@@ -452,21 +489,43 @@ impl Place {
     /// The size comes back within a few frames, and the wrapping with it.
     pub fn go_back(self: &Rc<Self>, editor: &Editor, frames: u32) {
         let returning = self.returning.get() && is_there(editor);
-        let (Some((offset, above)), true) = (self.top.get(), returning) else { return self.returning.set(false) };
-        let view = editor.viewport.get_untracked();
-        if view.width() > NARROW {
-            let offset = offset.min(editor.text().len());
-            let line = editor.vline_of_offset(offset, CursorAffinity::Forward).get();
-            let target = line as f64 * f64::from(editor.line_height(0)) + above;
-            if (view.y0 - target).abs() > 0.5 {
-                editor.scroll_to.set(Some(Vec2::new(0.0, target)));
-            }
+        let (Some(top), true) = (self.top.get(), returning) else { return self.returning.set(false) };
+        if editor.viewport.with_untracked(Rect::width) > NARROW {
+            editor.scroll_to.set(Some(Vec2::new(0.0, self.now_at(editor, top))));
         }
         if frames == 0 {
-            return self.returning.set(false);
+            self.returning.set(false);
+            return self.look(editor);
         }
         let (place, editor) = (self.clone(), editor.clone());
         Timer::next_frame(move || place.go_back(&editor, frames - 1));
+    }
+
+    /// How far down the first line in view is now. At another size a caret that was in view stays there.
+    fn now_at(&self, editor: &Editor, (offset, above): (usize, f64)) -> f64 {
+        let (view, caret) = (editor.viewport.get_untracked(), editor.cursor.get_untracked());
+        let row = f64::from(editor.line_height(0));
+        let offset = offset.min(editor.text().len());
+        let (first, last) = (editor.line_of_offset(offset), editor.line_of_offset(caret.offset()));
+        let wrap = |from: usize, to: usize| {
+            if from.abs_diff(to) <= FAR {
+                (from.min(to)..=from.max(to)).for_each(|line| _ = editor.text_layout(line));
+            }
+        };
+        // Floem still wraps the lines where it is scrolled to now, and the line of a caret when it paints that. As
+        // far as they are above the view, they would move the text later, or away from its numbers.
+        caret.regions_iter().map(|(_, end, _)| editor.line_of_offset(end)).for_each(|line| wrap(line, line));
+        wrap(first, first);
+        let now = editor.line_of_offset(editor.offset_of_vline(VLine((view.y0 / row) as usize)));
+        wrap(now.min(first), first);
+        let was_seen = self.seen.get().is_some_and(|(size, was_seen)| was_seen && size != view.size());
+        let was_seen = was_seen && first.abs_diff(last) <= FAR;
+        if was_seen {
+            wrap(first, last);
+        }
+        let top = |offset, affinity| editor.vline_of_offset(offset, affinity).get() as f64 * row;
+        let (top, at) = (top(offset, CursorAffinity::Forward) + above, top(caret.offset(), caret.affinity()));
+        if was_seen { top.max(at + row - view.height()).min(at) } else { top }
     }
 }
 
@@ -485,6 +544,9 @@ pub fn follow_settings(editor: &Editor, place: &Rc<Place>, style: impl Fn() -> R
 
 /// No editor in view is as narrow as this.
 const NARROW: f64 = 40.0;
+
+/// Between lines so many apart, nothing is wrapped to know where they are.
+const FAR: usize = 200;
 
 /// `shown` tells whether the source is in sight.
 pub fn view(shell: &Rc<Shell>, source: Rc<SourceView>, shown: Memo<bool>) -> impl IntoView + use<> {
