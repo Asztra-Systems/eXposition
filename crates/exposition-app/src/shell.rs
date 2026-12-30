@@ -231,7 +231,12 @@ impl Shell {
             let has_list = shell.shows(Region::Files);
             // The window got narrower. What is typed now must not go to a list that nobody sees.
             if before == Some(true) && !has_list && shell.region() == Some(Region::Files) {
-                shell.keep_keyboard();
+                if shell.is_covered() {
+                    // What lies over the window keeps the keyboard, and then gives it to what can be seen.
+                    shell.keyboard.before_menu.take();
+                } else {
+                    shell.keep_keyboard();
+                }
             }
             has_list
         });
@@ -434,6 +439,11 @@ impl Shell {
     }
 
     fn focus_now(&self, region: Region) {
+        let region = match region {
+            // It may have gone while something was asked about it.
+            Region::Files if !self.shows(region) => self.main_region(),
+            region => region,
+        };
         let stop = |view: Option<ViewId>| {
             if let Some(view) = view {
                 view.request_focus();

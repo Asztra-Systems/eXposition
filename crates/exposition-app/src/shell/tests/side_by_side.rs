@@ -70,6 +70,15 @@ impl Desk {
         self.drop(to);
     }
 
+    fn resize(&mut self, width: f64, height: f64) {
+        self.test.window.set_size(width, height);
+        self.test.settle();
+    }
+
+    fn has_list(&self) -> bool {
+        Effect::untrack(|| self.test.shell.shows(Region::Files))
+    }
+
     /// Whether a document has the least room that it needs.
     fn has_room(&self, name: &str) -> bool {
         let pane = self.pane(name);
@@ -401,7 +410,6 @@ fn no_document_gets_less_room_than_it_needs_while_the_window_has_it() {
     let mut desk = beside();
     let shell = desk.test.shell.clone();
     let columns = |desk: &Desk| Effect::untrack(|| desk.test.shell.columns());
-    let has_list = |desk: &Desk| Effect::untrack(|| desk.test.shell.shows(Region::Files));
     desk.test.control("m");
     // The border of the pages, and then that of the list.
     let work = desk.pane("proof.tex").union(desk.pane("nash.pdf"));
@@ -413,10 +421,9 @@ fn no_document_gets_less_room_than_it_needs_while_the_window_has_it() {
     assert!(desk.has_room("proof.tex") && desk.has_room("nash.pdf"), "{:?}", columns(&desk));
     // In a narrow window the list goes first, and then the pages get narrower.
     let (before, chosen) = (columns(&desk), shell.panes.layout.get_untracked());
-    desk.test.window.set_size(980.0, 620.0);
-    desk.test.settle();
+    desk.resize(980.0, 620.0);
     assert!(desk.has_room("proof.tex") && desk.has_room("nash.pdf"), "{:?}", columns(&desk));
-    assert!(!has_list(&desk) && columns(&desk).pages >= 360.0);
+    assert!(!desk.has_list() && columns(&desk).pages >= 360.0);
     // Its key says why, and the next region is another one.
     desk.test.control("b");
     assert!(desk.trouble().contains("no room for the list of files"), "{}", desk.trouble());
@@ -424,14 +431,12 @@ fn no_document_gets_less_room_than_it_needs_while_the_window_has_it() {
     desk.key(NamedKey::F6, Modifiers::SHIFT);
     assert_eq!(desk.test.shell.region(), Some(Region::Pages));
     // Three of them share what there is.
-    desk.test.window.set_size(1440.0, 900.0);
-    desk.test.settle();
+    desk.resize(1440.0, 900.0);
     assert_eq!((columns(&desk), shell.panes.layout.get_untracked()), (before, chosen));
     desk.test.control("m");
     desk.split("One.lean", "proof.tex", Side::Left);
     desk.test.control("m");
-    desk.test.window.set_size(980.0, 620.0);
-    desk.test.settle();
+    desk.resize(980.0, 620.0);
     let widths = ["One.lean", "proof.tex", "nash.pdf"].map(|name| desk.pane(name).width());
     assert!(widths.iter().all(|width| (190.0..240.0).contains(width)), "{widths:?}");
     assert_eq!(columns(&desk).pages, 360.0);
@@ -444,19 +449,61 @@ fn a_list_that_has_no_room_gets_nothing_that_is_typed() {
     desk.press_in("proof.tex");
     desk.test.focus(Region::Files);
     // A window that is minimized has room for nothing, and takes nothing away.
-    desk.test.window.set_size(0.0, 0.0);
-    desk.test.settle();
-    desk.test.window.set_size(1440.0, 900.0);
-    desk.test.settle();
+    desk.resize(0.0, 0.0);
+    desk.resize(1440.0, 900.0);
     assert_eq!(desk.test.shell.region(), Some(Region::Files));
-    desk.test.window.set_size(980.0, 620.0);
-    desk.test.settle();
+    desk.resize(980.0, 620.0);
     assert_eq!(desk.test.shell.region(), Some(Region::Tabs));
     desk.test.type_in("Typed. ");
     assert!(desk.text_of(CHAPTER).contains("Typed. "), "{}", desk.text_of(CHAPTER));
     desk.test.shell.new_file();
     desk.test.settle();
     assert!(desk.test.shell.tree.naming.with_untracked(Option::is_none), "nobody would see the name");
+}
+
+#[test]
+fn what_lies_over_the_window_keeps_the_keyboard_when_the_list_goes() {
+    let mut desk = beside();
+    desk.test.control("m");
+    desk.press_in("proof.tex");
+    let before = desk.text_of(CHAPTER);
+    let ways: [fn(&mut Desk); 4] = [
+        |desk| {
+            desk.test.shell.tree.cursor.set(Some(desk.at("Book/notes.md")));
+            desk.test.press(NamedKey::Delete);
+            assert!(desk.place_of("Cancel").is_some());
+        },
+        |desk| desk.test.control("p"),
+        |desk| desk.click_with(PointerButton::Secondary, Point::new(60.0, 600.0)),
+        |desk| desk.click_with(PointerButton::Secondary, desk.tab("nash.pdf")),
+    ];
+    for (way, bring_up) in ways.into_iter().enumerate() {
+        desk.resize(1440.0, 900.0);
+        desk.test.focus(Region::Files);
+        bring_up(&mut desk);
+        desk.resize(980.0, 620.0);
+        assert!(!desk.has_list() && desk.test.shell.is_covered(), "{way}");
+        desk.test.type_in("note");
+        assert_eq!(desk.text_of(CHAPTER), before, "{way}: typed below what is asked");
+        // What had it before is not seen any more, so the text gets it.
+        desk.test.press(NamedKey::Escape);
+        assert!(!desk.test.shell.is_covered(), "{way}");
+        desk.test.type_in("Typed. ");
+        assert_ne!(desk.text_of(CHAPTER), before, "{way}: typed for nothing");
+        desk.test.control("z");
+        assert_eq!(desk.text_of(CHAPTER), before, "{way}");
+    }
+    // Something that ends in the list does so in the text.
+    desk.resize(1440.0, 900.0);
+    desk.test.focus(Region::Files);
+    desk.test.shell.begin_move(&desk.at("Book/notes.md"));
+    desk.test.settle();
+    desk.resize(980.0, 620.0);
+    desk.test.type_in("closed");
+    desk.test.press(NamedKey::Enter);
+    assert!(desk.read("Book/closed/notes.md").is_some(), "{}", desk.trouble());
+    desk.test.type_in("Typed. ");
+    assert_ne!(desk.text_of(CHAPTER), before);
 }
 
 #[test]
