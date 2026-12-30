@@ -69,7 +69,12 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Show the final text of every chapter after twelve quick edits in three of them | Driven |
 | Open a project of several files again from the icon, with its tabs, page and conversation, and compile nothing | Driven |
 | Show links to other folders without entering or changing them | Test, driven |
-| Notice that another program changed an open file when the window is used again, and ask | Test, driven |
+| Follow what another program writes into an open file when the window is used again, without writing anything, with the caret and the view at their text; ask if something in it is not saved | Test; the question also driven |
+| The same for an open Lean file, and for a file whose lines end otherwise afterwards | Test |
+| Say that an open file is gone, write it again only when told to, and never over one that came back | Test |
+| Keep your text against a version that is no UTF-8 | Test |
+| Try a save again that failed, without a word from you | Test |
+| Keep text that cannot be saved, and offer it when the file is opened again | Test |
 | Find files by name and path | Test, driven |
 | Come back to the same tabs, caret, folders, layout and page, without compiling again | Test, driven |
 | Keep two projects apart; ask before a message to Lemma is left behind | Test, driven |
@@ -594,7 +599,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - It works on the main document only. A passage of a chapter cannot be sent to it.
 - It needs the window for a goal, because Lean belongs to the window.
 - One request at a time, and one conversation for each paper. A conversation cannot be cleared from the window.
-- Text that was not saved before a crash is lost: at most what was typed since the last save, about two seconds.
+- What was typed right before a crash is lost: at most what came since the last save, about two seconds. Text that could not be saved is kept as often, and lost to the same extent.
 - If the window hangs without ending, Lemma waits for it. It does not edit the file behind it.
 - Lemma's icon may be hidden behind the **^** arrow of the taskbar. Windows decides that.
 - The connection between the two programs is open to your Windows account only. Another program that runs under your account could use it to send the two scripted prompts, stop a request or quit. It cannot make Lemma run a command or write text of its choice.
@@ -625,6 +630,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - A file that LaTeX only asks about, as with `\InputIfFileExists`, and that is made later, is not noticed until the next build. F5 helps.
 - Files over 4 MB, such as figures, count as unchanged when their size and time are.
 - What another program changes is noticed when you come back to the window, not while you are away.
+- Text that was never saved is offered when its file is opened. If the file was deleted, or was renamed while it was closed, nothing offers it. It stays in the folder `unsaved` of the data folder.
 - With a bibliography or an index, each build goes through latexmk, which adds about 0.2 s.
 - Settings for latexmk and Biber in the folder of a paper are not read, since they can run programs. Papers that need them, or shell escape, as `minted` does, do not compile here.
 - latexmk refuses a main document with `$`, `%` or `~` in its name. Such a paper is compiled without its bibliography.
@@ -655,7 +661,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 
 **Version history**
 - It is on this computer only and is no backup.
-- What was typed and not yet saved is in no version. Autosave writes about every two seconds at the latest while you type.
+- What was typed and not yet saved is in no version. Autosave writes about every two seconds at the latest while you type. Text that cannot be saved is kept, but only the latest, until it is saved or discarded.
 - What another program did is known only when eXposition looks: several of its changes may be one version, and what it changed and changed back is not seen.
 - Of figures over 8 MB, sources over 16 MB, and figures and data beyond 128 MB in one version, only the names are kept. Of a project, 20,000 files are looked at.
 - Pages of a version are typeset by the LaTeX of today and can differ from those of that day, unless they were preserved. This needs a data folder whose path has only ASCII letters, with pdfLaTeX and XeLaTeX of TeX Live.

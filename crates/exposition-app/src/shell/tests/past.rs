@@ -12,7 +12,6 @@ use floem::views::editor::text::Document;
 
 use super::projects::{Desk, desk};
 use super::*;
-use crate::file::SaveState;
 use crate::over::Over;
 use crate::past::{Past, Sight, Standing};
 use crate::restoring::Phase;
@@ -213,9 +212,6 @@ fn a_file_with_other_line_endings_is_opened_anew() {
     // Another program changed all the lines of the main document.
     fs::write(desk.at("Book/main.tex"), MAIN.replace("open/proof", "open/proof.tex")).unwrap();
     shell.look_again();
-    let file = desk.test.session().source.file.clone();
-    desk.until("it is told", |_| file.save_state.get_untracked() == SaveState::ChangedOnDisk);
-    file.resolve_disk_change(true);
     desk.until("the window has it", |desk| desk.test.text().contains("proof.tex}"));
     let open = desk.at(OPEN);
     desk.open(&open);

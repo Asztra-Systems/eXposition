@@ -268,14 +268,13 @@ impl Shell {
         self.ask(question.or(label, move |shell| shell.go(way.clone(), &losses)));
     }
 
-    /// What was given up goes now. Whatever a file has to know of that, it is told here, before it is closed. One that
-    /// is `kept` goes on in the next project as it is.
+    /// What was given up goes now, and is not offered again when the file is opened. One that is `kept` goes on in the
+    /// next project as it is.
     pub fn discard(&self, kept: Option<&Rc<SourceView>>) {
         let is_kept = |file: &Rc<OpenFile>| kept.is_some_and(|kept| Rc::ptr_eq(&kept.file, file));
         for (file, _) in self.given_up.take().files.iter().filter(|(file, _)| !is_kept(file)) {
             trace("discarded", &file.document_id);
-            #[cfg(test)]
-            self.discarded.borrow_mut().push(file.path());
+            file.forget_unsaved();
         }
     }
 
@@ -289,6 +288,8 @@ impl Shell {
     /// End what goes with the window.
     pub(super) fn wind_up(&self) {
         self.discard(None);
+        // One may just try again to save, and would tell a window that is gone.
+        self.sources.list.with_untracked(|list| list.iter().for_each(|source| source.file.close()));
         self.end_stretch();
         self.lean.stop();
         self.retire_servers();

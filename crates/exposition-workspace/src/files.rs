@@ -194,6 +194,11 @@ impl SaveTracker {
         self.saved == self.current && !self.is_replaced
     }
 
+    /// Whether all is on disk and nothing is being written.
+    pub fn is_at_rest(&self) -> bool {
+        self.is_saved() && self.writing.is_none()
+    }
+
     pub fn saved_revision(&self) -> u64 {
         self.saved
     }
@@ -297,8 +302,10 @@ mod tests {
         saves.replaced();
         assert!(!saves.is_saved());
         assert_eq!(saves.begin(), Some(0));
+        saves.settled(0);
+        assert!(saves.is_saved() && !saves.is_at_rest(), "one still runs");
         assert!(!saves.finished(0, true));
-        assert!(saves.is_saved());
+        assert!(saves.is_at_rest());
     }
 
     #[test]

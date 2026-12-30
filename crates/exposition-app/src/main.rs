@@ -10,6 +10,7 @@ mod bubble;
 mod citing;
 mod conversation;
 mod demo;
+mod differences;
 mod explorer;
 mod file;
 mod finder;

@@ -112,8 +112,17 @@ impl Desk {
 
     /// The same, with something done to the folder of the state before.
     fn again_after(self, meanwhile: impl FnOnce(&Path)) -> Self {
+        assert!(self.test.shell.may_close());
+        self.anew(meanwhile)
+    }
+
+    /// The same, although not everything was saved and nobody was asked.
+    pub fn after_a_crash(self) -> Self {
+        self.anew(|_| ())
+    }
+
+    fn anew(self, meanwhile: impl FnOnce(&Path)) -> Self {
         let Test { window: open, shell, folder, .. } = self.test;
-        assert!(shell.may_close());
         shell.sources.close_all_but(None);
         let state = shell.state.clone();
         drop((open, shell));
@@ -226,22 +235,26 @@ fn an_open_chapter_moves_with_its_text_and_leaves_nothing_behind() {
 }
 
 #[test]
-fn what_another_program_wrote_is_asked_about_before_anything_is_typed() {
+fn what_another_program_wrote_is_asked_about_where_something_was_typed() {
     let mut desk = desk();
     let book = desk.book("Book");
     desk.open(&book);
     desk.open(&book.join("open/proof.tex"));
     let shell = desk.test.shell.clone();
     let state = |path: &str| shell.sources.find(&book.join(path)).unwrap().file.save_state.get_untracked();
+    let file = |path: &str| shell.sources.find(&book.join(path)).unwrap().file.clone();
     let theirs = MAIN.replace("closed", "open");
     fs::write(book.join("main.tex"), &theirs).unwrap();
     fs::write(book.join("open/proof.tex"), "Theirs.\n").unwrap();
+    for path in ["main.tex", "open/proof.tex"] {
+        file(path).write_in(&[(0..0, "% Mine.\n".into())]);
+    }
     shell.look_again();
     desk.until("both are noticed", |_| {
         state("main.tex") == SaveState::ChangedOnDisk && state("open/proof.tex") == SaveState::ChangedOnDisk
     });
-    let file = |path: &str| shell.sources.find(&book.join(path)).unwrap().file.clone();
-    assert_eq!(file("open/proof.tex").text(), "An open proof.\n", "nothing is replaced without a word");
+    let mine = "% Mine.\nAn open proof.\n";
+    assert_eq!(file("open/proof.tex").text(), mine, "nothing is replaced without a word");
     file("main.tex").resolve_disk_change(true);
     file("open/proof.tex").resolve_disk_change(false);
     desk.until("both are settled", |_| {
@@ -249,7 +262,7 @@ fn what_another_program_wrote_is_asked_about_before_anything_is_typed() {
     });
     assert_eq!(file("main.tex").text(), theirs);
     assert_eq!(desk.read("Book/main.tex").unwrap(), theirs);
-    assert_eq!(desk.read("Book/open/proof.tex").unwrap(), "An open proof.\n");
+    assert_eq!(desk.read("Book/open/proof.tex").unwrap(), mine);
     shell.look_again();
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(10));

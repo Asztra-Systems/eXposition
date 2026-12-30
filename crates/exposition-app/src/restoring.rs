@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use exposition_workspace::files;
 use exposition_workspace::history::policy::is_written;
 use exposition_workspace::history::restore::{Interrupted, Obstacle, Outcome, Plan, Scope as What, Step, write_file};
 use exposition_workspace::history::{Author, Timeline, Version, fold};
@@ -27,7 +28,7 @@ use crate::opening::is_typeset;
 use crate::over::{Over, Question, sheet, stop_button};
 use crate::paper::BuildState;
 use crate::past::{called, moment, people};
-use crate::shell::Shell;
+use crate::shell::{Region, Shell};
 use crate::source::SourceView;
 use crate::start::shortened;
 use crate::theme::{self, StyleExt};
@@ -107,7 +108,7 @@ fn reserve(state: &State, timeline: &Timeline, steps: &[Step], own: &[PathBuf]) 
 
 impl Shell {
     /// Every file of the project that is open.
-    fn open_files(&self) -> Vec<Rc<OpenFile>> {
+    pub fn open_files(&self) -> Vec<Rc<OpenFile>> {
         let sources = self.sources.list.get_untracked().into_iter().map(|source| source.file.clone());
         let lean = self.lean.files.get_untracked().into_iter().map(|lean| lean.file.clone());
         sources.chain(lean).collect()
@@ -257,10 +258,12 @@ impl Shell {
             let path = file.path();
             let bytes = opened.iter().find(|(known, _)| *known == path).map(|(_, bytes)| bytes.clone());
             match bytes.filter(|_| is_done(&path)) {
-                Some(bytes) if file.restored(&bytes) => {}
-                Some(_) => {
-                    file.stay();
-                    again.push(path);
+                Some(bytes) => {
+                    let restored = files::decode(bytes);
+                    if !restored.is_some_and(|restored| file.take_over(&restored, Author::Restored)) {
+                        file.stay();
+                        again.push(path);
+                    }
                 }
                 None => {
                     file.stay();
@@ -340,14 +343,16 @@ impl Shell {
     }
 
     /// The lines of this file end otherwise now, which its editor cannot take over.
-    fn open_anew(self: &Rc<Self>, path: &Path) {
+    /// It is read again, and whoever writes in it goes on in the same place.
+    pub fn open_anew(self: &Rc<Self>, path: &Path) {
+        if self.is_in_tabs() {
+            self.focus(Region::Tabs);
+        }
         if let Some(lean) = self.lean.files.get_untracked().iter().find(|lean| lean.file.path() == path) {
-            self.lean.put_away(lean);
-            self.lean.open(path);
-            return;
+            return self.lean.open_anew(lean);
         }
         let Some(source) = self.sources.find(path) else { return };
-        let left = source.left();
+        let (before, left) = (source.file.text(), source.left());
         let front = self.panes.front.get_untracked();
         let list = self.sources.list.get_untracked();
         let at = list.iter().position(|one| Rc::ptr_eq(one, &source)).unwrap_or(list.len());
@@ -363,7 +368,7 @@ impl Shell {
             Ok(new) => new,
             Err(error) => return self.trouble.set(Some(error.to_string())),
         };
-        new.start_at(left);
+        new.start_at(left.in_other(&before, &new.file.text()));
         self.sources.list.update(|list| list.insert(at.min(list.len()), new.clone()));
         if let Some(draft) = draft {
             self.begin(&new);
@@ -616,7 +621,7 @@ fn are(paths: &[String]) -> String {
     counted(paths, "is", "are")
 }
 
-fn were(paths: &[String]) -> String {
+pub fn were(paths: &[String]) -> String {
     counted(paths, "was", "were")
 }
 

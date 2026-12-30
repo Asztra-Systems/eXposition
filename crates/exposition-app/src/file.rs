@@ -5,19 +5,22 @@
 //! revision they were started for, so a late one can be told apart.
 
 use std::cell::{Cell, RefCell};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use exposition_workspace::changes::{AppliedChange, ChangeLog, ChangeSet, Proposal, Rejection, Splice, TextSource};
-use exposition_workspace::files::{self, ContentHash, FileError, SaveTracker};
+use exposition_workspace::files::{self, ContentHash, FileError, LoadedFile, SaveTracker};
 use exposition_workspace::history::Author;
 use exposition_workspace::history::capture::Save;
 use exposition_workspace::runs::{Edit, EditError, Standing};
 use exposition_workspace::state::{Lock, PaperId, State, StateError, Typesetting};
 use exposition_workspace::tex::Source;
+use exposition_workspace::unsaved::{self, Unsaved};
+use exposition_workspace::{export, fence};
 use floem::prelude::*;
 use floem::views::editor::core::cursor::CursorAffinity;
 use floem::views::editor::core::editor::EditType;
@@ -28,10 +31,20 @@ use floem::views::editor::core::xi_rope::{Rope, RopeDelta};
 use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 
+use crate::differences::Differences;
+
 /// How long typing pauses before the text is saved, and how long a save is put
 /// off while typing goes on.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 const SAVE_AT_LEAST_EVERY: Duration = Duration::from_millis(1600);
+/// How long after a save that failed the next one comes. Each time it is twice as
+/// long.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(2);
+const TRY_AGAIN_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
+/// Another program may be at writing a file, or about to put a new one in its place.
+/// What is there counts once it was the same for so long.
+const REST: Duration = Duration::from_millis(100);
+const LOOKS: u32 = 20;
 /// How long Lemma may take to finish a write before a file can be opened.
 pub const LAST_WRITE: Duration = Duration::from_secs(3);
 
@@ -71,6 +84,9 @@ pub enum SaveState {
     /// Something else wrote the file. Nothing is saved until the researcher
     /// chooses which version stays.
     ChangedOnDisk,
+    /// The file is gone. Nothing is saved until it is back or the researcher wants
+    /// it written again.
+    Missing,
     Failed(String),
 }
 
@@ -81,6 +97,25 @@ pub enum Saving {
     Failed,
 }
 
+/// What the window has to hear of a file.
+pub enum Report {
+    /// The first save will change how its lines end.
+    OldLineEnds,
+    /// Another program wrote it, and its text was taken over.
+    Followed,
+    /// Another program wrote it, and its lines end otherwise. This document cannot
+    /// become that text, so the file has to be opened again.
+    OtherLineEnds,
+    /// Something was done that is worth a word.
+    Done(String),
+    Trouble(String),
+}
+
+/// Returns whether that was seen to.
+type OnReport = Rc<dyn Fn(Report) -> bool>;
+/// Makes an edit that comes from elsewhere, and leaves the view where it is. It is
+/// told where each place of the text is afterwards.
+type OnReplace = Rc<dyn Fn(&dyn Fn(), &dyn Fn(usize) -> usize)>;
 type OnSaving = Box<dyn Fn(Saving)>;
 type OnEdit = Box<dyn Fn(&[Splice], &str)>;
 type OnWritten = Box<dyn Fn(u64, Arc<str>, ContentHash)>;
@@ -94,12 +129,28 @@ struct OnDisk {
     /// The file is closed, or is just being moved or deleted. Its path may be
     /// something else by now, so nothing is written.
     is_away: bool,
+    /// It is gone, and the researcher wants it written again.
+    is_wanted: bool,
+}
+
+/// What is at the path of a file.
+#[derive(PartialEq)]
+enum Found {
+    /// What this application knows of.
+    Known,
+    Other(Vec<u8>),
+    Nothing,
 }
 
 pub struct OpenFile {
     path: RefCell<PathBuf>,
+    /// Names the path, and still does when its folder is gone.
+    id: RefCell<PaperId>,
     /// The document makes every line end like this.
     pub line_ending: &'static str,
+    /// The file has lines that end with a single `\r`. No document holds those, so the
+    /// first save makes others of them.
+    has_old_line_ends: bool,
     /// What the file owns lives as long as this scope, whichever views come
     /// and go.
     pub scope: Scope,
@@ -130,11 +181,27 @@ pub struct OpenFile {
     on_edit: RefCell<Option<OnEdit>>,
     on_saving: RefCell<Option<OnSaving>>,
     on_written: RefCell<Option<OnWritten>>,
+    on_report: RefCell<Option<OnReport>>,
+    on_replace: RefCell<Option<OnReplace>>,
 
     saves: RefCell<SaveTracker>,
     on_disk: Arc<Mutex<OnDisk>>,
+    /// The next save, and since when it is waited for.
     autosave: Cell<Option<(Timer, Instant)>>,
+    /// How long after the next save that fails another one comes.
+    try_again_after: Cell<Duration>,
     pub save_state: RwSignal<SaveState>,
+
+    /// Text of this file from an earlier time that was never saved. The researcher
+    /// has yet to say what becomes of it.
+    pub never_saved: RwSignal<Option<Unsaved>>,
+    /// Whether text of now is in the state folder, and the revision it is of.
+    is_kept: Cell<bool>,
+    kept_revision: Cell<Option<u64>>,
+    /// Counts what is kept and let go. A late one can be told apart.
+    turn: Cell<u64>,
+    /// The turn that the state folder has.
+    kept_turn: Arc<Mutex<u64>>,
 }
 
 impl OpenFile {
@@ -158,15 +225,27 @@ impl OpenFile {
 
     fn load(state: Arc<State>, path: &Path, lock: Option<Lock>) -> Result<Rc<Self>, OpenError> {
         let file = files::load(path)?;
+        let id = PaperId::of(path);
         let scope = Scope::new();
         let document = scope.enter(|| Rc::new(TextDocument::new(scope, file.text.as_str())));
         let text = document.text();
+        // What the document makes of every line that is put into it.
+        let line_ending = LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars();
+        // A file that is only read is not written, so nothing is brought back into it.
+        let kept = lock.as_ref().and_then(|_| unsaved::find(&state, &id));
+        let is_known = |kept: &str| with_line_ends(kept, line_ending) == String::from(&text);
+        let never_saved = kept.clone().and_then(|kept| kept.unless(&is_known));
+        if kept.is_some() && never_saved.is_none() {
+            // It got there after all.
+            let _ = unsaved::keep(&state, &id, None);
+        }
         let open = Rc::new(Self {
             path: RefCell::new(path.to_path_buf()),
-            // What the document makes of every line that is put into it.
-            line_ending: LineEndingDetermination::determine(&text).unwrap_or(LineEnding::Lf).get_chars(),
+            line_ending,
+            has_old_line_ends: file.text != String::from(&text),
             scope,
-            document_id: format!("{}-{}-{}", std::process::id(), PaperId::of(path).key, next_number()),
+            document_id: format!("{}-{}-{}", std::process::id(), id.key, next_number()),
+            id: RefCell::new(id),
             document: document.clone(),
             bom: Cell::new(file.bom),
             state,
@@ -184,15 +263,24 @@ impl OpenFile {
             on_edit: RefCell::default(),
             on_saving: RefCell::default(),
             on_written: RefCell::default(),
+            on_report: RefCell::default(),
+            on_replace: RefCell::default(),
             saves: RefCell::default(),
             on_disk: Arc::new(Mutex::new(OnDisk {
                 path: path.to_path_buf(),
                 hash: file.hash,
                 revision: 0,
                 is_away: false,
+                is_wanted: false,
             })),
             autosave: Cell::default(),
+            try_again_after: Cell::new(TRY_AGAIN_AFTER),
             save_state: scope.create_rw_signal(SaveState::Saved),
+            never_saved: scope.create_rw_signal(never_saved),
+            is_kept: Cell::default(),
+            kept_revision: Cell::default(),
+            turn: Cell::default(),
+            kept_turn: Arc::default(),
         });
         let weak = Rc::downgrade(&open);
         document.add_on_update(move |update| {
@@ -216,6 +304,27 @@ impl OpenFile {
     /// Call `written` with each text that reaches the disk, and its revision.
     pub fn on_written(&self, written: impl Fn(u64, Arc<str>, ContentHash) + 'static) {
         self.on_written.replace(Some(Box::new(written)));
+    }
+
+    /// Call `reported` with what the window has to hear, some of it at once. It
+    /// returns whether that was seen to.
+    pub fn on_report(self: &Rc<Self>, reported: impl Fn(&Rc<Self>, Report) -> bool + 'static) {
+        let this = Rc::downgrade(self);
+        let reported = move |report| this.upgrade().is_some_and(|file| reported(&file, report));
+        self.on_report.replace(Some(Rc::new(reported)));
+        if self.has_old_line_ends {
+            self.report(Report::OldLineEnds);
+        }
+    }
+
+    fn report(&self, report: Report) -> bool {
+        let reported = self.on_report.borrow().clone();
+        reported.is_some_and(|reported| reported(report))
+    }
+
+    /// Have `replaced` make the edits that come from elsewhere.
+    pub fn on_replace(&self, replaced: impl Fn(&dyn Fn(), &dyn Fn(usize) -> usize) + 'static) {
+        self.on_replace.replace(Some(Rc::new(replaced)));
     }
 
     /// What the file holds on disk, as far as this application knows.
@@ -262,7 +371,12 @@ impl OpenFile {
         self.on_edit.take();
         self.on_saving.take();
         self.on_written.take();
+        self.on_report.take();
+        self.on_replace.take();
         self.forget_responses();
+        if self.is_on_disk() {
+            self.forget_unsaved();
+        }
         lock(&self.on_disk).is_away = true;
         self.lock.take();
     }
@@ -313,6 +427,13 @@ impl OpenFile {
         let from = self.path.replace(to.to_path_buf());
         // How it is typeset goes with a main document.
         let (from, to_id) = (PaperId::of(&from), PaperId::of(to));
+        let was = self.id.replace(to_id.clone());
+        if let Some(text) = self.never_saved.get_untracked().filter(|_| was != to_id) {
+            // The offer goes along.
+            if unsaved::keep(&self.state, &to_id, Some(&text)).is_ok() {
+                let _ = unsaved::keep(&self.state, &was, None);
+            }
+        }
         let typesetting = self.state.typesetting(&from);
         for (paper, wanted) in [(to_id, typesetting), (from, Typesetting::default())] {
             if self.state.typesetting(&paper) != wanted {
@@ -378,9 +499,30 @@ impl OpenFile {
             edited(&splices, &String::from(&after));
         }
         self.revision.set(revision);
-        if self.save_state.get_untracked() != SaveState::ChangedOnDisk {
+        if !self.is_paused() {
             self.save_state.set(SaveState::Unsaved);
-            self.schedule_save();
+        }
+        // While nothing is saved, that is when the text is kept.
+        self.schedule_save();
+    }
+
+    /// Make one edit of these, which can be undone. Whatever shows the text stays
+    /// where it is in it.
+    fn replace(&self, differences: &Differences, author: Author) {
+        if differences.stretches.is_empty() {
+            return;
+        }
+        let edit = || {
+            let mut edits = differences
+                .stretches
+                .iter()
+                .map(|(range, new)| (Selection::region(range.start, range.end, CursorAffinity::Backward), *new));
+            self.edit_as(author, || self.document.edit(&mut edits, EditType::Other));
+        };
+        let replaced = self.on_replace.borrow().clone();
+        match replaced {
+            Some(replaced) => replaced(&edit, &|place| differences.place(place)),
+            None => edit(),
         }
     }
 
@@ -465,7 +607,7 @@ impl OpenFile {
             }
             Some((timer, since)) => {
                 timer.cancel();
-                since
+                since.min(now)
             }
             None => now,
         };
@@ -489,9 +631,12 @@ impl OpenFile {
         let saved: Box<dyn FnOnce(_)> = Box::new(saved);
         self.unrecorded.replace(Some(Unrecorded { run: run.to_owned(), changes, saved: Some(saved) }));
         self.save();
-        if self.save_state.get_untracked() == SaveState::ChangedOnDisk {
-            self.report_edit(Err(format!("{} changed on disk, so it is not saved yet.", self.name())));
-        }
+        let reason = match self.save_state.get_untracked() {
+            SaveState::ChangedOnDisk => "changed on disk",
+            SaveState::Missing => "is no longer on disk",
+            _ => return,
+        };
+        self.report_edit(Err(format!("{} {reason}, so it is not saved yet.", self.name())));
     }
 
     fn report_edit(&self, result: Result<(), String>) {
@@ -511,17 +656,40 @@ impl OpenFile {
         Some((edit.run.clone(), edit.changes.with_untracked(|changes| changes.changes().to_vec())))
     }
 
-    /// Write the current text, unless a save is running; that one is followed
-    /// by another when it ends.
-    pub fn save(self: &Rc<Self>) {
-        if self.save_state.get_untracked() == SaveState::ChangedOnDisk {
-            return;
-        }
+    /// Whether the researcher has to say first what becomes of the file.
+    fn is_paused(&self) -> bool {
+        self.save_state.with_untracked(|state| matches!(state, SaveState::ChangedOnDisk | SaveState::Missing))
+    }
+
+    /// Whether the file holds this text, as far as this application knows.
+    fn is_on_disk(&self) -> bool {
+        self.saves.borrow().is_saved() && self.save_state.with_untracked(|state| *state != SaveState::Missing)
+    }
+
+    fn cancel_autosave(&self) {
         if let Some((timer, _)) = self.autosave.take() {
             timer.cancel();
         }
+    }
+
+    /// Write the current text, unless a save is running; that one is followed
+    /// by another when it ends. As long as nothing can be saved, the text is kept
+    /// elsewhere.
+    pub fn save(self: &Rc<Self>) {
+        self.save_and(|| self.announce(Saving::Begins));
+    }
+
+    fn save_and(self: &Rc<Self>, announce: impl FnOnce()) {
+        self.cancel_autosave();
+        if self.is_read_only() {
+            // It was closed meanwhile.
+            return;
+        }
+        if self.is_paused() {
+            return self.keep_unsaved();
+        }
         let Some(revision) = self.saves.borrow_mut().begin() else { return };
-        self.announce(Saving::Begins);
+        announce();
         let (text, bom) = (self.text.borrow().clone(), self.bom.get());
         let by = self.edited_by.take();
         let on_disk = self.on_disk.clone();
@@ -582,34 +750,62 @@ impl OpenFile {
         if revision < self.saves.borrow().saved_revision() {
             return;
         }
+        self.try_again_after.set(TRY_AGAIN_AFTER);
         let is_saved = self.saves.borrow().is_saved();
         self.save_state.set(if is_saved { SaveState::Saved } else { SaveState::Unsaved });
+        if is_saved {
+            self.forget_unsaved();
+        }
+        self.tell_written(revision, text, hash);
+    }
+
+    fn tell_written(&self, revision: u64, text: Arc<str>, hash: ContentHash) {
         if let Some(written) = &*self.on_written.borrow() {
             written(revision, text, hash);
         }
     }
 
-    fn not_saved(&self, error: &FileError) {
+    fn not_saved(self: &Rc<Self>, error: &FileError) {
         self.report_edit(Err(error.to_string()));
         self.save_state.set(match error {
             FileError::ChangedOnDisk(_) => SaveState::ChangedOnDisk,
+            FileError::Io { source, .. } if source.kind() == ErrorKind::NotFound => SaveState::Missing,
             error => SaveState::Failed(error.to_string()),
         });
         self.announce(Saving::Failed);
+        self.keep_unsaved();
+        if !self.is_paused() {
+            self.try_again_later();
+        }
+    }
+
+    /// Save once more after a while, unless an edit has brought that about already.
+    fn try_again_later(self: &Rc<Self>) {
+        if self.autosave.get().is_some() {
+            return;
+        }
+        let wait = self.try_again_after.get();
+        self.try_again_after.set((2 * wait).min(TRY_AGAIN_AT_LEAST_EVERY));
+        let file = self.clone();
+        let timer = Timer::after(wait, move || {
+            file.autosave.take();
+            // Nobody makes way for it. What is on disk has to be typeset meanwhile.
+            file.save_and(|| {});
+        });
+        // As if it was waited for only then, so that an edit is saved as soon as ever.
+        self.autosave.set(Some((timer, Instant::now() + wait)));
     }
 
     /// Save what is not on disk yet and wait for it, before the file is closed,
     /// moved or handed over. Returns whether everything is on disk.
-    pub fn settle(&self) -> bool {
-        if self.saves.borrow().is_saved() {
+    pub fn settle(self: &Rc<Self>) -> bool {
+        if self.is_on_disk() {
             return true;
         }
-        if self.save_state.get_untracked() == SaveState::ChangedOnDisk {
+        if self.is_paused() {
             return false;
         }
-        if let Some((timer, _)) = self.autosave.take() {
-            timer.cancel();
-        }
+        self.cancel_autosave();
         let (revision, text) = (self.revision.get_untracked(), self.text());
         let edit = self.edit_to_record();
         let recorded = edit.is_some();
@@ -631,81 +827,282 @@ impl OpenFile {
         }
     }
 
+    // What other programs write
+
     /// See whether something else wrote the file, before the next save would find
-    /// out. One that is gone is no version to choose.
+    /// out. If nothing here is unsaved, the text follows it.
     pub fn look_at_disk(self: &Rc<Self>) {
-        if self.is_read_only() || self.save_state.get_untracked() == SaveState::ChangedOnDisk {
+        let state = self.save_state.get_untracked();
+        if self.is_read_only() || state == SaveState::ChangedOnDisk {
             return;
         }
         let file = self.clone();
-        let changed = self.scope.create_sender(move |known: ContentHash| {
-            if lock(&file.on_disk).hash == known {
-                file.save_state.set(SaveState::ChangedOnDisk);
-            }
-        });
+        let seen = self.scope.create_sender(move |(known, found)| file.found(known, found));
         let on_disk = self.on_disk.clone();
         std::thread::spawn(move || {
-            // Held, so that no save of ours is taken for another's.
-            let disk = lock(&on_disk);
-            let known = disk.hash;
-            let is_other =
-                !disk.is_away && std::fs::read(&disk.path).is_ok_and(|bytes| ContentHash::of(&bytes) != known);
-            drop(disk);
-            if is_other {
-                changed(known);
+            if let Some((known, found)) = look_until_at_rest(&on_disk)
+                && (found != Found::Known || state == SaveState::Missing)
+            {
+                seen((known, found));
             }
         });
+    }
+
+    /// Something was found where this application knew of `known`. Meanwhile
+    /// anything may have happened here.
+    fn found(self: &Rc<Self>, known: ContentHash, found: Found) {
+        let is_wanted = {
+            let disk = lock(&self.on_disk);
+            if disk.is_away || disk.hash != known {
+                return;
+            }
+            disk.is_wanted
+        };
+        let state = self.save_state.get_untracked();
+        match found {
+            _ if state == SaveState::ChangedOnDisk => {}
+            // It is back as it was.
+            Found::Known if state == SaveState::Missing && self.saves.borrow().is_saved() => {
+                self.save_state.set(SaveState::Saved);
+                self.forget_unsaved();
+            }
+            Found::Known if state == SaveState::Missing => {
+                self.save_state.set(SaveState::Unsaved);
+                self.save();
+            }
+            Found::Known => {}
+            // It is about to be written there.
+            Found::Nothing if is_wanted => {}
+            Found::Nothing => {
+                self.save_state.set(SaveState::Missing);
+                self.keep_unsaved();
+            }
+            Found::Other(bytes) => {
+                let is_clean =
+                    state == SaveState::Saved && self.saves.borrow().is_at_rest() && self.autosave.get().is_none();
+                let theirs = is_clean.then(|| files::decode(bytes)).flatten();
+                if !theirs.is_some_and(|theirs| self.follow_disk(&theirs)) {
+                    self.save_state.set(SaveState::ChangedOnDisk);
+                    self.keep_unsaved();
+                }
+            }
+        }
     }
 
     /// Settle a change something else made to the file. Taking the version on
-    /// disk is an ordinary edit, which can be undone.
+    /// disk is an ordinary edit, which can be undone, unless its lines end otherwise.
     pub fn resolve_disk_change(self: &Rc<Self>, take_theirs: bool) {
-        let file = match files::load(&self.path()) {
-            Ok(file) => file,
-            Err(error) => return self.save_state.set(SaveState::Failed(error.to_string())),
+        let path = self.path();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                self.save_state.set(SaveState::Missing);
+                return self.keep_unsaved();
+            }
+            Err(error) => {
+                self.report(Report::Trouble(format!("{} cannot be read now. {error}", self.name())));
+                return;
+            }
         };
-        lock(&self.on_disk).hash = file.hash;
-        self.saves.borrow_mut().replaced();
-        self.save_state.set(SaveState::Unsaved);
-        if take_theirs {
-            let len = self.text.borrow().len();
-            let all = Selection::region(0, len, CursorAffinity::Backward);
-            self.edit_as(Author::External, || self.document.edit_single(all, &file.text, EditType::Other));
+        if !take_theirs {
+            lock(&self.on_disk).hash = ContentHash::of(&bytes);
+            self.saves.borrow_mut().replaced();
+            self.save_state.set(SaveState::Unsaved);
+            return self.save();
         }
-        self.save();
+        match files::decode(bytes) {
+            Some(theirs) => _ = self.follow_disk(&theirs),
+            None => _ = self.report(Report::Trouble(FileError::NotUtf8(path).to_string())),
+        }
     }
 
-    /// Take over what a restore wrote, as one edit that can be undone. The caller
-    /// had the file `leave` before. False if this document cannot become that text,
-    /// because its lines end otherwise; then the file has to be opened again.
-    pub fn restored(self: &Rc<Self>, bytes: &[u8]) -> bool {
-        let Some(file) = files::decode(bytes.to_vec()) else { return false };
+    /// Have the text that something else wrote. Whoever hears of what is saved hears
+    /// of it. False if it could not be done.
+    fn follow_disk(self: &Rc<Self>, theirs: &LoadedFile) -> bool {
+        if !self.take_over(theirs, Author::External) {
+            // What is open next would offer it.
+            self.forget_unsaved();
+            let is_seen_to = self.report(Report::OtherLineEnds);
+            if !is_seen_to {
+                self.keep_unsaved();
+            }
+            return is_seen_to;
+        }
+        self.tell_written(self.revision.get_untracked(), Arc::from(theirs.text.as_str()), theirs.hash);
+        self.report(Report::Followed);
+        true
+    }
+
+    /// Take over what something else put on disk, as one edit that can be undone.
+    /// Nothing is written. False if this document cannot become that text, because
+    /// its lines end otherwise; then the file has to be opened again.
+    pub fn take_over(self: &Rc<Self>, theirs: &LoadedFile, author: Author) -> bool {
         let before = self.text();
-        let (range, new) = difference(&before, &file.text);
-        let other =
-            if self.line_ending == "\n" { new.contains('\r') } else { new.replace("\r\n", "").contains(['\r', '\n']) };
-        if other {
+        let differences = Differences::between(&before, &theirs.text);
+        let is_other = |new: &str| {
+            if self.line_ending == "\n" { new.contains('\r') } else { new.replace("\r\n", "").contains(['\r', '\n']) }
+        };
+        if differences.stretches.iter().any(|(_, new)| is_other(new)) {
             return false;
         }
-        if range.start != range.end || !new.is_empty() {
-            let selection = Selection::region(range.start, range.end, CursorAffinity::Backward);
-            self.edit_as(Author::Restored, || self.document.edit_single(selection, new, EditType::Other));
-        }
-        if let Some((timer, _)) = self.autosave.take() {
-            timer.cancel();
-        }
+        self.replace(&differences, author);
+        self.cancel_autosave();
         let revision = self.revision.get_untracked();
         {
             let mut disk = lock(&self.on_disk);
-            (disk.hash, disk.revision, disk.is_away) = (file.hash, revision, false);
+            (disk.hash, disk.revision, disk.is_away, disk.is_wanted) = (theirs.hash, revision, false, false);
         }
-        self.bom.set(file.bom);
+        self.bom.set(theirs.bom);
         self.edited_by.take();
         self.saves.borrow_mut().settled(revision);
-        self.versions.borrow_mut().push((file.hash, revision));
+        self.versions.borrow_mut().push((theirs.hash, revision));
         self.save_state.set(SaveState::Saved);
+        self.forget_unsaved();
         true
     }
+
+    /// Write a file that is gone to where it was. One that came back meanwhile is
+    /// not replaced.
+    pub fn write_again(self: &Rc<Self>) {
+        if self.save_state.get_untracked() != SaveState::Missing {
+            return;
+        }
+        lock(&self.on_disk).is_wanted = true;
+        self.saves.borrow_mut().replaced();
+        self.save_state.set(SaveState::Unsaved);
+        self.save();
+    }
+
+    /// Write the text to another place too, which the researcher chose.
+    pub fn save_copy(self: &Rc<Self>, to: PathBuf) {
+        if PaperId::of(&to) == *self.id.borrow() {
+            return self.write_again();
+        }
+        let bytes = files::encode(&self.text(), self.bom.get());
+        let (file, copy) = (self.clone(), to.display().to_string());
+        let written = self.scope.create_sender(move |written: io::Result<()>| {
+            file.report(match written {
+                Ok(()) => Report::Done(format!("A copy of {} is saved as {copy}.", file.name())),
+                Err(error) => Report::Trouble(format!("The copy was not saved. {error}")),
+            });
+        });
+        std::thread::spawn(move || written(export::save(&to, &bytes)));
+    }
+
+    // What cannot be saved
+
+    /// Keep the text in the state folder while the file cannot have it.
+    fn keep_unsaved(self: &Rc<Self>) {
+        let revision = self.revision.get_untracked();
+        if self.is_read_only() || self.is_on_disk() || self.kept_revision.get() == Some(revision) {
+            return;
+        }
+        self.is_kept.set(true);
+        self.kept_revision.set(Some(revision));
+        let file = self.clone();
+        let failed = self.scope.create_sender(move |()| {
+            if file.kept_revision.get() == Some(revision) {
+                file.kept_revision.set(None);
+            }
+        });
+        let (text, path, bom) = (self.text.borrow().clone(), self.path().display().to_string(), self.bom.get());
+        let earlier = self.never_saved.get_untracked().map(Box::new);
+        let (state, id, on_disk) = (self.state.clone(), self.id.borrow().clone(), self.on_disk.clone());
+        let (turn, kept_turn) = (self.next_turn(), self.kept_turn.clone());
+        std::thread::spawn(move || {
+            let base = lock(&on_disk).hash;
+            let kept = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+            let text = Unsaved { path, text: String::from(&text), bom, base, kept, earlier };
+            let mut last = lock(&kept_turn);
+            if *last > turn {
+                return;
+            }
+            match unsaved::keep(&state, &id, Some(&text)) {
+                Ok(()) => *last = turn,
+                Err(_) => failed(()),
+            }
+        });
+    }
+
+    fn next_turn(&self) -> u64 {
+        self.turn.set(self.turn.get() + 1);
+        self.turn.get()
+    }
+
+    /// The text is on disk, or nobody wants it any more. One from an earlier time
+    /// stays until the researcher has decided about it.
+    pub fn forget_unsaved(&self) {
+        if self.is_kept.replace(false) {
+            self.keep_never_saved();
+        }
+    }
+
+    /// Keep what was offered and has no answer yet, and nothing else.
+    fn keep_never_saved(&self) {
+        self.kept_revision.set(None);
+        // Waits for one that is just being written, which would come after this.
+        let mut last = lock(&self.kept_turn);
+        *last = self.next_turn();
+        let _ = self.never_saved.with_untracked(|text| unsaved::keep(&self.state, &self.id.borrow(), text.as_ref()));
+    }
+
+    /// Put text that was never saved into the document, as one edit that can be
+    /// undone. It stays in the state folder until it is on disk.
+    pub fn bring_back(self: &Rc<Self>) {
+        let Some(text) = self.never_saved.get_untracked() else { return };
+        let (before, after) = (self.text(), with_line_ends(&text.text, self.line_ending));
+        let differences = Differences::between(&before, &after);
+        if differences.stretches.is_empty() {
+            return self.discard_never_saved();
+        }
+        self.never_saved.set(text.earlier.map(|earlier| *earlier));
+        self.is_kept.set(true);
+        self.replace(&differences, Author::You);
+    }
+
+    /// The researcher does not want the text that was never saved.
+    pub fn discard_never_saved(self: &Rc<Self>) {
+        let Some(text) = self.never_saved.get_untracked() else { return };
+        self.never_saved.set(text.earlier.map(|earlier| *earlier));
+        if self.is_kept.get() {
+            // It is kept with what is not saved now.
+            self.kept_revision.set(None);
+            self.keep_unsaved();
+        } else {
+            self.keep_never_saved();
+        }
+    }
+}
+
+/// See what is at the path of a file, unless it cannot be read just now.
+fn look(on_disk: &Mutex<OnDisk>) -> Option<(ContentHash, Found)> {
+    // Held, so that no save of ours is taken for another's.
+    let disk = lock(on_disk);
+    if disk.is_away {
+        return None;
+    }
+    let found = match std::fs::read(&disk.path) {
+        Ok(bytes) if ContentHash::of(&bytes) == disk.hash => Found::Known,
+        Ok(bytes) => Found::Other(bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => Found::Nothing,
+        Err(_) => return None,
+    };
+    Some((disk.hash, found))
+}
+
+fn look_until_at_rest(on_disk: &Mutex<OnDisk>) -> Option<(ContentHash, Found)> {
+    let mut last = look(on_disk)?;
+    for _ in 0..LOOKS {
+        if last.1 == Found::Known {
+            break;
+        }
+        std::thread::sleep(REST);
+        let next = look(on_disk)?;
+        if std::mem::replace(&mut last, next) == last {
+            break;
+        }
+    }
+    Some(last)
 }
 
 fn name_of(path: &Path) -> String {
@@ -718,24 +1115,29 @@ pub fn next_number() -> u64 {
     LAST.fetch_add(1, Ordering::Relaxed)
 }
 
-fn lock(on_disk: &Mutex<OnDisk>) -> MutexGuard<'_, OnDisk> {
-    on_disk.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The one stretch in which two texts differ, and what the second has there.
-fn difference<'a>(before: &str, after: &'a str) -> (std::ops::Range<usize>, &'a str) {
-    let pairs = |(one, other): &(char, char)| one == other;
-    let same = |pairs: &mut dyn Iterator<Item = (char, char)>| pairs.map(|(sign, _)| sign.len_utf8()).sum::<usize>();
-    let mut start = same(&mut before.chars().zip(after.chars()).take_while(pairs));
-    if before[..start].ends_with('\r') {
-        start -= 1;
+/// The text as a document has it whose lines end like this.
+fn with_line_ends(text: &str, line_ending: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    if line_ending == "\n" { text } else { text.replace('\n', line_ending) }
+}
+
+/// Write a file that is gone. One that came back meanwhile is replaced only if it is
+/// what it was.
+fn write_anew(path: &Path, text: &str, bom: bool, before: ContentHash) -> Result<ContentHash, FileError> {
+    let folder = path.parent().unwrap_or(path);
+    fence::check(path)
+        .and_then(|()| std::fs::create_dir_all(folder))
+        .map_err(|source| FileError::Io { path: path.to_path_buf(), source })?;
+    match files::create(path, &files::encode(text, bom)) {
+        Err(FileError::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => {
+            files::save(path, text, bom, before)
+        }
+        made => made,
     }
-    let (old, new) = (&before[start..], &after[start..]);
-    let mut end = same(&mut old.chars().rev().zip(new.chars().rev()).take_while(pairs));
-    if old[old.len() - end..].starts_with('\n') {
-        end -= 1;
-    }
-    (start..before.len() - end, &new[..new.len() - end])
 }
 
 /// Write the text if the file still is what it was when `on_disk` was taken,
@@ -749,15 +1151,15 @@ fn write(
     mut by: Vec<Author>,
     edit: Option<(String, Vec<AppliedChange>)>,
 ) -> Result<ContentHash, FileError> {
-    let (path, before) = (on_disk.path.clone(), on_disk.hash);
-    let save = || files::save(&path, text, bom, before);
+    let (path, before, is_wanted) = (on_disk.path.clone(), on_disk.hash, on_disk.is_wanted);
+    let save = || if is_wanted { write_anew(&path, text, bom, before) } else { files::save(&path, text, bom, before) };
     let after = ContentHash::of(&files::encode(text, bom));
     if by.is_empty() {
         by.push(Author::You);
     }
     let run = edit.as_ref().map(|(run, _)| run.clone());
     let kept = Save { path: path.clone(), before, after, by, run };
-    on_disk.hash = state.save_kept(state.tracked().as_deref(), &kept, (text, bom), || {
+    let written = state.save_kept(state.tracked().as_deref(), &kept, (text, bom), || {
         let Some((run, changes)) = edit else { return save() };
         let edit = Edit { run, standing: Standing::Writing, before, after, changes };
         match state.save_edit(&edit, save) {
@@ -767,8 +1169,14 @@ fn write(
             Err(EditError::State(_)) if files::load(&path).is_ok_and(|file| file.hash == after) => Ok(after),
             Err(EditError::State(_)) => save(),
         }
-    })?;
-    on_disk.revision = revision;
+    });
+    // It is asked about again, unless this is only tried once more.
+    let is_answered = |error: &FileError| {
+        matches!(error, FileError::ChangedOnDisk(_))
+            || matches!(error, FileError::Io { source, .. } if source.kind() == ErrorKind::NotFound)
+    };
+    on_disk.is_wanted = is_wanted && written.as_ref().is_err_and(|error| !is_answered(error));
+    (on_disk.hash, on_disk.revision) = (written?, revision);
     Ok(on_disk.hash)
 }
 

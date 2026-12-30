@@ -3,6 +3,7 @@
 use exposition_workspace::state::Lock;
 use floem::event::WindowEvent;
 
+use super::outside::kept;
 use super::projects::{Desk, desk, patiently};
 use super::*;
 use crate::conversation::Passage;
@@ -50,7 +51,7 @@ fn file(desk: &Desk, path: &str) -> Rc<OpenFile> {
     desk.test.shell.sources.find(&desk.at(path)).unwrap().file.clone()
 }
 
-/// The book with text in a chapter that cannot be saved.
+/// The book with text in a chapter that cannot be saved. It is kept elsewhere until somebody gives it up.
 fn blocked() -> (Desk, Blocked) {
     let mut desk = book();
     let block = Blocked::new(&desk, CHAPTER);
@@ -58,6 +59,7 @@ fn blocked() -> (Desk, Blocked) {
     desk.until("the save failed", |desk| {
         matches!(file(desk, CHAPTER).save_state.get_untracked(), SaveState::Failed(_))
     });
+    desk.until("it is kept", |desk| kept(desk, CHAPTER).is_some());
     (desk, block)
 }
 
@@ -177,9 +179,10 @@ fn a_double_click_on_the_close_button_only_asks() {
 fn the_window_closes_once_it_is_agreed_to_lose_the_changes() {
     let (mut desk, block) = blocked();
     desk.request_close();
+    assert!(kept(&desk, CHAPTER).is_some());
     desk.discard();
     assert!(desk.is_closed());
-    assert_eq!(block.on_disk(), "A closed proof.\n");
+    assert_eq!((block.on_disk(), kept(&desk, CHAPTER)), ("A closed proof.\n".into(), None));
 }
 
 #[test]
@@ -367,7 +370,6 @@ fn leaving_a_project_asks_once_about_all_of_it() {
 fn nothing_is_discarded_unless_the_project_is_left() {
     let (mut desk, block) = blocked();
     let (book, other, elsewhere) = (desk.at("Book"), desk.book("Other"), desk.at("Elsewhere"));
-    let is_discarded = |desk: &Desk| !desk.test.shell.discarded.borrow().is_empty();
     desk.open(&other);
     // By the time of the answer it cannot be opened.
     fs::rename(&other, &elsewhere).unwrap();
@@ -376,15 +378,14 @@ fn nothing_is_discarded_unless_the_project_is_left() {
     assert!(desk.asked().is_none() && desk.test.shell.trouble.with_untracked(Option::is_some));
     assert_eq!(desk.test.shell.folder.get_untracked(), Some(book));
     assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
-    assert!(!is_discarded(&desk), "it is still open");
+    assert!(kept(&desk, CHAPTER).is_some(), "it is still open");
 
     fs::rename(&elsewhere, &other).unwrap();
     desk.open(&other);
     desk.discard();
     desk.test.settle();
     assert_eq!(desk.test.shell.folder.get_untracked(), Some(other));
-    assert_eq!(*desk.test.shell.discarded.borrow(), [desk.at(CHAPTER)]);
-    assert_eq!(block.on_disk(), "A closed proof.\n");
+    assert_eq!((block.on_disk(), kept(&desk, CHAPTER)), ("A closed proof.\n".into(), None));
 }
 
 #[test]
@@ -394,6 +395,7 @@ fn a_file_that_comes_along_is_not_discarded() {
     for path in [CHAPTER, NOTES] {
         fs::write(desk.at(path), "Theirs.\n").unwrap();
         file(&desk, path).write_in(&[(0..0, "Mine. ".into())]);
+        desk.until("it is kept", |desk| kept(desk, path).is_some());
     }
     let folder = desk.at("Book/closed");
     desk.test.shell.enter(&folder, Wanted { main: Some(desk.at(CHAPTER)), ..Wanted::default() });
@@ -402,7 +404,7 @@ fn a_file_that_comes_along_is_not_discarded() {
     desk.test.settle();
     assert_eq!(desk.test.shell.folder.get_untracked(), Some(folder));
     assert_eq!(file(&desk, CHAPTER).text(), "Mine. A closed proof.\n");
-    assert_eq!(*desk.test.shell.discarded.borrow(), [desk.at(NOTES)]);
+    assert!(kept(&desk, CHAPTER).is_some() && kept(&desk, NOTES).is_none());
 }
 
 #[test]

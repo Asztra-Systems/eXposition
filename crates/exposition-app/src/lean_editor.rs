@@ -37,7 +37,7 @@ use crate::lean::{Lean, LeanFile};
 use crate::lean_fixes::{self, Fixes};
 use crate::lean_style::{LeanStyle, Words};
 use crate::popup::{self, wave};
-use crate::source::{self, Place, bring_into_view, is_there};
+use crate::source::{self, Left, Place, bring_into_view, is_there};
 use crate::theme::{self, StyleExt};
 use crate::undo;
 use crate::widgets::keep_caret;
@@ -158,6 +158,20 @@ impl LeanView {
 
     fn editor(&self) -> Option<Editor> {
         self.editor.borrow().clone().filter(is_there)
+    }
+
+    pub fn left(&self) -> Left {
+        self.place.left(self.caret.get_untracked())
+    }
+
+    /// Put the caret and the view where the file was left.
+    pub fn start_at(&self, left: Left) {
+        self.caret.set(left.caret);
+        self.place.start_at(left);
+        if let Some(editor) = self.editor() {
+            editor.cursor.set(insert(left.caret));
+            self.place.go_back(&editor, 8);
+        }
     }
 
     pub fn file(&self) -> Option<Rc<LeanFile>> {
@@ -722,9 +736,12 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
     });
     let editor = if file.is_foreign() { editor.read_only() } else { editor };
     let text = editor.editor().clone();
+    text.cursor.set(insert(view.caret.get_untracked()));
     view.editor.replace(Some(text.clone()));
     let (document, words) = (file.file.document(), view.words.clone());
     view.place.keep(text.clone(), &document, shown);
+    let (carried, place) = (text.clone(), view.place.clone());
+    file.file.on_replace(move |change, after| place.carry(&carried, change, after));
     source::follow_settings(&text, &view.place, move || Rc::new(LeanStyle::new(document.clone(), words.clone())));
     undo::by_place(&text, &file.file.document());
     let (revision, settled, scrolled) = (file.file.revision, view.clone(), view.clone());
