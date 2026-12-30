@@ -183,10 +183,10 @@ pub fn has_caret() -> bool {
     CARET.get().is_some()
 }
 
-/// Lets `press_button` give the caret back to this text.
+/// Lets `press_button` give the caret back to this text, and the caret blink only while it has the keyboard.
 pub fn keep_caret(editor: TextEditor) -> TextEditor {
     let view = editor.editor().editor_view_id;
-    editor
+    xvc_core::blink_with_keyboard(editor)
         .on_event_cont(listener::FocusGained, move |_, _| CARET.set(view.get_untracked()))
         // The text that gets the focus hears of it before the one that loses it.
         .on_event_cont(listener::FocusLost, move |_, _| {
@@ -566,26 +566,30 @@ mod tests {
     use std::rc::Rc;
 
     use floem::headless::HeadlessHarness;
+    use floem::views::editor::Editor;
 
     use super::*;
 
     #[test]
-    fn a_button_leaves_the_caret_in_the_text_that_had_it_last() {
-        let views: Rc<RefCell<Vec<_>>> = Rc::default();
-        let made = views.clone();
+    fn a_button_leaves_the_caret_in_the_text_that_had_it_last_and_no_other_blinks() {
+        let texts: Rc<RefCell<Vec<_>>> = Rc::default();
+        let made = texts.clone();
         let column = move |_| {
             let text = || {
                 let text = TextEditor::new("");
-                made.borrow_mut().push(text.editor().editor_view_id);
+                made.borrow_mut().push(text.editor().clone());
                 keep_caret(text).style(|s| s.size(200.0, 100.0))
             };
             Stack::vertical().children((text(), text(), press_button().style(|s| s.size(200.0, 100.0))))
         };
         let mut window = HeadlessHarness::open(column, (200.0, 300.0));
-        for (index, view) in views.borrow().iter().enumerate() {
+        for (index, text) in texts.borrow().iter().enumerate() {
             window.click(100.0, 50.0 + 100.0 * index as f64);
             window.click(100.0, 250.0);
-            assert!(window.is_focused(view.get_untracked().unwrap()), "text {index}");
+            assert!(window.is_focused(text.editor_view_id.get_untracked().unwrap()), "text {index}");
+            let blinks = |text: &Editor| text.cursor_info.blink_timer.get_untracked().is_some();
+            let blinking: Vec<_> = texts.borrow().iter().map(blinks).collect();
+            assert_eq!(blinking, [index == 0, index == 1]);
         }
     }
 }

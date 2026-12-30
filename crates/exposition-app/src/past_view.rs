@@ -730,7 +730,7 @@ fn file_band(shell: &Rc<Shell>, past: &Rc<Past>) -> impl IntoView + use<> {
 fn source(past: &Rc<Past>, shown: &Rc<Shown>) -> impl IntoView + use<> {
     let kind = Kind::of(std::path::Path::new(&shown.path));
     let is_compared = !shown.sides.is_empty();
-    let editor = TextEditor::new(shown.text.clone()).read_only();
+    let editor = xvc_core::blink_with_keyboard(TextEditor::new(shown.text.clone()).read_only());
     let document = editor.doc();
     let of = editor.editor().clone();
     let styling = move || Rc::new(SourceStyle::new(document.clone(), kind));

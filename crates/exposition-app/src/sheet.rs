@@ -174,7 +174,7 @@ pub fn view<G: Fn(Gesture) + 'static, K: Fn(&KeypressKey) -> bool + 'static>(
     let (left, leaving) = (sheet.clone(), on.clone());
     let (down, menu) = (sheet.clone(), on.clone());
     let (up, act) = (sheet.clone(), on);
-    let editor = editor
+    let editor = xvc_core::blink_with_keyboard(editor)
         .accessible_label(name)
         .on_event_cont(listener::PointerMove, move |_, e| {
             let over = moved.letter_at(e.current.logical_point()).filter(|_| e.current.buttons.is_empty());
