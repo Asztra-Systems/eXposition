@@ -214,7 +214,7 @@ impl Project<'_> {
     pub fn recycle(&self, path: &Path) -> Result<()> {
         self.check_item(path)?;
         recycle(path, Older::Stay).map_err(|kept| match kept {
-            Kept::NoBin | Kept::NoRoom | Kept::TooLong => ArrangeError::NoBin(self.name(path)),
+            Kept::NoBin | Kept::NoRoom | Kept::TooLarge { .. } | Kept::TooLong => ArrangeError::NoBin(self.name(path)),
             Kept::InUse => ArrangeError::Busy(self.name(path)),
             Kept::Stopped => ArrangeError::Stopped(self.name(path)),
             Kept::Lost => ArrangeError::Lost(self.name(path)),
