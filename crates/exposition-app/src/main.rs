@@ -64,6 +64,7 @@ mod sources;
 mod staged;
 mod start;
 mod statements;
+mod tabs;
 mod theme;
 mod tiles;
 mod tracking;

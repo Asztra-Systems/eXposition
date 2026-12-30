@@ -52,7 +52,7 @@ Each of these can be put away and brought back with a key, with a button at the 
 | Up, Down, Enter | Choose and open a file, while the list of files has the keyboard |
 | Right, Left | Open or close a folder there |
 | F2, Delete | Rename or delete what is chosen there |
-| Escape | Close the menu, the question, the search for a file or Settings, or give up a name |
+| Escape | Close the menu, the question, the search for a file or Settings, give up a name, or leave a tab where it was |
 | Ctrl+S | Save now |
 | Ctrl+O | Open a PDF to read |
 | Ctrl+Q | Quit eXposition and Lemma |
@@ -75,6 +75,8 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 
 **Following something from behind Lemma.** When Lemma has the whole work area, a double-click on the page, an error or another file shows the tabs for the moment. The arrangement that is remembered stays as it was.
 
+**Tabs** can be pulled to another place in their row. The cross on a tab, or the middle mouse button, closes it. The main document has no cross and stays open until you choose another one. If there are more tabs than fit, the wheel turns the row.
+
 **Borders** can be dragged, or moved with the arrow keys once the Tab key has reached them. In a small window the list of files gives way first. The widths you chose come back when there is room again.
 
 **InfoView** is below the source when the typeset paper is shown beside it, and to the right when a Lean file was opened alone. The button in its header moves it. Without room beside the source it is below.
@@ -93,6 +95,8 @@ More keys for LaTeX and Typst are under [Writing](#writing).
 The layouts and settings are in `preferences.json` in your data folder, the projects in `projects.json`. If a part of it makes no sense, that part starts anew. If a whole file is damaged, it is kept beside the new one as `preferences.damaged-1.json`, and the window says so once. If it cannot be written, everything else goes on.
 
 ### Settings
+
+They lie over the tabs until you close them with the cross, Escape or Ctrl+,.
 
 - **Theme:** dark or light. The typeset pages and other PDFs keep their own colours.
 - **Text size:** 10 to 24, for LaTeX, Typst, Lean and the conversation with Lemma. Zoom of the pages is separate.
@@ -376,7 +380,7 @@ LaTeX is looked for on `PATH` and in the usual places of TeX Live, MiKTeX and Ti
 
 The typeset paper and every other PDF are read in the same way. Each has its own place, zoom, layout, search and way back, and none of them moves another.
 
-A PDF that is not your paper is only read. Nothing is written to it or beside it, also when you [mark something in it](#papers-you-refer-to). It opens in a tab next to the source, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
+A PDF that is not your paper is only read. Nothing is written to it or beside it, also when you [mark something in it](#papers-you-refer-to). It opens in a tab next to the source, with its controls above its pages, so the typeset paper stays in view. Choosing a file again that has changed since reads it again and keeps the page.
 
 | Key | Action |
 |---|---|

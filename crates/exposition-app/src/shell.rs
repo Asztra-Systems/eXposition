@@ -16,17 +16,18 @@ use exposition_workspace::research::fetch::Registers;
 use exposition_workspace::research::shelf;
 use exposition_workspace::state::State;
 use exposition_workspace::tex::Effort;
+use floem::ViewId;
 use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Size;
 use floem::prelude::*;
 use floem::reactive::ReadSignal;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
-use floem::{AnyView, ViewId};
+use xvc_core::{held_tab, work_area};
 
 use crate::explorer::Tree;
 use crate::file::{OpenFile, SaveState};
-use crate::finder::{self, Finder};
+use crate::finder::Finder;
 use crate::frame::{self, Frame};
 use crate::kept::{self, Kept};
 use crate::layout::{self, Arrangement, Columns, FILES, Placement};
@@ -40,19 +41,20 @@ use crate::paper::{BuildState, Paper};
 use crate::past::Past;
 use crate::preferences::{Look, Owner, Preferences};
 use crate::projects::{Project, Projects};
-use crate::reader::reference::{Reference, reference_view};
-use crate::reader::{self, Desk, Views, is_same};
+use crate::reader::reference::Reference;
+use crate::reader::{Desk, Views, is_same};
 use crate::session::Session;
 use crate::source::SourceView;
 use crate::sources::Sources;
+use crate::tabs::Tabs;
 use crate::theme::{self, StyleExt};
 use crate::tracking::Tracking;
 use crate::wayfinding::{BeforeProof, Trail, Ways};
 use crate::widgets::{
-    Axis, file_icon, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, maybe, notice,
-    pointer_went_down, press_button, spacer, splitter, text, with_live_tip,
+    Axis, has_caret, icon, icon_button, icon_of, key_came_up, key_went_down, notice, pointer_went_down, press_button,
+    spacer, splitter, text, with_live_tip,
 };
-use crate::{demo, explorer, infoview, lean_editor, lemma, manuscript, menu, past_view, settings, source, start};
+use crate::{demo, explorer, infoview, lemma, manuscript, menu, past_view, settings, start};
 
 /// The parts of the window that can have the keyboard, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,13 +172,14 @@ impl Shell {
     pub fn new(state: Arc<State>, preferences: Preferences) -> Rc<Self> {
         let scope = Scope::current();
         let trouble = scope.create_rw_signal(None);
-        let panes = Panes::new(scope);
+        let session = scope.create_rw_signal(None::<Rc<Session>>);
+        let main = scope.create_memo(move |_| session.with(|session| Some(session.as_ref()?.source.file.number)));
+        let panes = Panes::new(scope, main);
         let preferences = Rc::new(preferences);
         let lookups = scope.create_rw_signal(preferences.lookups());
         let desk = Desk { views: Rc::new(Views::in_folder(state.folder())), stage: scope.create_rw_signal(None) };
         let sources = Sources::new(state.clone(), scope, panes);
         let folder = sources.folder;
-        let session = scope.create_rw_signal(None);
         let lean = Lean::new(state.clone(), scope, panes, trouble);
         let shell = Rc::new(Self {
             texlab: Names::new(Program::TexLab, state.clone(), scope, sources.clone(), session),
@@ -234,7 +237,6 @@ impl Shell {
         });
         shell.hear_of_writes();
         shell.follow_finder();
-        shell.keep_something_in_front();
         shell.remember();
         shell.record_changes();
         shell.begin_tracking();
@@ -252,25 +254,6 @@ impl Shell {
         if let Some(told) = kept::told(&aside) {
             self.trouble.set(Some(told));
         }
-    }
-
-    /// While nothing is in front, the main document comes there. Where there is none, another file does.
-    fn keep_something_in_front(self: &Rc<Self>) {
-        let (panes, session, files) = (self.panes, self.session, self.lean.files);
-        let (references, sources) = (self.references, self.sources.list);
-        self.scope.create_effect(move |_| {
-            if panes.front().is_some() {
-                return;
-            }
-            let main = session.with(|session| session.as_ref().map(|session| session.source.file.number));
-            let source = sources.with(|all| all.last().map(|source| source.file.number));
-            let reference = references.with(|all| all.last().map(|reference| reference.number));
-            let lean = files.with(|files| files.last().map(|lean| lean.file.number));
-            let next = main.or(source).or(reference).or(lean);
-            if next.is_some() {
-                panes.bring_forward(next);
-            }
-        });
     }
 
     // What is remembered
@@ -483,7 +466,7 @@ impl Shell {
     fn shows(&self, region: Region) -> bool {
         match region {
             Region::Files => self.folder.with(Option::is_some) && self.panes.layout.with(|layout| layout.files),
-            Region::Tabs => self.tabs_show(),
+            Region::Tabs => self.tabs_show() && (self.has_front() || self.panes.settings.get()),
             Region::InfoView => self.info_shows(),
             Region::Lemma => self.lemma_shows(),
             Region::Pages => self.pages_show(),
@@ -517,12 +500,11 @@ impl Shell {
         };
         match region {
             Region::Tabs if self.panes.settings.get() => stop(self.first_setting.get()),
-            Region::Tabs => match (self.lean.front_file(), self.reference(), self.front_source()) {
-                (Some(lean), ..) => lean.view.focus(),
-                (_, Some(reference), _) => reference.reader.focus(),
-                (.., Some(source)) => source.focus(),
-                _ => {}
-            },
+            Region::Tabs => {
+                if let Some(document) = self.panes.in_use().and_then(|number| self.panes.document(number)) {
+                    document.focus();
+                }
+            }
             Region::Lemma => {
                 if let Some(session) = self.session() {
                     session.conversation.focus_composer();
@@ -592,6 +574,11 @@ impl Shell {
             .on_event_cont(listener::PointerDown, move |_, _| now.set(Some(region)))
     }
 
+    /// Whether a key led to this region.
+    pub fn is_marked_at(&self, region: Region) -> bool {
+        self.is_marked.get() && self.region.get() == Some(region)
+    }
+
     /// The edge of a region, which shows where a key led to.
     fn edge(&self, region: Region) -> impl Fn() -> Color + use<> {
         let (now, is_marked) = (self.region, self.is_marked);
@@ -606,7 +593,7 @@ impl Shell {
     }
 
     /// Remember where one was before a paper comes to the front.
-    fn leave_for(self: &Rc<Self>, path: &Path) {
+    pub fn leave_for(self: &Rc<Self>, path: &Path) {
         if !Effect::untrack(|| self.front_path()).is_some_and(|front| is_same(&front, path)) {
             self.leave_spot();
         }
@@ -652,16 +639,9 @@ impl Shell {
         self.focus(self.main_region());
     }
 
-    pub fn close_reference(self: &Rc<Self>, path: &Path) {
-        let known = self.references.with_untracked(|all| all.iter().find(|one| one.path == path).cloned());
-        if let Some(reference) = known {
-            self.close_document(&OpenDocument::Reference(reference));
-        }
-    }
-
     /// The reference in front.
     pub fn reference(&self) -> Option<Rc<Reference>> {
-        let front = self.panes.front()?;
+        let front = self.panes.in_use()?;
         self.references.with(|all| all.iter().find(|one| one.number == front).cloned())
     }
 
@@ -679,7 +659,7 @@ impl Shell {
 
     /// The source in front.
     pub fn front_source(&self) -> Option<Rc<SourceView>> {
-        let front = self.panes.front()?;
+        let front = self.panes.in_use()?;
         self.sources.list.with(|all| all.iter().find(|one| one.file.number == front).cloned())
     }
 
@@ -769,6 +749,13 @@ impl Shell {
 
     /// Act on a key of the whole window. Returns whether it was one.
     fn shortcut(self: &Rc<Self>, focused: Option<ViewId>, pressed: &KeyboardEvent) -> bool {
+        // No other key means anything while a tab is held.
+        if Effect::untrack(|| self.panes.dock.held()).is_some() {
+            if pressed.key == Key::Named(NamedKey::Escape) {
+                self.panes.dock.cancel();
+            }
+            return true;
+        }
         if let Some(over) = self.over.get_untracked() {
             return self.over_key(&over, focused, pressed);
         }
@@ -929,7 +916,7 @@ impl Shell {
 
     /// Whether there is anything in the tabs.
     pub fn has_front(&self) -> bool {
-        self.has_paper() || self.panes.front().is_some()
+        self.has_paper() || self.panes.in_use().is_some()
     }
 
     /// Nothing at all is open, so there is something to begin with.
@@ -938,8 +925,7 @@ impl Shell {
     }
 
     pub fn tabs_show(&self) -> bool {
-        // Without a paper there would be nothing else.
-        !self.has_paper() || !self.panes.is_lemma_expanded()
+        self.panes.tabs_show()
     }
 
     pub fn lemma_shows(&self) -> bool {
@@ -948,11 +934,6 @@ impl Shell {
 
     pub fn pages_show(&self) -> bool {
         self.has_paper() && self.panes.layout.with(|layout| layout.pages)
-    }
-
-    /// Neither a tab nor Settings.
-    fn is_empty(&self) -> bool {
-        !self.has_front() && !self.panes.settings.get()
     }
 
     fn info_shows(&self) -> bool {
@@ -977,11 +958,12 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     let (closing, keys, focused, unclaimed) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
     let pressed = shell.clone();
     let (size, is_marked) = (shell.lean.window, shell.is_marked);
+    let tabs = Tabs::new(&shell);
     let window = Stack::vertical()
-        .children((frame::title_bar(&shell), body(&shell), status_bar(&shell)))
+        .children((frame::title_bar(&shell), body(&shell, tabs), status_bar(&shell)))
         // Laid out against the window itself, which a wrapper of no size would prevent.
         .children(xvc_core::resize_edges(shell.frame.is_maximized))
-        .children((menu::view(&shell), frame::stage(&shell.frame), over::view(&shell)))
+        .children((held_tab(tabs), menu::view(&shell), frame::stage(&shell.frame), over::view(&shell)))
         .on_event_cont(listener::WindowCloseRequested, move |cx, _| {
             if closing.may_close() {
                 closing.wind_up();
@@ -1047,7 +1029,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     frame::follow(window, shell.frame.clone())
 }
 
-fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
+fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
     let explorer = {
         let (shown, sized, dragged) = (shell.clone(), shell.clone(), shell.clone());
         let edge = shell.edge(Region::Files);
@@ -1104,7 +1086,7 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
     };
     let (size, begins, begun) = (shell.body, shell.clone(), shell.clone());
     let project = Stack::horizontal()
-        .children((explorer, work(shell), columns, pages))
+        .children((explorer, work(shell, tabs), columns, pages))
         .style(move |s| s.size_full().padding_horiz(theme::GAP).apply_if(begins.is_start(), |s| s.hide()));
     let start = Stack::new()
         .children(start::view(shell))
@@ -1115,81 +1097,11 @@ fn body(shell: &Rc<Shell>) -> impl IntoView + use<> {
         .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0))
 }
 
-/// Source, InfoView and Lemma. Each file and each paper keeps its own views,
-/// so that going from one to another changes nothing in them.
-fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
+/// The tabs, InfoView and Lemma.
+fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
     let session = shell.session;
-    let (panes, in_settings) = (shell.panes, shell.panes.settings);
-    // Whether what is in front can be seen.
-    let open = {
-        let shell = shell.clone();
-        Memo::new(move |_| shell.tabs_show() && !in_settings.get())
-    };
-    let list = shell.sources.list;
-    let is_source = {
-        let shell = shell.clone();
-        Memo::new(move |_| open.get() && shell.front_source().is_some())
-    };
-    let sources = Stack::new()
-        .keyed_children(move || list.get(), |source| source.file.number, {
-            let shell = shell.clone();
-            move |source: Rc<SourceView>| {
-                let number = source.file.number;
-                let shown = Memo::new(move |_| open.get() && panes.is_in_front(number));
-                Stack::new()
-                    .children(source::view(&shell, source, shown))
-                    .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
-            }
-        })
-        .style(move |s| s.size_full().apply_if(!is_source.get(), |s| s.hide()));
-    let files = shell.lean.files;
-    let open_menu: lean_editor::OpenMenu = {
-        let shell = Rc::downgrade(shell);
-        Rc::new(move |file, at| {
-            if let Some(shell) = shell.upgrade() {
-                shell.lean_menu(file, at);
-            }
-        })
-    };
-    let files = Stack::new()
-        .keyed_children(
-            move || files.get(),
-            |lean| lean.file.number,
-            move |lean| {
-                let number = lean.file.number;
-                let shown = Memo::new(move |_| open.get() && panes.is_in_front(number));
-                Stack::new()
-                    .children(lean_editor::view(lean, shown, open_menu.clone()))
-                    .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
-            },
-        )
-        .style({
-            let shell = shell.clone();
-            move |s| s.size_full().apply_if(!open.get() || !shell.is_lean(), |s| s.hide())
-        });
-    let all = shell.references;
-    let references = Stack::new()
-        .keyed_children(
-            move || all.get(),
-            |reference| reference.number,
-            move |reference| {
-                let number = reference.number;
-                let shown = Memo::new(move |_| open.get() && panes.is_in_front(number));
-                let visible = reference.reader.visible;
-                Effect::new(move |_| visible.set(shown.get()));
-                Stack::new()
-                    .children(reference_view(&reference))
-                    .style(move |s| s.size_full().apply_if(!shown.get(), |s| s.hide()))
-            },
-        )
-        .style({
-            let shell = shell.clone();
-            move |s| s.size_full().apply_if(!open.get() || shell.reference().is_none(), |s| s.hide())
-        });
     let source = {
-        let shell = shell.clone();
-        let (settings, first) = settings::view(&shell);
-        shell.first_setting.set(Some(first));
+        let (shown, in_settings) = (shell.clone(), shell.panes.settings);
         let message = {
             // Over the pages, if they are there.
             let shell = shell.clone();
@@ -1198,16 +1110,19 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 session.notice.get()
             })
         };
+        // What lies under Settings is not there for the keyboard either.
+        let open = Stack::new()
+            .children(work_area(tabs))
+            .style(move |s| s.size_full().apply_if(in_settings.get(), |s| s.hide()));
         let views = Stack::new()
-            .children((sources, files, references, settings, message))
+            .children((open, settings_pane(shell), message))
             .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0));
-        let edge = shell.edge(Region::Tabs);
         let column = Stack::vertical()
-            .children((start::no_main_strip(&shell), tabs(&shell), finder::view(&shell), views))
-            .style(|s| s.size_full().min_width(0.0));
+            .children((start::no_main_strip(shell), views))
+            .style(|s| s.size_full().min_width(0.0).gap(theme::GAP));
         shell.region(Region::Tabs, column).style(move |s| {
-            let s = s.sheet(theme::surface()).border_color(edge()).flex_grow(1.0).flex_basis(0.0);
-            s.apply_if(!shell.tabs_show() || shell.is_empty(), |s| s.hide())
+            let s = s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).min_height(0.0);
+            s.apply_if(!shown.tabs_show(), |s| s.hide())
         })
     };
     let between = |axis: Axis| {
@@ -1259,7 +1174,7 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
         Stack::new().children((source, between(Axis::Vertical), between(Axis::Horizontal), info)).style(move |s| {
             let s = s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0);
             let s = if shell.placement() == Placement::Right { s.flex_row() } else { s.flex_col() };
-            s.apply_if(!shell.tabs_show() || shell.is_empty(), |s| s.hide())
+            s.apply_if(!shell.tabs_show(), |s| s.hide())
         })
     };
     let rows = {
@@ -1290,340 +1205,38 @@ fn work(shell: &Rc<Shell>) -> impl IntoView + use<> {
         })
     };
     Stack::vertical()
-        .children((source, rows, lemma, no_main(shell)))
+        .children((source, rows, lemma))
         .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).height_full())
 }
 
-/// A project in which nothing is open.
-fn no_main(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let shown = shell.clone();
-    Stack::new().children(start::no_main(shell)).style(move |s| {
-        s.sheet(theme::surface()).width_full().flex_grow(1.0).flex_basis(0.0).apply_if(!shown.is_empty(), |s| s.hide())
-    })
-}
-
-/// The open files: the main document, and the others beside it.
-fn tabs(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let (session, list, panes) = (shell.session, shell.sources.list, shell.panes);
-    let in_settings = panes.settings;
-    // Files of one name say which folder they are in.
-    let apart = {
-        let shell = shell.clone();
-        Memo::new(move |_| {
-            let mut paths: Vec<PathBuf> = list.with(|all| all.iter().map(|one| one.file.follow_path()).collect());
-            paths.extend(shell.lean.files.with(|all| all.iter().map(|one| one.file.path()).collect::<Vec<_>>()));
-            paths.extend(shell.references.with(|all| all.iter().map(|one| one.path.clone()).collect::<Vec<_>>()));
-            let apart = project::tell_apart(&paths);
-            paths.into_iter().zip(apart).filter_map(|(path, place)| Some((path, place?))).collect::<HashMap<_, _>>()
-        })
-    };
-    let is_in_front = move |number: u64| !in_settings.get() && panes.is_in_front(number);
-    // How wide the row is, the names in it, and the part of them that is seen.
-    let (width, room) = (RwSignal::new(600.0), RwSignal::new(0.0));
-    let names = [RwSignal::new(0.0), RwSignal::new(0.0)];
-    // The paper and what is in front keep their place and their buttons in a
-    // narrow pane, with shorter names. Controls that would push them out get a
-    // row of their own.
-    let is_reference = {
-        let shell = shell.clone();
-        Memo::new(move |_| shell.reference().is_some() && !in_settings.get())
-    };
-    let is_split = Memo::new(move |_| is_reference.get() && width.get() - names[0].get() < CONTROLS + 200.0);
-    let paper_name = Memo::new(move |_| (width.get() / 2.0 - 60.0).clamp(48.0, NAME));
-    let file_name = Memo::new(move |_| {
-        let beside = if is_reference.get() && !is_split.get() { CONTROLS } else { 60.0 };
-        (width.get() - names[0].get() - beside - 90.0).clamp(48.0, NAME).round()
-    });
-    let is_main = move |source: &Rc<SourceView>| {
-        session.with(|session| session.as_ref().is_some_and(|session| Rc::ptr_eq(&session.source, source)))
-    };
-    let choose_source = move |source: &Rc<SourceView>| {
-        let source = source.clone();
-        move || {
-            panes.show(Some(source.file.number));
-            let source = source.clone();
-            Timer::next_frame(move || source.focus());
-        }
-    };
-    let papers = Stack::horizontal()
-        .keyed_children(
-            move || list.get().into_iter().filter(is_main).collect::<Vec<_>>(),
-            |source| source.file.number,
-            move |source| {
-                let number = source.file.number;
-                let is_front = move || is_in_front(number);
-                let dot = Some(saved_dot(&source.file));
-                let choose = choose_source(&source);
-                tab(&source.file.path(), dot, is_front, (paper_name, room), apart, choose, None::<fn()>)
-            },
-        )
-        .on_event_cont(listener::LayoutChanged, move |_, e| names[0].set(e.new_box.width()))
-        .style(|s| s.height_full().flex_shrink(0.0));
-    let closing_source = shell.clone();
-    let sources = Stack::horizontal()
-        .keyed_children(
-            move || list.get().into_iter().filter(|source| !is_main(source)).collect::<Vec<_>>(),
-            // A file that moves gets a new tab and keeps its editor.
-            |source| (source.file.number, source.file.follow_path()),
-            move |source| {
-                let (path, shell) = (source.file.path(), closing_source.clone());
-                let (number, closed) = (source.file.number, OpenDocument::Source(source.clone()));
-                let is_front = move || is_in_front(number);
-                let dot = Some(saved_dot(&source.file));
-                let choose = choose_source(&source);
-                let close = Some(move || shell.close_document(&closed));
-                tab(&path, dot, is_front, (file_name, room), apart, choose, close)
-            },
-        )
-        .style(|s| s.height_full().flex_shrink(0.0));
-    let closing_lean = shell.clone();
-    let files = shell.lean.files;
-    let files = Stack::horizontal()
-        .keyed_children(
-            move || files.get(),
-            |lean| lean.file.number,
-            move |file: Rc<LeanFile>| {
-                let (number, closed) = (file.file.number, OpenDocument::Lean(file.clone()));
-                let shell = closing_lean.clone();
-                let view = file.view.clone();
-                let choose = move || {
-                    panes.show(Some(number));
-                    view.focus();
-                };
-                let is_front = move || is_in_front(number);
-                let dot = Some(saved_dot(&file.file));
-                let close = Some(move || shell.close_document(&closed));
-                tab(&file.file.path(), dot, is_front, (file_name, room), apart, choose, close)
-            },
-        )
-        .style(|s| s.height_full().flex_shrink(0.0));
-    let all = shell.references;
-    let closing = shell.clone();
-    let references = Stack::horizontal()
-        .keyed_children(
-            move || all.get(),
-            |reference| reference.number,
-            move |reference: Rc<Reference>| {
-                let (path, shell) = (reference.path.clone(), closing.clone());
-                let (number, chosen) = (reference.number, path.clone());
-                let reader = reference.reader.clone();
-                let turning = shell.clone();
-                let choose = move || {
-                    turning.leave_for(&chosen);
-                    panes.show(Some(number));
-                    let reader = reader.clone();
-                    Timer::next_frame(move || reader.focus());
-                };
-                let is_front = move || is_in_front(number);
-                tab(
-                    &reference.path,
-                    None,
-                    is_front,
-                    (file_name, room),
-                    apart,
-                    choose,
-                    Some(move || shell.close_reference(&path)),
-                )
-            },
-        )
-        .style(|s| s.height_full().flex_shrink(0.0));
-    let settings = {
-        let shell = shell.clone();
-        let close = Some(move || shell.toggle_settings());
-        Stack::new()
-            .children(tab(
-                Path::new("Settings"),
-                None,
-                move || in_settings.get(),
-                (file_name, room),
-                apart,
-                || {},
-                close,
-            ))
-            .style(move |s| s.height_full().apply_if(!in_settings.get(), |s| s.hide()))
-    };
-    let files = Stack::horizontal()
-        .children((sources, files, references, settings))
-        .on_event_cont(listener::LayoutChanged, move |_, e| names[1].set(e.new_box.width()))
-        .style(|s| s.height_full().flex_shrink(0.0));
-    // More names than fit are scrolled, and the one in front comes into view.
-    let files = Scroll::new(files)
-        .scroll_style(|s| s.hide_bars(true).vertical_scroll_as_horizontal(true))
-        .on_event_cont(listener::LayoutChanged, move |_, e| room.set(e.new_box.width()))
-        .style(|s| s.height_full().min_width(0.0).flex_shrink(1.0));
-    let (layout, trail, lean) = (panes.layout, shell.lean.trail, shell.lean.clone());
-    let info = shell.clone();
-    let (with_trail, with_info) = (shell.clone(), shell.clone());
-    // The controls of the reference in front. A paper by someone else needs no
-    // header of its own. What is in its menu too makes way for the names.
-    let left = move || if is_split.get() { 1000.0 } else { width.get() - names[0].get() - names[1].get() + 130.0 };
-    let controls = Stack::horizontal()
-        .keyed_children(
-            move || all.get(),
-            |reference| reference.number,
-            move |reference: Rc<Reference>| {
-                let number = reference.number;
-                let keys = reference.reader.clone();
-                Stack::new()
-                    .children(reader::controls(&reference.reader, left))
-                    .on_event(listener::KeyDown, move |cx, e| keys.on_key(cx, &e.event))
-                    .style(move |s| s.apply_if(!is_in_front(number), |s| s.hide()))
-            },
-        )
-        .style(move |s| {
-            let s = s.flex_shrink(0.0);
-            s.apply_if(is_split.get(), |s| {
-                let s = s.width_full().height(theme::PANE_HEADER - 4.0).items_center().justify_end();
-                s.border_top(1.0).border_color(theme::border_subtle())
-            })
-        });
-    let (leaving, reading) = (shell.clone(), shell.clone());
-    let writing = icon_button(icon::UNDO, "Return to writing (Ctrl+F12)", move || {
-        if let Some(paper) = Effect::untrack(|| leaving.reference()) {
-            leaving.return_from(&paper);
-        }
-    });
-    let writing = Stack::new().children(writing).style(move |s| {
-        let is_reading = reading.reference().is_some() && !in_settings.get();
-        s.flex_shrink(0.0).apply_if(!is_reading || !reading.ways.get().writing, |s| s.hide())
-    });
-    let back = icon_button(icon::ARROW_LEFT, "Back to where you came from (Alt+Left)", move || lean.go_back());
-    let back = Stack::new().children(back).style(move |s| {
-        s.apply_if(!with_trail.is_lean() || in_settings.get() || trail.with(Vec::is_empty), |s| s.hide())
-    });
-    let show_info = icon_button(icon::INFO, "Show InfoView (Ctrl+I)", move || info.toggle_info());
-    let show_info = Stack::new().children(show_info).style(move |s| {
-        let is_there = layout.with(|layout| layout.info);
-        s.apply_if(!with_info.is_lean() || in_settings.get() || is_there, |s| s.hide())
-    });
-    let row = Stack::horizontal().children((papers, files, spacer(), writing, back, show_info)).style(move |s| {
-        let s = s.height(theme::PANE_HEADER - 1.0).min_width(0.0).items_center();
-        if is_split.get() { s.width_full() } else { s.flex_grow(1.0).flex_basis(0.0) }
-    });
-    let header = Stack::new().children((row, controls));
-    header.on_event_cont(listener::LayoutChanged, move |_, e| width.set(e.new_box.width())).style(move |s| {
-        let s = s.width_full().flex_shrink(0.0).padding_horiz(6.0).items_center();
-        let s = if is_split.get() { s.flex_col() } else { s.flex_row() };
-        s.border_bottom(1.0).border_color(theme::border_subtle())
-    })
-}
-
-/// The least room for the controls of a reference, and the most for a name.
-const CONTROLS: f64 = 222.0;
-const NAME: f64 = 220.0;
-
-/// The dot that tells what is not on disk yet.
-fn saved_dot(file: &Rc<OpenFile>) -> AnyView {
-    let state = file.save_state;
-    let dot = Empty::new().style(move |s| {
-        let color = match state.get() {
-            SaveState::Saved => Color::TRANSPARENT,
-            SaveState::Unsaved => theme::subtle(),
-            _ => theme::danger().text,
-        };
-        s.size(8.0, 8.0).border_radius(4.0).flex_shrink(0.0).background(color)
-    });
-    dot.into_any()
-}
-
-/// One open file.
-fn tab<F: Fn() -> bool + 'static, G: Fn() + 'static, H: Fn() + 'static>(
-    path: &Path,
-    dot: Option<AnyView>,
-    is_front: F,
-    (most, room): (Memo<f64>, RwSignal<f64>),
-    apart: Memo<HashMap<PathBuf, String>>,
-    choose: G,
-    close: Option<H>,
-) -> impl IntoView + use<F, G, H> {
-    let is_front = Memo::new(move |_| is_front());
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    // A name can be long, and two files can have the same.
-    let whole = if path.is_absolute() { path.display().to_string() } else { String::new() };
-    let sign = if path.is_absolute() {
-        file_icon(&name).into_any()
-    } else {
-        icon(icon::SETTINGS, 15.0, theme::muted).into_any()
-    };
-    let own = path.to_path_buf();
-    let place = Memo::new(move |_| apart.with(|apart| apart.get(&own).cloned()));
-    let label = press_button()
+/// Settings, over the whole of the work area.
+fn settings_pane(shell: &Rc<Shell>) -> impl IntoView + use<> {
+    let (choices, first) = settings::view(shell);
+    shell.first_setting.set(Some(first));
+    let (is_open, closing, edge) = (shell.panes.settings, shell.clone(), shell.edge(Region::Tabs));
+    let header = Stack::horizontal()
         .children((
-            sign,
-            Label::new(name.clone())
-                .style(move |s| s.semibold().font_size(13.0).min_width(0.0).max_width(most.get()).text_ellipsis()),
-            text(move || place.get().unwrap_or_default()).style(move |s| {
-                s.color(theme::subtle())
-                    .font_size(12.0)
-                    .min_width(0.0)
-                    .max_width(most.get() * 0.7)
-                    .text_ellipsis()
-                    .apply_if(place.with(Option::is_none), |s| s.hide())
-            }),
+            icon(icon::SETTINGS, 15.0, theme::muted),
+            Label::new("Settings").style(|s| s.semibold()),
+            spacer(),
+            icon_button(icon::X, "Close Settings", move || closing.toggle_settings()),
         ))
-        .children(maybe(dot))
-        .on_click(move |_| choose())
-        .semantics({
-            let name = name.clone();
-            move |node| {
-                node.set_label(place.get().map_or_else(|| name.clone(), |place| format!("{name}, {place}")));
-            }
-        })
-        .style(move |s| {
-            s.height_full()
-                .min_width(0.0)
+        .style(|s| {
+            s.width_full()
+                .height(theme::PANE_HEADER)
+                .flex_shrink(0.0)
                 .gap(8.0)
+                .padding_left(14.0)
+                .padding_right(6.0)
                 .items_center()
-                .color(if is_front.get() { theme::text() } else { theme::muted() })
-                .hover(|s| s.color(theme::text()))
-                .focus_ring()
+                .border_bottom(1.0)
+                .border_color(theme::border_subtle())
         });
-    let label = with_live_tip(label, move || whole.clone()).style(|s| s.height_full().min_width(0.0));
-    // Of a tab that is scrolled away only this may be left, next to another name.
-    let is_near = RwSignal::new(false);
-    let sign = move || if is_front.get() || is_near.get() { theme::subtle() } else { Color::TRANSPARENT };
-    let close = close.map(|close| {
-        let label = format!("Close {name}");
-        let close = press_button()
-            .children(icon(icon::X, 13.0, sign))
-            .on_click(move |_| close())
-            .on_event_cont(listener::FocusGained, move |_, _| is_near.set(true))
-            .on_event_cont(listener::FocusLost, move |_, _| is_near.set(false))
-            .accessible_label(label.clone())
-            .style(|s| {
-                s.size(20.0, 20.0)
-                    .flex_shrink(0.0)
-                    .items_center()
-                    .justify_center()
-                    .border_radius(5.0)
-                    .hover(|s| s.background(theme::hover()))
-                    .focus_ring()
-            });
-        with_live_tip(close, move || label.clone())
-    });
-    let closes = close.is_some();
-    let tab = Stack::horizontal()
-        .children(label)
-        .children(maybe(close))
-        .on_event_cont(listener::PointerEnter, move |_, _| is_near.set(true))
-        .on_event_cont(listener::PointerLeave, move |_, _| is_near.set(false));
-    let id = tab.id();
-    Effect::new(move |_| {
-        room.track();
-        if is_front.get() {
-            Timer::next_frame(move || id.scroll_to(None));
-        }
-    });
-    tab.style(move |s| {
-        let line = if is_front.get() { theme::accent_line().with_alpha(0.75) } else { Color::TRANSPARENT };
-        s.height_full()
-            .flex_shrink(0.0)
-            .gap(2.0)
-            .padding_left(12.0)
-            .padding_right(if closes { 4.0 } else { 12.0 })
-            .items_center()
-            .border_bottom(2.0)
-            .border_color(line)
+    let choices =
+        Stack::new().children(choices).style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_height(0.0));
+    Stack::vertical().children((header, choices)).style(move |s| {
+        let s = s.absolute().inset(0.0).sheet(theme::surface()).border_color(edge());
+        s.apply_if(!is_open.get(), |s| s.hide())
     })
 }
 

@@ -62,7 +62,8 @@ impl Desk {
     }
 
     fn names(&self) -> Vec<String> {
-        self.strip().into_iter().map(|tab| tab.name).collect()
+        // Without what is said of a file that is not saved.
+        self.strip().into_iter().map(|tab| tab.name.split(',').next().unwrap().to_owned()).collect()
     }
 
     fn tab(&self, name: &str) -> Point {
@@ -85,6 +86,23 @@ impl Desk {
         let press = PointerButtonEvent { button: Some(button), pointer, state };
         self.test.window.dispatch_event(Event::Pointer(PointerEvent::Down(press.clone())));
         self.test.window.dispatch_event(Event::Pointer(PointerEvent::Up(press)));
+        self.test.settle();
+    }
+
+    /// Hold a tab, and have the pointer at this point.
+    fn hold(&mut self, name: &str, at: Point) {
+        let from = self.tab(name);
+        self.test.window.pointer_down(from.x, from.y);
+        for step in 1..=4 {
+            let to = from.lerp(at, f64::from(step) / 4.0);
+            self.test.window.pointer_move(to.x, to.y);
+        }
+        self.test.settle();
+        assert!(self.test.shell.panes.dock.held().is_some());
+    }
+
+    fn drop(&mut self, at: Point) {
+        self.test.window.pointer_up(at.x, at.y);
         self.test.settle();
     }
 
@@ -148,7 +166,7 @@ fn tabs_stand_by_what_they_are_and_then_as_they_were_opened() {
     // Files of one name say which folder they are in, for as long as there are two.
     desk.open(&desk.at("Book/closed/proof.tex"));
     let names = desk.names();
-    assert!(names[1].starts_with("proof.tex") && names[3].starts_with("proof.tex"), "{names:?}");
+    assert_eq!([&names[1], &names[3]], ["proof.tex", "proof.tex"]);
     let shown = desk.tip(desk.tab("notes.md"));
     assert!(shown.contains(&"open".into()) && shown.contains(&"closed".into()), "{shown:?}");
     desk.click(desk.place_of("Close proof.tex").unwrap().center());
@@ -234,10 +252,64 @@ fn a_right_press_on_a_tab_changes_nothing() {
 }
 
 #[test]
-fn the_middle_button_chooses_like_the_first_one() {
+fn the_middle_button_closes_a_tab_unless_it_is_the_main_document() {
     let mut desk = mixed();
     desk.click_with(PointerButton::Auxiliary, desk.tab("nash.pdf"));
-    assert_eq!((desk.names().len(), desk.front()), (4, Some(desk.at("Book/nash.pdf"))));
+    assert_eq!(desk.names(), ["main.tex", "proof.tex", "One.lean"]);
+    desk.test.type_in("On ");
+    assert_eq!(desk.text_of(CHAPTER), "On An open proof.\n");
+    desk.click_with(PointerButton::Auxiliary, desk.tab("main.tex"));
+    assert_eq!((desk.names().len(), desk.front()), (3, Some(desk.at(CHAPTER))));
+}
+
+#[test]
+fn a_tab_can_be_moved_along_the_row_and_is_there_again_next_time() {
+    let mut desk = mixed();
+    desk.open(&desk.at("Book/notes.md"));
+    let place = Point::new(desk.tab("proof.tex").x - 20.0, desk.tab("proof.tex").y);
+    desk.hold("notes.md", place);
+    desk.drop(place);
+    assert_eq!(desk.names(), ["main.tex", "notes.md", "proof.tex", "One.lean", "nash.pdf"]);
+    desk.test.type_in("My ");
+    assert_eq!(desk.text_of("Book/notes.md"), "My A note.\n");
+    desk.test.settle();
+    let kept = desk.test.shell.projects.find(&desk.at("Book")).unwrap();
+    assert_eq!(
+        kept.tabs.iter().map(|tab| tab.path.as_str()).collect::<Vec<_>>(),
+        ["main.tex", "notes.md", "open/proof.tex"]
+    );
+    // A drop that brings up a paper keeps the way back to the text, as a click does.
+    let end = Point::new(desk.tab("nash.pdf").x + 60.0, place.y);
+    desk.hold("nash.pdf", end);
+    desk.drop(end);
+    assert_eq!(desk.front(), Some(desk.at("Book/nash.pdf")));
+    desk.click(desk.place_of("Return to writing (Ctrl+F12)").expect("a way back").center());
+    desk.test.type_in("own ");
+    assert_eq!(desk.text_of("Book/notes.md"), "My own A note.\n");
+    let mut desk = desk.again();
+    desk.open(&desk.at("Book"));
+    desk.test.control("m");
+    assert_eq!(desk.names(), ["main.tex", "notes.md", "proof.tex"]);
+    assert_eq!(desk.front(), Some(desk.at("Book/notes.md")));
+}
+
+#[test]
+fn escape_lets_go_of_a_tab_and_does_nothing_else() {
+    let mut desk = mixed();
+    desk.test.control("f");
+    let (before, bar) = (desk.names(), desk.place_of("Match case, off"));
+    let place = Point::new(desk.tab("main.tex").x - 20.0, desk.tab("main.tex").y);
+    desk.hold("nash.pdf", place);
+    // Nor does any other key do something meanwhile.
+    desk.test.control(",");
+    desk.test.window.type_text("lost");
+    desk.test.press(NamedKey::Escape);
+    desk.drop(place);
+    assert_eq!((desk.names(), desk.front()), (before, Some(desk.at(CHAPTER))));
+    assert!(bar.is_some() && desk.place_of("Match case, off") == bar);
+    assert!(!desk.test.shell.panes.settings.get_untracked());
+    desk.test.type_in("Still ");
+    assert_eq!(desk.text_of(CHAPTER), "Still An open proof.\n");
 }
 
 #[test]
@@ -248,8 +320,6 @@ fn a_tab_tells_the_whole_path() {
         let said = desk.tip(desk.tab(tab));
         assert!(said.contains(&path), "{tab}: {said:?}");
     }
-    let close = desk.place_of("Close proof.tex").unwrap().center();
-    assert_eq!(desk.tip(close).iter().filter(|said| *said == "Close proof.tex").count(), 2);
 }
 
 #[test]
@@ -388,4 +458,51 @@ fn the_find_bar_is_there_for_a_source_and_for_nothing_else() {
     desk.test.press(NamedKey::Escape);
     desk.test.type_in("shut");
     assert_eq!(desk.text_of(CHAPTER), "An shut !.\n");
+}
+
+#[test]
+fn a_paper_has_its_controls_above_its_pages_and_out_of_the_row_of_tabs() {
+    let mut desk = mixed();
+    let reader = desk.test.shell.references.get_untracked()[0].reader.clone();
+    desk.until("it is read", |_| reader.shown.with_untracked(Option::is_some));
+    let zoom = |desk: &Desk| desk.place_of("Zoom and layout");
+    assert_eq!(zoom(&desk), None);
+    desk.click(desk.tab("nash.pdf"));
+    let work = desk.test.shell.panes.dock.work.get_untracked().unwrap().visual_rect();
+    let place = zoom(&desk).unwrap();
+    let below = work.y0 + theme::PANE_HEADER..work.y0 + 2.0 * theme::PANE_HEADER;
+    assert!(below.contains(&place.y0) && below.contains(&place.y1) && work.x1 - place.x1 < 200.0, "{place} in {work}");
+    // They act on this paper, and hand the keyboard back to its pages.
+    desk.click(desk.place_of("Find (Ctrl+F)").unwrap().center());
+    desk.test.type_in("equilibrium");
+    assert!(desk.text_of(CHAPTER).starts_with("An open") && zoom(&desk) == Some(place));
+    desk.click(desk.tab("One.lean"));
+    assert_eq!(zoom(&desk), None);
+}
+
+#[test]
+fn settings_lie_over_the_tabs_with_a_name_and_a_way_out() {
+    let mut desk = mixed();
+    desk.test.control(",");
+    assert!(desk.strip().is_empty());
+    desk.click(desk.place_of("Close Settings").unwrap().center());
+    assert_eq!((desk.names().len(), desk.place_of("Close Settings")), (4, None));
+    desk.test.type_in("Then ");
+    assert_eq!(desk.text_of(CHAPTER), "Then An open proof.\n");
+}
+
+#[test]
+fn a_press_beside_the_list_of_an_empty_project_leaves_the_keyboard_there() {
+    let mut desk = desk();
+    desk.make(&[("Notes/one.md", "One.\n"), ("Notes/two.md", "Two.\n")]);
+    desk.open(&desk.at("Notes"));
+    let has_list = |desk: &Desk| desk.test.shell.region.get_untracked() == Some(Region::Files);
+    desk.test.focus(Region::Files);
+    assert!(has_list(&desk) && desk.front().is_none());
+    desk.click(desk.place_of("Choose the main document…").unwrap().center());
+    desk.test.press(NamedKey::Escape);
+    assert!(has_list(&desk));
+    // Nor is there anything else to go to with F6.
+    desk.test.press(NamedKey::F6);
+    assert!(has_list(&desk));
 }

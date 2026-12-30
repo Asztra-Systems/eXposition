@@ -18,7 +18,7 @@ use floem::views::PlaceholderTextClass;
 use crate::shell::Shell;
 use crate::source::SourceView;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, icon, icon_button, icon_button_of, press_button, text, with_tip};
+use crate::widgets::{Emphasis, begin_behind, button, icon, icon_button, icon_button_of, press_button, text, with_tip};
 
 /// The matches in one source.
 #[derive(Default)]
@@ -49,7 +49,8 @@ pub struct Finder {
     from: Cell<usize>,
     /// The way back to there is kept once.
     has_left: Cell<bool>,
-    fields: RefCell<[Option<ViewId>; 2]>,
+    /// Those of the bar that is there now.
+    fields: Rc<RefCell<[Option<ViewId>; 2]>>,
 }
 
 impl Finder {
@@ -67,7 +68,7 @@ impl Finder {
             search: RefCell::default(),
             from: Cell::default(),
             has_left: Cell::default(),
-            fields: RefCell::default(),
+            fields: Rc::default(),
         })
     }
 
@@ -81,10 +82,9 @@ impl Finder {
     }
 
     fn focus(&self, field: usize) {
-        if let Some(field) = self.fields.borrow()[field] {
-            // It has to be there before it can have the keyboard.
-            Timer::next_frame(move || field.request_focus());
-        }
+        let fields = self.fields.clone();
+        // The bar may only be made now. What was looked for before is in it.
+        Timer::next_frame(move || fields.borrow()[field].into_iter().for_each(begin_behind));
     }
 }
 
@@ -282,9 +282,10 @@ pub fn choice(sign: &'static str, name: &'static str, is_on: RwSignal<bool>) -> 
     with_tip(button, name)
 }
 
+/// The bar, for as long as it is open above one source.
 pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let finder = shell.finder.clone();
-    let (is_open, replaces, found, said) = (finder.is_open, finder.replaces, finder.found, finder.said);
+    let (replaces, found, said) = (finder.replaces, finder.found, finder.said);
     let (sought, with) = (field(finder.query, "Find in this file"), field(finder.with, "Replace with"));
     finder.fields.replace([Some(sought.id()), Some(with.id())]);
     let front = shell.clone();
@@ -354,7 +355,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
             button(None, || "Replace all".into(), Emphasis::Plain, some, move || all.replace_all()),
         ))
         .style(move |s| s.width_full().gap(3.0).items_center().apply_if(!replaces.get(), |s| s.hide()));
-    let (keys, shown) = (shell.clone(), shell.clone());
+    let keys = shell.clone();
     let with_id = finder.fields.borrow()[1];
     Stack::vertical()
         .children((finding, replacing))
@@ -387,7 +388,6 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 .padding_vert(6.0)
                 .border_bottom(1.0)
                 .border_color(theme::border_subtle())
-                .apply_if(!is_open.get() || shown.panes.settings.get() || shown.front_source().is_none(), |s| s.hide())
         })
 }
 

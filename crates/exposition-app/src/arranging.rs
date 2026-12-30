@@ -303,7 +303,7 @@ impl Shell {
 
     /// Close these. What cannot be saved stays open, and in front if it was there.
     fn close(self: &Rc<Self>, open: &Open) -> Closed {
-        let order = self.sources.list.with_untracked(|list| list.iter().map(|one| one.file.path()).collect());
+        let order = self.panes.sources_by_tab().iter().map(|one| one.file.path()).collect();
         let mut files = Vec::new();
         files.extend(open.sources.iter().map(|one| (one.file.path(), Some(one.left()))));
         files.extend(open.lean.iter().map(|one| (one.file.path(), None)));
@@ -311,7 +311,7 @@ impl Shell {
         let offered = |file: &Rc<OpenFile>| Some((file.path(), file.id(), file.never_saved.get_untracked()?));
         let never_saved = open.files().filter_map(offered).collect();
         let front = Effect::untrack(|| self.front_path()).filter(|front| files.iter().any(|(path, _)| path == front));
-        let in_front = Effect::untrack(|| self.panes.front());
+        let in_front = Effect::untrack(|| self.panes.in_use());
         Effect::batch(|| {
             if front.is_some() {
                 self.panes.bring_forward(None);
@@ -334,7 +334,7 @@ impl Shell {
 
     /// Open what was closed, now that `from` is at `to`.
     fn open_again(self: &Rc<Self>, closed: Closed, from: &Path, to: &Path) {
-        let before = Effect::untrack(|| self.panes.front());
+        let before = Effect::untrack(|| self.panes.in_use());
         for (path, id, text) in closed.never_saved {
             let path = moved_path(&path, from, to);
             // What is no text any more is not opened. Where this is now, it is found once the file

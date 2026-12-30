@@ -26,7 +26,7 @@ use crate::restoring::were;
 use crate::session::Session;
 use crate::shell::{Region, Shell};
 use crate::source::SourceView;
-use crate::sources::{OnReport, Sources};
+use crate::sources::OnReport;
 
 /// What to do in a folder once it is open.
 #[derive(Clone, Default)]
@@ -182,7 +182,6 @@ impl Shell {
         Effect::batch(|| {
             self.panes.settings.set(false);
             self.panes.revealed.set(false);
-            self.panes.bring_forward(None);
             if let Some(session) = self.session.get_untracked() {
                 self.session.set(None);
                 session.close();
@@ -518,8 +517,7 @@ impl Shell {
 
     /// Follow what is open, and keep it once nothing has changed for a moment.
     pub fn record_changes(self: &Rc<Self>) {
-        let (session, open) = (self.session, self.tree.open);
-        let sources: Rc<Sources> = self.sources.clone();
+        let (session, open, tabs) = (self.session, self.tree.open, self.panes.dock.layout);
         let shell = Rc::downgrade(self);
         let (folder, seen) = (self.folder, shell.clone());
         // Only another file in front moves the list. A folder that the
@@ -534,7 +532,7 @@ impl Shell {
         self.scope.create_effect(move |_| {
             session.track();
             open.track();
-            sources.list.track();
+            tabs.track();
             let Some(shell) = shell.upgrade() else { return };
             // Also when that gets another path.
             if let Some(source) = shell.front_source() {
@@ -556,7 +554,7 @@ impl Shell {
         let name = |path: &Path| project::relative(&folder, path);
         let main = self.session.get_untracked().map(|session| session.paper.path());
         let last = self.last_source.borrow().clone();
-        let tabs = self.sources.list.get_untracked();
+        let tabs = self.panes.sources_by_tab();
         self.projects.keep(Project {
             main: main
                 .clone()

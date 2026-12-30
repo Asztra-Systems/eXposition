@@ -11,10 +11,10 @@ use std::time::SystemTime;
 use exposition_workspace::files::ContentHash;
 use floem::prelude::*;
 
-use super::{Desk, Document, Keep, Reader, view};
+use super::{Desk, Document, Keep, Reader, controls, view};
 use crate::file::next_number;
 use crate::theme;
-use crate::widgets::{Emphasis, button, icon, text};
+use crate::widgets::{Emphasis, button, icon, spacer, text};
 
 /// The size of a file and when it was last changed.
 type Stamp = (u64, SystemTime);
@@ -126,7 +126,35 @@ pub fn reference_view(reference: &Rc<Reference>) -> impl IntoView + use<> {
                 .padding(24.0)
                 .apply_if(shown.with(Option::is_some), |s| s.hide())
         });
-    Stack::new()
+    let pages = Stack::new()
         .children((view(&reference.reader), empty))
-        .style(|s| s.size_full().min_width(0.0).min_height(0.0).background(theme::sunken()).border_radius(12.0))
+        .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_width(0.0).min_height(0.0));
+    Stack::vertical().children((toolbar(&reference.reader), pages)).style(|s| {
+        // Below the tabs, inside of the line around the pane.
+        s.size_full()
+            .min_width(0.0)
+            .min_height(0.0)
+            .background(theme::sunken())
+            .border_bottom_left_radius(11.0)
+            .border_bottom_right_radius(11.0)
+    })
+}
+
+/// The controls above the pages, as the paper that is written has them. The name is in the tab.
+fn toolbar(reader: &Rc<Reader>) -> impl IntoView + use<> {
+    let (width, keys) = (RwSignal::new(600.0), reader.clone());
+    Stack::horizontal()
+        // They count on a name beside them, which leaves that much more here.
+        .children((spacer(), controls(reader, move || width.get() + 110.0)))
+        .on_event_cont(listener::LayoutChanged, move |_, e| width.set(e.new_box.width()))
+        .on_event(listener::KeyDown, move |cx, e| keys.on_key(cx, &e.event))
+        .style(|s| {
+            s.width_full()
+                .height(theme::PANE_HEADER)
+                .flex_shrink(0.0)
+                .padding_horiz(6.0)
+                .items_center()
+                .border_bottom(1.0)
+                .border_color(theme::border_subtle())
+        })
 }

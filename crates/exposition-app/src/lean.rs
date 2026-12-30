@@ -306,7 +306,7 @@ impl Lean {
 
     /// The file in front.
     pub fn front_file(&self) -> Option<Rc<LeanFile>> {
-        let front = self.panes.front()?;
+        let front = self.panes.in_use()?;
         self.files.with(|files| files.iter().find(|lean| lean.file.number == front).cloned())
     }
 

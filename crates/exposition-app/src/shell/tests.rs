@@ -69,6 +69,10 @@ impl Shell {
     fn unsaved_notes(&self) -> Option<Rc<Reference>> {
         self.unsaved_papers().first().cloned()
     }
+
+    fn close_reference(self: &Rc<Self>, path: &Path) {
+        self.close_document(&self.document_at(path).unwrap());
+    }
 }
 
 impl Test {

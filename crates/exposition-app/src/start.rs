@@ -590,7 +590,7 @@ fn none(shell: &Rc<Shell>) -> impl IntoView + use<> {
 /// Said above the tabs while something else is in front.
 pub fn no_main_strip(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let vanished = shell.vanished;
-    let (named, chooses) = (shell.clone(), shell.clone());
+    let (named, chooses, shown) = (shell.clone(), shell.clone(), shell.clone());
     let choose = button(
         None,
         || "Choose another…".into(),
@@ -621,8 +621,9 @@ pub fn no_main_strip(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 .items_center()
                 .color(tone.text)
                 .background(tone.plane)
-                .border_bottom(1.0)
+                .border(1.0)
                 .border_color(tone.border)
-                .apply_if(vanished.with(Option::is_none), |s| s.hide())
+                .border_radius(12.0)
+                .apply_if(vanished.with(Option::is_none) || !shown.has_front(), |s| s.hide())
         })
 }
