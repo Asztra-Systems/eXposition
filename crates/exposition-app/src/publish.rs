@@ -183,7 +183,7 @@ impl Shell {
         if !session.paper.can_compile() {
             return self.ask(Question::new("There are no pages", session.paper.guidance(), "Close"));
         }
-        if !self.unsaved().is_empty() {
+        if !self.at_risk().is_empty() {
             return session.tell("Your last changes are not saved, so they would be missing. Save them first.");
         }
         let (shell, number) = (Rc::downgrade(self), session.number);

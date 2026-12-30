@@ -441,12 +441,14 @@ fn a_file_that_is_gone_can_be_closed_if_nothing_in_it_was_unsaved() {
     take_away(&mut desk);
     // What was typed is nowhere else.
     files.iter().for_each(|file| file.write_in(&[(0..0, "Mine. ".into())]));
+    assert_eq!(shell.at_risk().len(), 2, "no export or version goes on without it");
     close(&mut desk);
     assert!(shell.is_open(&one) && shell.is_open(&proof));
     assert!(shell.trouble.get_untracked().unwrap().contains("could not be saved"));
     files.iter().for_each(|file| file.write_again());
     desk.until("both are there again", |_| files.iter().all(|file| is(file, SaveState::Saved)));
     take_away(&mut desk);
+    assert!(shell.at_risk().is_empty());
     close(&mut desk);
     assert!(!shell.is_open(&one) && !shell.is_open(&proof));
     assert_eq!(shell.trouble.get_untracked(), None);

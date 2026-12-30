@@ -877,6 +877,12 @@ impl Shell {
         sources.chain(lean).filter(|file| !file.settle()).collect()
     }
 
+    /// Save everything, and return what is nowhere on disk. A file that is only gone
+    /// has nothing to lose, and may be why somebody restores a version.
+    pub fn at_risk(&self) -> Vec<Rc<OpenFile>> {
+        self.unsaved().into_iter().filter(|file| !file.is_only_gone()).collect()
+    }
+
     // Sizes
 
     fn columns(&self) -> Columns {
