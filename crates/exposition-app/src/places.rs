@@ -189,6 +189,14 @@ enum Purpose {
     Number,
 }
 
+/// What a piece of a page was drawn for.
+#[derive(Clone, Copy, PartialEq)]
+struct Made {
+    hit: usize,
+    room: Size,
+    device: f64,
+}
+
 /// Acts on the hit with this number.
 type Choose = Rc<dyn Fn(&Rc<Shell>, usize)>;
 
@@ -209,7 +217,7 @@ pub struct Places {
     /// Where the hits are on the pages, once that is known.
     located: RwSignal<Option<Rc<Located>>>,
     /// The hit whose place on the pages is shown, with that place.
-    look: RwSignal<Option<(usize, Rc<Crop>)>>,
+    look: RwSignal<Option<(Made, Rc<Crop>)>>,
     /// Whether the pages are being looked through for them.
     is_locating: RwSignal<bool>,
     /// Whether the hits are still those of what was typed before.
@@ -358,13 +366,14 @@ impl Places {
             places.turn.set(turn);
             let span = hit.as_ref().zip(located.as_ref()).and_then(|(hit, located)| located.of(hit));
             let (Some(hit), Some(located), Some(span)) = (hit, located, span) else { return };
-            if places.look.with_untracked(|look| look.as_ref().is_some_and(|(id, _)| *id == hit.id)) {
+            let wanted = Made { hit: hit.id, room, device: reader.scale_of_screen() };
+            if places.look.with_untracked(|look| look.as_ref().is_some_and(|(made, _)| *made == wanted)) {
                 return;
             }
             let asked = Rc::downgrade(&places);
             reader.draw_piece(&located.shown, Sight::Passage(span), room, move |_, crop| {
                 if let Some(places) = asked.upgrade().filter(|places| places.turn.get() == turn) {
-                    places.look.set(Some((hit.id, crop.clone())));
+                    places.look.set(Some((wanted, crop.clone())));
                 }
             });
         });
@@ -905,7 +914,7 @@ pub fn view(shell: &Rc<Shell>, places: &Rc<Places>) -> impl IntoView + use<> {
     let pages = has_pages.then(|| {
         let room = places.room;
         Effect::new(move |_| room.set(Size::new(width - 2.0, look() - 1.0)));
-        on_pages(shell, places, look)
+        on_pages(places, look)
     });
     // Of nothing there is nothing to show.
     let is_empty = Memo::new(move |_| results.with(|results| results.is_empty()));
@@ -983,19 +992,13 @@ fn sorts(places: &Rc<Places>, is_typst: bool, stops: &mut Vec<ViewId>) -> impl I
 }
 
 /// The place of what is chosen as it is on the pages.
-fn on_pages<F: Fn() -> f64 + Copy + 'static>(
-    shell: &Rc<Shell>,
-    places: &Rc<Places>,
-    height: F,
-) -> impl IntoView + use<F> {
+fn on_pages<F: Fn() -> f64 + Copy + 'static>(places: &Rc<Places>, height: F) -> impl IntoView + use<F> {
     let (look, located) = (places.look, places.located);
-    let device = shell
-        .session
-        .with_untracked(|session| session.as_ref().map_or(1.0, |session| session.viewer.reader.scale_of_screen()));
     let of_drawn = places.clone();
     let drawn = Memo::new(move |_| {
         let id = of_drawn.chosen_hit().map(|hit| hit.id);
-        look.with(|look| look.as_ref().filter(|(at, _)| Some(*at) == id).map(|(at, _)| *at))
+        // The one for another size stays until its successor is there.
+        look.with(|look| look.as_ref().filter(|(made, _)| Some(made.hit) == id).map(|(made, _)| *made))
     });
     let is_nowhere = {
         let places = places.clone();
@@ -1013,14 +1016,17 @@ fn on_pages<F: Fn() -> f64 + Copy + 'static>(
                 return vec![note.style(|s| s.color(theme::muted()).font_size(12.5)).into_any()];
             }
             let crop = drawn.get().and_then(|_| look.get_untracked());
-            maybe(crop.map(|(_, crop)| {
+            maybe(crop.map(|(made, crop)| {
                 let page = crop.frame.page + 1;
-                piece(crop, device, 0.0).into_view().accessible_label(format!("Page {page}, where this is"))
+                // It may be higher than there is room for now.
+                let piece = piece(crop, made.device, 0.0).into_view().style(|s| s.max_height_full());
+                piece.accessible_label(format!("Page {page}, where this is"))
             }))
         })
         .style(move |s| {
             let s =
                 s.width_full().height(height()).justify_center().border_top(1.0).border_color(theme::border_subtle());
+            let s = s.flex_shrink(0.0);
             if is_nowhere.get() { s.items_center() } else { s.items_start().background(Color::WHITE) }
         })
 }
@@ -1076,6 +1082,7 @@ fn foot(shell: &Rc<Shell>, places: &Rc<Places>, stops: &mut Vec<ViewId>) -> impl
     Stack::horizontal().children((place, spacer())).children(ways).style(|s| {
         s.width_full()
             .height(FOOT)
+            .flex_shrink(0.0)
             .gap(4.0)
             .padding_horiz(8.0)
             .items_center()

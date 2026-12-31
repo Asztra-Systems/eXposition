@@ -448,3 +448,36 @@ fn names_in(zip: &[u8]) -> Vec<String> {
     names.sort();
     names
 }
+
+#[test]
+fn what_is_shown_of_the_pages_leaves_the_row_below_it_free() {
+    let text: String =
+        (1..40).map(|line| format!("Line {line} of a text that fills the page from its top on.\n\n")).collect();
+    let mut desk = paper(&[("Book/main.typ", &format!("= One\n{text}= Two\n{text}"))]);
+    let source = desk.test.session().source.clone();
+    desk.test.shell.outline(&source);
+    let page = |desk: &Desk| desk.sees("where this is");
+    desk.until("a page is shown", |desk| page(desk).is_some());
+    // The border of the row, which its buttons stand in the middle of.
+    let foot = |desk: &Desk| desk.place_of("Open source").expect("a way to the source").center().y - 19.0;
+    let high = page(&desk).unwrap().height();
+    assert!(high > 160.0 && page(&desk).unwrap().y1 <= foot(&desk) + 1.0, "{high}");
+    // At the next turn already, and while windows are drawn faster than pages are.
+    for height in [701.0, 700.0, 699.0, 700.0, 698.0, 760.0, 620.0] {
+        desk.test.window.set_size(980.0, height);
+        desk.test.window.settle().unwrap();
+        let (shown, foot) = (page(&desk).unwrap(), foot(&desk));
+        assert!(shown.y1 <= foot + 1.0 && foot + 38.0 <= height, "{height}: {shown:?}, {foot}");
+    }
+    let low = |desk: &Desk| page(desk).is_some_and(|page| page.height() < 148.5);
+    desk.until("it is drawn for a low window", low);
+    // One that is gone to while the piece for another size is on its way.
+    desk.test.window.set_size(980.0, 900.0);
+    desk.test.press(NamedKey::ArrowDown);
+    desk.until("there is more of it again", |desk| page(desk).is_some_and(|page| page.height() > 160.0));
+    desk.test.window.set_size(980.0, 699.0);
+    desk.click(desk.place_of("Open source").unwrap().center());
+    assert!(desk.test.shell.over.with_untracked(Option::is_none));
+    let two = source.file.text().find("= Two").unwrap();
+    assert!((two..two + 7).contains(&source.caret()), "{}", source.caret());
+}

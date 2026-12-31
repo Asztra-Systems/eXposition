@@ -62,10 +62,14 @@ impl Desk {
 
     /// Where a sentence with these words is.
     pub(super) fn said(&self, words: &str) -> Rect {
+        self.sees(words).unwrap_or_else(|| panic!("nothing says: {words}"))
+    }
+
+    pub(super) fn sees(&self, words: &str) -> Option<Rect> {
         let is_it = |(_, node, _): &(NodeId, Node, Rect)| {
             node.value().or(node.label()).is_some_and(|said| said.contains(words))
         };
-        self.read_out().into_iter().find(is_it).unwrap_or_else(|| panic!("nothing says: {words}")).2
+        self.read_out().into_iter().find(is_it).map(|(_, _, place)| place)
     }
 
     pub(super) fn place_of(&self, name: &str) -> Option<Rect> {

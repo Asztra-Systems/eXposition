@@ -1108,7 +1108,7 @@ impl Reader {
 
     /// Pixels of the screen for one of the layout.
     pub fn scale_of_screen(&self) -> f64 {
-        self.device.get_untracked()
+        self.device.get()
     }
 
     /// Show where the text at a place of a document comes from.
