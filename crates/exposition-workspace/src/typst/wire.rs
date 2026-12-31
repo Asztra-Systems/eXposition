@@ -21,7 +21,7 @@ pub struct Question {
     pub texts: Vec<(String, String)>,
     /// Minutes that the clock on the wall is ahead of UTC.
     pub ahead: i32,
-    /// Look again which fonts the project has.
+    /// Look again which fonts the project has, and read large files again that seem to be the same.
     pub is_fresh: bool,
 }
 

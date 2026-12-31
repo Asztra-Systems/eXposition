@@ -433,6 +433,20 @@ fn a_file_that_another_program_holds_is_named_and_read_later() {
     assert_eq!(pages(&paper.built(&[])), ["Free."]);
 }
 
+/// A large file is known by its size and its time, which a copy of another one can have as well.
+#[test]
+fn a_large_file_in_the_place_of_another_is_read_again() {
+    let paper = Paper::new(&[("main.typ", "#read(\"large.txt\").slice(0, 5)\n")]);
+    let large = |word: &str| format!("{word}{}", " ".repeat(5 * 1024 * 1024)).into_bytes();
+    let path = paper.root.join("large.txt");
+    paper.write("large.txt", &large("First"));
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(pages(&paper.built(&[])), ["First"]);
+    paper.write("large.txt", &large("Other"));
+    fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    assert_eq!(pages(&paper.built(&[])), ["Other"]);
+}
+
 #[test]
 fn a_program_that_ended_while_nobody_asked_is_started_again() {
     let paper = Paper::new(&[("main.typ", "Before.\n")]);

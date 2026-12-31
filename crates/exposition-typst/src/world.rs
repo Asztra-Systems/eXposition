@@ -56,6 +56,8 @@ pub struct Paper {
     packages: Vec<PathBuf>,
     texts: HashMap<String, (String, String)>,
     question: u64,
+    /// Read large files again, whatever their stamps say.
+    is_fresh: bool,
     held: Mutex<HashMap<FileId, Held>>,
     now: SystemTime,
     ahead: i32,
@@ -116,6 +118,7 @@ impl Paper {
             packages: packages.into_iter().flatten().collect(),
             texts: HashMap::new(),
             question: 0,
+            is_fresh: false,
             held: Mutex::default(),
             now: SystemTime::now(),
             ahead: 0,
@@ -129,7 +132,7 @@ impl Paper {
     /// Take the texts of a question. What is read from now on is read for it.
     pub fn ask(&mut self, question: Question) -> io::Result<()> {
         self.question += 1;
-        (self.now, self.ahead) = (SystemTime::now(), question.ahead);
+        (self.now, self.ahead, self.is_fresh) = (SystemTime::now(), question.ahead, question.is_fresh);
         self.texts = question.texts.into_iter().map(|(path, text)| (folded(&path), (path, text))).collect();
         let main = below(&self.root, Path::new(&question.main)).and_then(|path| id(&path.to_string_lossy()));
         self.main = main.ok_or_else(|| io::Error::other("the main document is not in the project"))?;
@@ -216,7 +219,7 @@ impl Paper {
         let known = held.get(&id).map(|held| (held.question, held.stamp, held.content.is_ok()));
         if known.is_none_or(|(question, ..)| question != self.question) {
             let (content, hash, stamp) =
-                self.load(id, known.and_then(|(_, stamp, is_there)| stamp.filter(|_| is_there)));
+                self.load(id, known.and_then(|(_, stamp, is_there)| stamp.filter(|_| is_there && !self.is_fresh)));
             let now = held.entry(id).or_insert_with(|| Held {
                 question: 0,
                 content: Err(FileError::AccessDenied),
