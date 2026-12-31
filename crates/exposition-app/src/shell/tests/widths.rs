@@ -7,6 +7,8 @@ use floem::ViewId;
 use floem::kurbo::Point;
 use floem::paint::PaintEntry;
 use floem::views::editor::Editor;
+use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
+use floem::views::editor::core::selection::Selection;
 use xvc_core::Side;
 
 use super::projects::{Desk, desk};
@@ -562,6 +564,15 @@ fn a_word_that_is_wider_than_its_pane_can_be_read_to_its_end() {
         let last_row = 847 / letters(&mut sheet.desk, view)[0].1.len();
         let place = sheet.views().0.parent().unwrap().visual_rect();
         sheet.desk.click(Point::new(place.x1 - 12.0, place.y0 + (last_row as f64 + 0.5) * ROW));
+        assert_eq!(sheet.caret(), 848, "{name}");
+        // All of it can be selected across its rows, and what would be copied has no line break.
+        let editor = sheet.editor();
+        let all = Selection::region(0, 848, CursorAffinity::Backward);
+        editor.cursor.set(Cursor::new(CursorMode::Insert(all), None, None));
+        sheet.desk.test.settle();
+        let (from, to) = editor.cursor.with_untracked(|cursor| cursor.get_selection().unwrap());
+        assert_eq!(editor.doc().text().slice_to_cow(from..to), long, "{name}");
+        sheet.desk.test.press(NamedKey::ArrowRight);
         assert_eq!(sheet.caret(), 848, "{name}");
         sheet.desk.test.press(NamedKey::ArrowLeft);
         assert_eq!(sheet.caret(), 847, "{name}");
