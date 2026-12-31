@@ -91,7 +91,10 @@ impl Keyboard {
     pub fn is_left_over(&self, pressed: &KeyboardEvent, holder: Holder) -> bool {
         if !pressed.repeat {
             IS_SPENT.set(false);
-        } else if IS_SPENT.get() {
+            // While text is composed, the same key has another name, and that press is for nothing here.
+            self.pressed_in.borrow_mut().remove(&pressed.code);
+        } else if IS_SPENT.get() || pressed.key == Key::Named(NamedKey::Escape) {
+            // Escape puts away one thing for each press.
             return true;
         }
         if !matches!(pressed.key, Key::Named(NamedKey::Enter | NamedKey::Escape)) {
@@ -108,6 +111,7 @@ impl Keyboard {
     /// Another window gets the keys now. One that goes down there may still be held when this one has them again.
     pub fn forget_presses(&self) {
         self.pressed_in.borrow_mut().clear();
+        IS_SPENT.set(false);
     }
 
     /// Whether a key led to this region.

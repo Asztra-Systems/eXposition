@@ -611,6 +611,7 @@ impl LeanView {
                 let (Some(file), Some(typed)) = (self.file.upgrade(), self.abbreviation.get_untracked()) else {
                     return false;
                 };
+                shell::spend(&pressed.key);
                 if pressed.key == Key::Named(NamedKey::Tab) {
                     self.finish_abbreviation(&file.file.text(), typed, self.caret.get_untracked());
                 } else {

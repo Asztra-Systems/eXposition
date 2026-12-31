@@ -483,6 +483,32 @@ fn a_held_enter_takes_a_name_that_lean_gave_and_writes_nothing_else() {
     }
 }
 
+#[test]
+fn a_held_tab_finishes_an_abbreviation_of_lean_and_writes_nothing_else() {
+    let mut desk = book();
+    desk.make(&[("Book/One.lean", "\n")]);
+    desk.open(&desk.at("Book/One.lean"));
+    let lean = desk.test.shell.lean.files.get_untracked()[0].clone();
+    desk.test.focus(Region::Tabs);
+    lean.view.put_caret(0);
+    for letter in ["\\", "a"] {
+        desk.test.type_in(letter);
+    }
+    desk.hold_down(NamedKey::Tab, Code::Tab);
+    assert_eq!(lean.file.text(), "α\n");
+}
+
+/// While text is composed, Windows gives the Enter that ends it another name, and its repeats the usual one.
+#[test]
+fn an_enter_that_ended_what_was_composed_writes_nothing_else() {
+    let mut desk = book();
+    desk.hold_down(NamedKey::Enter, Code::Enter);
+    assert_eq!(desk.changes(), 12);
+    desk.send(NamedKey::Process, Code::Enter, KeyState::Down, false);
+    desk.go_on_holding(NamedKey::Enter, Code::Enter);
+    assert_eq!(desk.changes(), 12);
+}
+
 /// It may have chosen something there, as in a window of Windows that opens a file, or have ended what was composed.
 #[test]
 fn an_enter_that_went_down_in_another_window_is_for_nothing_here() {
