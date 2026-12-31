@@ -205,6 +205,10 @@ if ($name -and $name.Length -ge 4) {
     $scanner.Hide($name)
     $scanner.Add('name in the settings of Git', $name, "(?<![A-Za-z])$([regex]::Escape($name))(?![A-Za-z])", $true)
 }
+if ($env:COMPUTERNAME -and $env:COMPUTERNAME.Length -ge 4) {
+    $scanner.Hide($env:COMPUTERNAME)
+    $scanner.Add('name of this computer', $env:COMPUTERNAME, "(?<![A-Za-z0-9])$([regex]::Escape($env:COMPUTERNAME))(?![A-Za-z0-9])", $true)
+}
 $address = Get-Setting 'user.email'
 if ($address) { $scanner.AddOwnAddress($address) }
 $scanner.Add('link to a session', @('claude.ai', 'session_'), 'claude\.ai(?![\w-])|session_[0-9a-z]{16,}', $false)
@@ -256,7 +260,7 @@ foreach ($thing in @($things | Sort-Object { -not $_.IsCredit }, Shown)) {
     $hits.AddRange($scanner.Scan("(name) $($thing.Shown)", [Text.Encoding]::UTF8.GetBytes($thing.Shown), $false))
 }
 
-$groups = if ($All) { $hits | ForEach-Object { , @($_) } } else { $hits | Group-Object Fails, Kind, File | ForEach-Object { , @($_.Group) } }
+$groups = @(if ($All) { $hits | ForEach-Object { , @($_) } } else { $hits | Group-Object Fails, Kind, File | ForEach-Object { , @($_.Group) } })
 $groups | Sort-Object { -not $_[0].Fails }, { $_[0].Kind }, { $_[0].File }, { $_[0].Offset } | ForEach-Object {
     [pscustomobject]@{
         Result = if ($_[0].Fails) { 'FAILS' } else { 'listed' }

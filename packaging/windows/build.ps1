@@ -124,6 +124,9 @@ try {
     $build = 'build', '--release', '--locked', '--target', $target, '--target-dir', $built, '--config', "target.$target.rustflags=[$($flags -join ', ')]"
     Invoke-Cargo @build
     Invoke-Cargo @build --package exposition-typst
+    if ((Invoke-Git rev-parse HEAD) -ne $commit -or [bool](Invoke-Git status --porcelain) -ne $isChanged) {
+        throw 'The source was changed while it was built. Nobody could say which one is in the programs.'
+    }
 
     # A new folder each time. It is called failed until everything is right.
     $made = Join-Path $out ("eXposition-$version-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
