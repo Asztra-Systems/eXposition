@@ -3,7 +3,6 @@
 use std::cell::Cell;
 
 use floem::event::{Event, Phases, RouteKind, listener};
-use floem::kurbo::{Rect, Size, Vec2};
 use floem::prelude::*;
 use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
@@ -105,38 +104,13 @@ pub fn with_tip(control: impl IntoView + 'static, tip: &'static str) -> impl Int
     with_live_tip(control, move || tip.into())
 }
 
-/// How far a tip has to move to be seen whole. Where there is no room below the pointer it goes above, so that it never
-/// covers what is pointed at.
-fn into_window(tip: Rect, window: Size) -> Vec2 {
-    /// From the edge of the window, and how far below the pointer Floem puts it.
-    const EDGE: f64 = 4.0;
-    const CLEAR: f64 = 10.0;
-    let across = (window.width - EDGE - tip.x1).min(0.0).max(EDGE - tip.x0);
-    let up = -(tip.height() + 2.0 * CLEAR);
-    let is_low = tip.y1 > window.height - EDGE && tip.y0 + up >= 0.0;
-    Vec2::new(if tip.x1 > window.width - EDGE { across } else { 0.0 }, if is_low { up } else { 0.0 })
-}
-
 /// A tooltip that depends on something. An empty one is not shown.
 pub fn with_live_tip(control: impl IntoView + 'static, tip: impl Fn() -> String + 'static) -> impl IntoView {
     Tooltip::new(control, move || {
         let tip = tip();
         let is_empty = tip.is_empty();
-        let moved = RwSignal::new(Vec2::ZERO);
-        let label = Label::new(tip);
-        let (id, window) = (label.id(), label.id().root());
-        // Floem puts it right of the pointer and below it, also where the window ends.
-        let label = label.on_event_cont(listener::UpdatePhaseBoxTreeCommit, move |_, _| {
-            let before = moved.get_untracked();
-            let by = into_window(id.visual_rect_no_clip() - before, window.size().unwrap_or_default());
-            if by != before {
-                moved.set(by);
-            }
-        });
-        label.style(move |s| {
-            s.translate_x(moved.get().x)
-                .translate_y(moved.get().y)
-                .background(theme::tooltip())
+        Label::new(tip).style(move |s| {
+            s.background(theme::tooltip())
                 .color(theme::tooltip_text())
                 .font_family(theme::SANS.to_owned())
                 .font_size(12.0)
@@ -419,7 +393,7 @@ mod tests {
     use std::rc::Rc;
 
     use floem::headless::HeadlessHarness;
-    use floem::kurbo::Point;
+    use floem::kurbo::{Point, Rect};
     use floem::views::editor::Editor;
 
     use super::*;
