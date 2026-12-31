@@ -1,0 +1,463 @@
+From hayagriva 0.10.1, https://github.com/typst/hayagriva/tree/e51299ecd1a9f62b2f069af2f554ae4e84d50527/archive
+exposition-typst.exe has these styles and languages of the Citation Style Language, https://citationstyles.org, as hayagriva
+converted them to a compact form. Each is under the Creative Commons Attribution-ShareAlike 3.0 License,
+https://creativecommons.org/licenses/by-sa/3.0/, if nothing else is said. The names are those in the files, which have some addresses too.
+
+Styles
+
+alphanumeric: Alphanumeric
+    Authors: Martin Haug, Laurenz Mädje
+    http://typst.org/csl/alphanumeric
+    License: MIT OR Apache-2.0
+american-anthropological-association: American Anthropological Association
+    Authors: Sebastian Karcher
+    Contributors: Mark Dingemanse
+    http://www.zotero.org/styles/american-anthropological-association
+american-chemical-society: ACS Guide 2022 revision
+    Authors: Julian Onions
+    Contributors: Ivan Bushmarinov, Sebastian Karcher, Patrick O'Brien
+    http://www.zotero.org/styles/american-chemical-society
+american-geophysical-union: American Geophysical Union
+    Authors: Julian Onions, Simon Kornblith
+    Contributors: Bruce D'Arcus, Curtis M. Humphrey, Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky, Sebastian Karcher, Brenton M. Wiernik
+    http://www.zotero.org/styles/american-geophysical-union
+american-institute-of-aeronautics-and-astronautics: American Institute of Aeronautics and Astronautics
+    Authors: Garrett Foster http://sdoresearch.com
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/american-institute-of-aeronautics-and-astronautics
+american-institute-of-physics: AIP Style Manual 4th edition
+    Authors: Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/american-institute-of-physics
+american-medical-association: AMA Manual of Style 11th edition
+    Authors: Julian Onions https://orcid.org/0000-0001-5192-6856
+    Contributors: Christian Pietsch https://orcid.org/0000-0001-8778-1273, Daniel W. Chan https://orcid.org/0000-0002-8082-2316, Patrick O'Brien, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/american-medical-association
+american-meteorological-society: American Meteorological Society
+    Authors: Carl J. Schreck, III
+    Contributors: Rintze Zelle http://twitter.com/rintzezelle, Patrick O'Brien https://citationstyler.com/
+    http://www.zotero.org/styles/american-meteorological-society
+american-physics-society: American Physical Society
+    Authors: Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky, Brenton M. Wiernik
+    Contributors: Anna C. Véron
+    http://www.zotero.org/styles/american-physics-society
+american-physiological-society: American Physiological Society
+    Authors: Michael Berkowitz
+    Contributors: Sebastian Karcher, Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky, Patrick O'Brien
+    http://www.zotero.org/styles/american-physiological-society
+american-political-science-association: APSA Style Manual revised 2018 edition
+    Authors: Julian Onions
+    Contributors: Sebastian Karcher, Patrick O'Brien, Aaron Guerra
+    http://www.zotero.org/styles/american-political-science-association
+american-society-for-microbiology: American Society for Microbiology
+    Authors: Julian Onions
+    Contributors: Rintze Zelle http://twitter.com/rintzezelle, Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky, Charles Parnot http://twitter.com/cparnot, Patrick O'Brien
+    http://www.zotero.org/styles/american-society-for-microbiology
+american-society-of-civil-engineers: American Society of Civil Engineers
+    Authors: Rintze Zelle http://twitter.com/rintzezelle
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/american-society-of-civil-engineers
+american-society-of-mechanical-engineers: American Society of Mechanical Engineers
+    Authors: Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/american-society-of-mechanical-engineers
+american-sociological-association: ASA Style Guide 6th/7th edition
+    Authors: Julian Onions
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/american-sociological-association
+angewandte-chemie: Angewandte Chemie International Edition
+    Authors: Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky
+    Contributors: Sebastian Karcher, Patrick O'Brien
+    http://www.zotero.org/styles/angewandte-chemie
+annual-reviews-author-date: Annual Reviews (author-date)
+    Authors: Michael Berkowitz
+    Contributors: Julian Onions, Rintze Zelle http://twitter.com/rintzezelle, Sebastian Karcher, Aurimas Vinckevicius, Brenton Wiernik
+    http://www.zotero.org/styles/annual-reviews-author-date
+annual-reviews: Annual Reviews (sorted by order of appearance)
+    Authors: Michael Berkowitz
+    Contributors: Julian Onions, Rintze Zelle http://twitter.com/rintzezelle, Sebastian Karcher, Aurimas Vinckevicius
+    http://www.zotero.org/styles/annual-reviews
+apa: APA Style 7th edition
+    Authors: Brenton M. Wiernik https://orcid.org/0000-0001-9560-6336, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/apa
+associacao-brasileira-de-normas-tecnicas: Associação Brasileira de Normas Técnicas (Português - Brasil)
+    Authors: Juliana Geyna Régis
+    Contributors: Lucas Mation, Eduardo Michelotti Bettoni, Paulo Augusto Nascimento, Iuri Gavronski <iuri at ufrgs dot br>, José Antonio Meira da Rocha http://meiradarocha.jor.br, Mario José <gnumario [at-mark] gmail [dot-mark] com>, Pedro P. Palazzo https://palazzo.pt, Daniel Corrêa Lobato
+    http://www.zotero.org/styles/associacao-brasileira-de-normas-tecnicas
+association-for-computing-machinery: Association for Computing Machinery
+    Authors: Patrick O'Brien
+    Contributors: Junliang Hu
+    http://www.zotero.org/styles/association-for-computing-machinery
+biomed-central: BioMed Central
+    Authors: Robert M Flight
+    Contributors: Sebastian Karcher, Patrick O'Brien, Nour Edin Darwish
+    http://www.zotero.org/styles/biomed-central
+bmj: BMJ
+    Authors: Sebastian Karcher
+    Contributors: Sean Takats, Michael Berkowitz, Patrick O'Brien
+    http://www.zotero.org/styles/bmj
+bristol-university-press: Bristol University Press
+    Authors: Patrick O'Brien
+    http://www.zotero.org/styles/bristol-university-press
+cell: Cell
+    Authors: Adam Mark
+    Contributors: Julian Onions, Aurimas Vinckevicius, Patrick O'Brien
+    http://www.zotero.org/styles/cell
+chicago-author-date-17th-edition: Chicago Manual of Style 17th edition (author-date)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/chicago-author-date-17th-edition
+chicago-author-date: Chicago Manual of Style 18th edition (author-date)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/chicago-author-date
+chicago-fullnote-bibliography: Chicago Manual of Style 17th edition (full note)
+    Authors: Julian Onions
+    Contributors: Simon Kornblith, Elena Razlogova, Frank Bennett, Andrew Dunning https://orcid.org/0000-0003-0464-5036, Sebastian Karcher, Brenton M. Wiernik
+    http://www.zotero.org/styles/chicago-fullnote-bibliography
+chicago-note-bibliography: Chicago Manual of Style 17th edition (note)
+    Authors: Julian Onions
+    Contributors: Simon Kornblith, Elena Razlogova, Frank Bennett, Andrew Dunning https://orcid.org/0000-0003-0464-5036, Sebastian Karcher, Brenton M. Wiernik
+    http://www.zotero.org/styles/chicago-note-bibliography
+chicago-notes-bibliography-subsequent-author-title-17th-edition: Chicago Manual of Style 17th edition (notes and bibliography, subsequent author-title)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/chicago-notes-bibliography-subsequent-author-title-17th-edition
+chicago-notes-bibliography: Chicago Manual of Style 18th edition (notes and bibliography)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/chicago-notes-bibliography
+chicago-shortened-notes-bibliography: Chicago Manual of Style 18th edition (shortened notes and bibliography)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/chicago-shortened-notes-bibliography
+china-national-standard-gb-t-7714-2015-author-date: China National Standard GB/T 7714-2015 (author-date, 中文)
+    Authors: 牛耕田
+    Contributors: Zeping Lee
+    http://www.zotero.org/styles/china-national-standard-gb-t-7714-2015-author-date
+china-national-standard-gb-t-7714-2015-note: China National Standard GB/T 7714-2015 (note, 中文)
+    Authors: 牛耕田
+    Contributors: Zeping Lee
+    http://www.zotero.org/styles/china-national-standard-gb-t-7714-2015-note
+china-national-standard-gb-t-7714-2015-numeric: China National Standard GB/T 7714-2015 (numeric, 中文)
+    Authors: 牛耕田
+    Contributors: Zeping Lee
+    http://www.zotero.org/styles/china-national-standard-gb-t-7714-2015-numeric
+chinese-gb7714-2005-numeric: China National Standard GB/T 7714-2005 (numeric, 中文)
+    Authors: heromyth
+    Contributors: Zeping Lee
+    http://www.zotero.org/styles/chinese-gb7714-2005-numeric
+copernicus-publications: Copernicus Publications
+    Authors: Julian Onions
+    Contributors: Didier Voisin, Patrick O'Brien, Johannes Wagner
+    http://www.zotero.org/styles/copernicus-publications
+council-of-science-editors-author-date: Council of Science Editors, Name-Year 9th edition (author-date)
+    Authors: Patrick O'Brien
+    http://www.zotero.org/styles/council-of-science-editors-author-date
+council-of-science-editors-brackets: Council of Science Editors, Citation-Sequence (numeric, brackets)
+    Authors: Pavel Giverts
+    http://www.zotero.org/styles/council-of-science-editors-brackets
+cse-citation-sequence-brackets-8th-edition: CSE Manual: Scientific Style and Format 8th edition (citation-sequence, brackets)
+    Authors: Pavel Giverts
+    http://www.zotero.org/styles/cse-citation-sequence-brackets-8th-edition
+cse-name-year: CSE Manual: Scientific Style and Format 9th edition (name-year)
+    Authors: Patrick O'Brien
+    http://www.zotero.org/styles/cse-name-year
+current-opinion: Current Opinion journals
+    Authors: David M. Kaplan
+    http://www.zotero.org/styles/current-opinion
+deutsche-gesellschaft-fur-psychologie: Deutsche Gesellschaft für Psychologie 5. Auflage (Deutsch)
+    Authors: Daniel Hirsbrunner
+    Contributors: Michael Zaugg, Patrick O'Brien, Tobias Stocker, Marius Steffen
+    http://www.zotero.org/styles/deutsche-gesellschaft-fur-psychologie
+deutsche-sprache: Deutsche Sprache (Deutsch)
+    Authors: Philipp Zumstein
+    http://www.zotero.org/styles/deutsche-sprache
+elsevier-harvard: Elsevier (author-date/Harvard, with titles)
+    Authors: David Kaplan
+    Contributors: Simon Kornblith, Bruce D'Arcus, Curtis M. Humphrey, Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky, Sebastian Karcher
+    http://www.zotero.org/styles/elsevier-harvard
+elsevier-vancouver: Elsevier - NLM/Vancouver (citation-sequence)
+    Authors: Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky
+    http://www.zotero.org/styles/elsevier-vancouver
+elsevier-with-titles: Elsevier (numeric, with titles)
+    Authors: Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky
+    Contributors: Rintze Zelle http://twitter.com/rintzezelle
+    http://www.zotero.org/styles/elsevier-with-titles
+frontiers: Frontiers journals
+    Authors: Sebastian Karcher
+    Contributors: Julian Onions, Patrick O'Brien
+    http://www.zotero.org/styles/frontiers
+future-medicine: Future Medicine journals
+    Authors: Patrick O'Bien
+    http://www.zotero.org/styles/future-medicine
+future-science-group: Future Science Group
+    Authors: Sebastian Karcher
+    Contributors: Sean Takats, Michael Berkowitz, Patrick O'Brien
+    http://www.zotero.org/styles/future-science-group
+gost-r-7-0-5-2008-numeric: Russian GOST R 7.0.5-2008 (numeric)
+    Authors: Yurkin Maxim http://sites.google.com/site/yurkin/
+    Contributors: Andrew Voynov https://codeberg.org/Andrew15-5
+    http://www.zotero.org/styles/gost-r-7-0-5-2008-numeric
+harvard-cite-them-right: Cite Them Right 12th edition (author-date/Harvard)
+    Authors: Patrick O'Brien
+    http://www.zotero.org/styles/harvard-cite-them-right
+ieee: IEEE Reference Guide version 11.29.2023
+    Authors: Michael Berkowitz
+    Contributors: Julian Onions, Rintze Zelle http://twitter.com/rintzezelle, Stephen Frank http://www.zotero.org/sfrank, Sebastian Karcher, Giuseppe Silano http://giuseppesilano.net, Patrick O'Brien, Brenton M. Wiernik, Oliver Couch, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/ieee
+institute-of-physics-numeric: Institute of Physics (numeric)
+    Authors: Sebastian Karcher
+    http://www.zotero.org/styles/institute-of-physics-numeric
+iso690-author-date-en: ISO-690 (author-date, English)
+    Authors: Laure Mellifluo, Raphael Grolimund, Michel Hardegger
+    http://www.zotero.org/styles/iso690-author-date-en
+iso690-numeric-en: ISO-690 (numeric, English)
+    Authors: Laure Mellifluo, Raphael Grolimund, Michel Hardegger
+    http://www.zotero.org/styles/iso690-numeric-en
+karger-journals: Karger journals
+    Authors: Sebastian Karcher
+    Contributors: Sean Takats, Michael Berkowitz, Patrick O'Brien
+    http://www.zotero.org/styles/karger-journals
+mary-ann-liebert-vancouver: Mary Ann Liebert - NLM/Vancouver
+    Authors: Patrick O'Brien
+    http://www.zotero.org/styles/mary-ann-liebert-vancouver
+mhra-notes: MHRA Style Guide 4th edition (notes)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/mhra-notes
+modern-humanities-research-association-notes: Modern Humanities Research Association 4th edition (notes)
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/modern-humanities-research-association-notes
+modern-humanities-research-association: Modern Humanities Research Association, 4th edition (note with bibliography)
+    Authors: Rintze Zelle https://orcid.org/0000-0003-1779-8883, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    Contributors: Sebastian Karcher https://orcid.org/0000-0001-8249-7388, Patrick O'Brien
+    http://www.zotero.org/styles/modern-humanities-research-association
+modern-language-association-8th-edition: Modern Language Association 8th edition
+    Authors: Sebastian Karcher
+    http://www.zotero.org/styles/modern-language-association-8th-edition
+modern-language-association: MLA Handbook 9th edition (in-text citations)
+    Authors: Sebastian Karcher https://orcid.org/0000-0001-8249-7388, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/modern-language-association
+multidisciplinary-digital-publishing-institute: Multidisciplinary Digital Publishing Institute
+    Authors: Sebastian Karcher
+    Contributors: Patrick O'Brien, Johan van der Molen Moris, Szilárd Enyedi
+    http://www.zotero.org/styles/multidisciplinary-digital-publishing-institute
+nature: Nature
+    Authors: Michael Berkowitz
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/nature
+nlm-citation-sequence-superscript: NLM/Vancouver: Citing Medicine 2nd edition (citation-sequence, superscript)
+    Authors: Michael Berkowitz, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    Contributors: Petr Hlustik https://orcid.org/0000-0002-1951-0671, Sebastian Karcher https://orcid.org/0000-0001-8249-7388, Charles Parnot https://orcid.org/0000-0002-7346-5883, Sean Takats https://orcid.org/0000-0002-7851-5069
+    http://www.zotero.org/styles/nlm-citation-sequence-superscript
+nlm-citation-sequence: NLM/Vancouver: Citing Medicine 2nd edition (citation-sequence)
+    Authors: Michael Berkowitz, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    Contributors: Petr Hlustik https://orcid.org/0000-0002-1951-0671, Sebastian Karcher https://orcid.org/0000-0001-8249-7388, Charles Parnot https://orcid.org/0000-0002-7346-5883, Sean Takats https://orcid.org/0000-0002-7851-5069
+    http://www.zotero.org/styles/nlm-citation-sequence
+pensoft-journals: Pensoft Journals
+    Authors: Brian Stucky, Teodor Georgiev
+    http://www.zotero.org/styles/pensoft-journals
+plos: Public Library of Science
+    Authors: Sebastian Karcher
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/plos
+royal-society-of-chemistry: Royal Society of Chemistry
+    Authors: Julian Onions
+    Contributors: Ivan Bushmarinov, Steven R. Kirk, Patrick O'Brien
+    http://www.zotero.org/styles/royal-society-of-chemistry
+sage-vancouver: SAGE - NLM/Vancouver
+    Authors: Michael Berkowitz
+    Contributors: Sean Takats, Sebastian Karcher
+    http://www.zotero.org/styles/sage-vancouver
+sist02: SIST02 (日本語)
+    Authors: Shoji Takahashi http://www.mendeley.com/profiles/shoji-takahashi3/
+    Contributors: Eriko Amano http://www.mendeley.com/profiles/eriko-amano/
+    http://www.zotero.org/styles/sist02
+spie-journals: SPIE journals
+    Authors: Yurkin Maxim http://sites.google.com/site/yurkin/
+    http://www.zotero.org/styles/spie-journals
+springer-basic-author-date: Springer - Basic (author-date)
+    Authors: Jens Allmer http://jens.allmer.de
+    Contributors: Sebastian Karcher
+    http://www.zotero.org/styles/springer-basic-author-date
+springer-basic-brackets: Springer - Basic (numeric, brackets)
+    Authors: Charles Parnot http://twitter.com/cparnot
+    http://www.zotero.org/styles/springer-basic-brackets
+springer-fachzeitschriften-medizin-psychologie: Springer - Fachzeitschriften Medizin Psychologie (Deutsch)
+    Authors: Philipp Zumstein https://github.com/zuphilip
+    http://www.zotero.org/styles/springer-fachzeitschriften-medizin-psychologie
+springer-humanities-author-date: Springer - Humanities (author-date)
+    Authors: Sebastian Karcher
+    Contributors: Julian Onions, Richard Karnesky http://arc.nucapt.northwestern.edu/Richard_Karnesky, Charles Parnot http://twitter.com/cparnot
+    http://www.zotero.org/styles/springer-humanities-author-date
+springer-lecture-notes-in-computer-science: Springer - Lecture Notes in Computer Science
+    Authors: Ammar Memari
+    Contributors: Mikko Ronkko
+    http://www.zotero.org/styles/springer-lecture-notes-in-computer-science
+springer-mathphys-brackets: Springer - MathPhys (numeric, brackets)
+    Authors: Charles Parnot http://twitter.com/cparnot
+    http://www.zotero.org/styles/springer-mathphys-brackets
+springer-socpsych-author-date: Springer - SocPsych (author-date)
+    Authors: Charles Parnot http://twitter.com/cparnot
+    http://www.zotero.org/styles/springer-socpsych-author-date
+springer-vancouver-brackets: Springer - NLM/Vancouver (citation-sequence, brackets)
+    Authors: Charles Parnot http://twitter.com/cparnot
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/springer-vancouver-brackets
+taylor-and-francis-chicago-author-date: Taylor & Francis Journals Standard Reference Style Guide: Chicago author-date version 2.0
+    Authors: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+    http://www.zotero.org/styles/taylor-and-francis-chicago-author-date
+taylor-and-francis-national-library-of-medicine: Taylor & Francis - NLM/Vancouver (citation-sequence, brackets)
+    Authors: Sebastian Karcher
+    Contributors: Patrick O'Brien
+    http://www.zotero.org/styles/taylor-and-francis-national-library-of-medicine
+the-institution-of-engineering-and-technology: The Institution of Engineering and Technology
+    Authors: Sebastian Karcher
+    http://www.zotero.org/styles/the-institution-of-engineering-and-technology
+the-lancet: The Lancet
+    Authors: Sebastian Karcher
+    http://www.zotero.org/styles/the-lancet
+thieme-german: Thieme-German (Deutsch)
+    Authors: Sebastian Karcher
+    Contributors: Michael Berkowitz, Sean Takats, Christoph Mann, Patrick O'Brien
+    http://www.zotero.org/styles/thieme-german
+trends-journals: Trends journals
+    Authors: Adam Zeilinger
+    Contributors: Julian Onions, Rintze Zelle http://twitter.com/rintzezelle, Stephen Frank http://www.zotero.org/sfrank, Michael Berkowitz, Thomas Kluyver, Patrick O'Brien
+    http://www.zotero.org/styles/trends-journals
+turabian-author-date: Turabian 9th edition (author-date)
+    Authors: Tony Chuang
+    Contributors: J. David Stark https://www.jdavidstark.com/
+    http://www.zotero.org/styles/turabian-author-date
+turabian-fullnote-bibliography-8th-edition: Turabian 8th edition (full note)
+    Authors: Elena Razlogova
+    Contributors: Sebastian Karcher, Brenton M. Wiernik
+    http://www.zotero.org/styles/turabian-fullnote-bibliography-8th-edition
+vancouver-superscript: Vancouver (superscript)
+    Authors: Michael Berkowitz
+    Contributors: Sean Takats, Sebastian Karcher
+    http://www.zotero.org/styles/vancouver-superscript
+vancouver: Vancouver
+    Authors: Michael Berkowitz
+    Contributors: Sean Takats, Sebastian Karcher
+    http://www.zotero.org/styles/vancouver
+
+Languages
+
+af-ZA
+ar
+    Translators: Mazen Amria, abdealikhurrum, Dr. Ayman Saleh
+bal-PK
+    Translators: عثمان
+bg-BG
+    Translators: Valeriya Simeonova http://www.mendeley.com/profiles/valeriya-simeonova/
+brh-PK
+    Translators: عثمان
+ca-AD
+    Translators: anidal, javimat, jotaemi
+cs-CZ
+    Translators: nosaal, Andrew Dunning https://orcid.org/0000-0003-0464-5036, libora, Michal Hoftich
+cy-GB
+da-DK
+    Translators: Niels Erik Wille, Jonas Nyrup, hafnius, mufalab
+de-AT
+    Translators: Till A. Heilmann, Georg Duffner, Sebastian Karcher, Sylvester Keil, jakov, Frank Bennett, Patrick O'Brien, Nicolas Chachereau
+de-CH
+    Translators: Till A. Heilmann, Sylvester Keil, jakov, Sebastian Karcher, Patrick O'Brien, Nicolas Chachereau
+de-DE
+    Translators: Till A. Heilmann, Ulrich, Rintze M. Zelle, Sebastian Karcher, jakov, Patrick O'Brien, Nicolas Chachereau
+el-GR
+    Translators: thanasis57, dimtamb, Patrick O'Brien
+en-GB
+    Translators: Andrew Dunning https://orcid.org/0000-0003-0464-5036, Sebastian Karcher https://orcid.org/0000-0001-8249-7388, Rintze M. Zelle https://orcid.org/0000-0003-1779-8883
+en-US
+    Translators: Andrew Dunning https://orcid.org/0000-0003-0464-5036, Sebastian Karcher https://orcid.org/0000-0001-8249-7388, Rintze M. Zelle https://orcid.org/0000-0003-1779-8883, Denis Meier, Brenton M. Wiernik https://orcid.org/0000-0001-9560-6336
+es-CL
+    Translators: Scott Sadowsky http://sadowsky.cl/
+es-ES
+    Translators: javimat
+es-MX
+    Translators: Juan Ignacio Flores Salgado https://www.mendeley.com/profiles/juan-ignacio-flores-salgado/
+et-EE
+    Translators: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+eu
+    Translators: Amaraun, Miren BZ
+fa-IR
+    Translators: Hamed Heydari, abdealikhurrum
+fi-FI
+    Translators: Janne Huovari, snissine, villelahtinen, Juhana Venäläinen, Tuomas Hietala, Luukas Pörtfors
+fr-CA
+    Translators: Grégoire Colly, Collectif Zotero francophone
+fr-FR
+    Translators: Grégoire Colly, Collectif Zotero francophone
+gl-ES
+    Translators: Manuel Magán, David Cotelo Varela, Andrea Real
+he-IL
+    Translators: roypeled1, dinkame
+hi-IN
+    Translators: Neha Srivastava
+hr-HR
+    Translators: tvrbanec
+hu-HU
+    Translators: Miklos Vajna, Simon Farády
+hy-AM
+    Translators: Hayk M. Kocharyan https://orcid.org/0000-0002-1370-3325, Marat M. Yavrumyan https://orcid.org/0000-0002-9722-0653, Armenian Language Technology Research Laboratory https://github.com/RLALT
+id-ID
+    Translators: faizhabibullah, Deden Habibi, xbypass, mzaini30, rusli3
+is-IS
+    Translators: dadamaster, styrmirm, magnimarels
+it-IT
+    Translators: Filippo Vomiero
+ja-JP
+    Translators: Shoji Takahashi, cmplstofB
+km-KH
+ko-KR
+la
+    Translators: Andrew Dunning https://orcid.org/0000-0003-0464-5036
+lij-IT
+    Translators: Jean Maillard
+lt-LT
+    Translators: Valdemaras Klumbys
+lv-LV
+    Translators: Andris Lupgins, Kristiāns Francis Cagulis, Andrew Dunning https://orcid.org/0000-0003-0464-5036
+mn-MN
+ms-MY
+    Translators: Fareed Sairi, Farah Diba Abu Bakar
+nb-NO
+    Translators: Guttorm Flatabø, Stian Øby Johansen
+nl-NL
+    Translators: Rintze M. Zelle http://twitter.com/rintzezelle, K. Avonts
+nn-NO
+    Translators: Guttorm Flatabø, Stian Øby Johansen
+pa-PK
+    Translators: عثمان
+pl-PL
+    Translators: pAo, Michal, Pendzoncymisio, Natalia L, Kacper Kłosowski
+pt-BR
+    Translators: José Antonio Meira da Rocha, Meira da Rocha, Renato Cirino, André Luiz Appel https://orcid.org/0000-0002-9608-803X, Isabelly Silva
+pt-PT
+    Translators: Jonadabe PT, André Luiz Appel https://orcid.org/0000-0002-9608-803X
+ro-RO
+    Translators: Nicolae Turcan, Alin Andrei Bălașa, Dorin Jorea
+ru-RU
+    Translators: Alexei Kouprianov
+sk-SK
+    Translators: Tomáš Ferianc, kohafan, Peter Kubala
+sl-SI
+    Translators: Kristof Ostir, ratek1, Uroš Mikanovič
+sr-Cyrl-RS
+sr-Latn-RS
+    Translators: Nikola N. Grubor nikola-grubor.github.io/
+sr-RS
+sv-SE
+    Translators: torfeur, Sylvester Keil, Sebastian Karcher, Ulf Harnhammar
+th-TH
+    Translators: Dusit Laohasinnarong, Watcharakorn Kaobath
+tl-PH
+    Translators: leen p
+tr-TR
+    Translators: ekizyener, Binici, cengiza, Muhammet Tarakçı, A. Harun Korkmaz
+uk-UA
+    Translators: Bohdana Ivahnenko
+vi-VN
+    Translators: dowens76, Hung Quoc Vo, Tran Quang Cuong
+zh-CN
+    Translators: rongls, sati-bodhi, Heromyth, Zeping Lee, 韩小土, 韩敏义
+zh-TW
+    Translators: sati-bodhi

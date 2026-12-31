@@ -248,6 +248,8 @@ Tests also keep to a folder that may be thrown away. A desktop built with `autom
 
 `cargo test` leaves such an `exposition.exe` and `lemma.exe` in `target\debug`. Run `cargo build` before you start the window again.
 
+To make a folder with the three programs and all licenses, for private tests, see [packaging](packaging/windows/README.md).
+
 ## Copyright and licenses
 
 Copyright 2026 Danny Phung. An Asztra Systems project.

@@ -19,15 +19,17 @@ eXposition contains the works of others that are listed here. Each keeps its own
 | | The font eXposition Sans and further icons from Lucide, both by way of XVC Core | [SIL Open Font License 1.1](https://github.com/Asztra-Systems/XVC-Core/blob/6d5fbdd297328587041c4bdbc46f2bb14de50725/crates/xvc-core/assets/fonts/LICENSE-eXposition-Sans.txt), [ISC and MIT License](https://github.com/Asztra-Systems/XVC-Core/blob/6d5fbdd297328587041c4bdbc46f2bb14de50725/crates/xvc-core/assets/icons/LICENSE-Lucide.txt) |
 | | [Floem](https://github.com/lapce/floem) | MIT License |
 | | `imbl` and `imbl-sized-chunks`, unchanged | Mozilla Public License 2.0 |
-| All three | [hayro](https://github.com/LaurenzV/hayro), with the Foxit fonts of PDFium for PDFs that bring none, and Adobe's tables of characters | Apache License 2.0 or MIT License. The fonts and tables: BSD 3-Clause License |
+| All three | [hayro](https://github.com/LaurenzV/hayro). In `exposition.exe` and `exposition-typst.exe` with the Foxit fonts of PDFium for PDFs that bring none, and Adobe's tables of characters | Apache License 2.0 or MIT License. The fonts and tables: BSD 3-Clause License |
 | `exposition-typst.exe` | The compiler of [Typst](https://github.com/typst/typst) | Apache License 2.0 |
 | | Its fonts: Libertinus Serif, New Computer Modern and DejaVu Sans Mono | SIL Open Font License 1.1. GUST Font License, except `NewCM10-Regular`: GNU General Public License 3 or later with exceptions for fonts and their distribution. License of Bitstream Vera and Arev |
 | | Styles for citations and their languages, from the [Citation Style Language](https://citationstyles.org) | Creative Commons BY-SA 3.0 |
-| | Patterns for hyphenation, and definitions for coloring code | Various, listed by [hypher](https://github.com/typst/hypher) and [two-face](https://github.com/CosmicHorrorDev/two-face) |
+| | Patterns for hyphenation, and definitions for coloring code | Various: [hyphenation](packaging/windows/licenses/LICENSES-hyphenation.txt), by way of [hypher](https://github.com/typst/hypher), and [coloring](packaging/windows/licenses/LICENSES-syntaxes.txt), by way of [two-face](https://github.com/CosmicHorrorDev/two-face) |
 | | `option-ext`, unchanged | Mozilla Public License 2.0 |
 
 These and all other Rust libraries are pinned in `Cargo.lock`. TexLab, Tinymist, Lean and the LaTeX distributions are programs of their own. They are not part of eXposition.
 
 ## Before you pass a built program on
 
-There is no setup program yet, and nothing gathers the licenses. Whoever passes on one of these programs has to put the texts of all licenses beside it: those above, those of every Rust library in it, and the notices of the standard library of Rust. Some lie deeper in a package than its own license, such as `NOTICE` in `typst-assets` and `assets/LICENSE_FOXIT` in `hayro-font`. For the libraries under the Mozilla Public License, say where their source is.
+Whoever passes on one of these programs has to put the texts of all licenses beside it: those above, those of every Rust library in it, and the notices of the standard library of Rust. [`packaging/windows/build.ps1`](packaging/windows/README.md) makes a folder with the three programs and all of these. In it, `licenses/Rust-crates.txt` names each library with its license, its source and the text that came with it.
+
+One thing is open, so that folder is for private tests only. The exception under which `NewCM10-Regular` may be part of a program asks that the program has a license compatible with the GNU General Public License 3. eXposition has no license as a whole.
