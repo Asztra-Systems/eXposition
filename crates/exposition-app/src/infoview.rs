@@ -20,6 +20,7 @@ use floem::Clipboard;
 use floem::kurbo::Point;
 use floem::prelude::*;
 use floem::reactive::Trigger;
+use floem::taffy::Overflow;
 use floem::ui_events::keyboard::Modifiers;
 
 use crate::inspect;
@@ -117,6 +118,8 @@ pub struct InfoView {
     pub pin: Board,
     pinned: RefCell<Option<Pinned>>,
     pub is_pinned: RwSignal<bool>,
+    /// How high it is.
+    room: RwSignal<f64>,
 }
 
 impl Board {
@@ -180,6 +183,7 @@ impl InfoView {
             pin: Board::new(scope, Asker::Pin),
             pinned: RefCell::default(),
             is_pinned: scope.create_rw_signal(false),
+            room: scope.create_rw_signal(400.0),
         }
     }
 
@@ -504,6 +508,17 @@ fn sheet(goals: &[Rich], term: Option<&Rich>) -> Rich {
 
 // The view
 
+/// The least that the goals at the caret and the messages get, however much there is of the others, unless InfoView is
+/// too low for both.
+const GOALS: f64 = 48.0;
+const MESSAGES: f64 = 72.0;
+/// What the rows with names, and a sentence about the caret, take of it.
+const NAMES: f64 = 150.0;
+
+fn share_of(room: RwSignal<f64>, least: f64) -> f64 {
+    least * ((room.get() - NAMES) / (GOALS + MESSAGES)).clamp(0.0, 1.0)
+}
+
 /// Opens a menu at a place of the window.
 pub type OpenMenu = Rc<dyn Fn(Menu, Point)>;
 
@@ -516,6 +531,7 @@ pub fn view(
     hide: impl Fn() + 'static,
 ) -> impl IntoView {
     let origin = RwSignal::new(Point::ZERO);
+    let room = lean.info.room;
     Stack::vertical()
         .children((
             pinned(&lean, &open_menu),
@@ -527,7 +543,9 @@ pub fn view(
             inspect::view(&lean, origin),
         ))
         .on_event_cont(listener::VisualChanged, move |_, change| origin.set(change.visual_window_origin()))
-        .style(|s| s.size_full().min_width(0.0).min_height(0.0))
+        .on_event_cont(listener::LayoutChanged, move |_, change| room.set(change.new_box.height()))
+        // Whatever there is no room for, the line below InfoView stays free.
+        .style(|s| s.size_full().min_width(0.0).min_height(0.0).overflow_y(Overflow::Hidden))
 }
 
 /// The goals of the place that was pinned, over those of the caret.
@@ -574,6 +592,7 @@ fn pinned(lean: &Rc<Lean>, open_menu: &OpenMenu) -> impl IntoView + use<> {
         // As much as it needs, and never so much that the caret has no goals.
         s.flex_grow(0.0)
             .flex_shrink(1.0)
+            .min_height(0.0)
             .flex_basis(height.get() + 4.0)
             .margin_top(0.0)
             .apply_if(sheet.is_empty(), |s| s.hide())
@@ -581,8 +600,9 @@ fn pinned(lean: &Rc<Lean>, open_menu: &OpenMenu) -> impl IntoView + use<> {
     Stack::vertical().children((header, notice(lean, |lean| &lean.info.pin), below)).style(move |s| {
         s.width_full()
             .max_height(45.pct())
-            .min_height(0.0)
-            .flex_shrink(0.0)
+            // All that is above and below the goals at the caret gives way before anything is covered.
+            .min_height(theme::PANE_HEADER)
+            .flex_shrink(1.0)
             .padding_bottom(6.0)
             .border_bottom(1.0)
             .border_color(theme::border_subtle())
@@ -755,7 +775,7 @@ fn notice(lean: &Rc<Lean>, of: fn(&Lean) -> &Board) -> impl IntoView + use<> {
 
 /// Goals and expected type. Any part of them can be looked into.
 fn goals(lean: &Rc<Lean>, of: fn(&Lean) -> &Board, open_menu: &OpenMenu) -> Stack {
-    let sheet = of(lean).sheet.clone();
+    let (sheet, room) = (of(lean).sheet.clone(), lean.info.room);
     let (weak, open_menu, shown) = (Rc::downgrade(lean), open_menu.clone(), sheet.clone());
     let on = move |gesture| {
         let Some(lean) = weak.upgrade() else { return };
@@ -811,7 +831,7 @@ fn goals(lean: &Rc<Lean>, of: fn(&Lean) -> &Board, open_menu: &OpenMenu) -> Stac
             s.width_full()
                 .flex_grow(1.0)
                 .flex_basis(0.0)
-                .min_height(0.0)
+                .min_height(share_of(room, GOALS))
                 .margin_top(10.0)
                 .apply_if(is_shown.is_empty(), |s| s.hide())
         })
@@ -929,10 +949,12 @@ fn unfinished(lean: &Rc<Lean>) -> impl IntoView + use<> {
             quiet_scroll(Scroll::new(list)).style(|s| s.width_full().min_height(0.0).flex_shrink(1.0)),
         ))
         .style(move |s| {
+            // This is also in the text, so it gives way first.
             s.width_full()
                 .min_height(0.0)
                 .max_height(120.0)
-                .flex_shrink(0.0)
+                .flex_shrink(4.0)
+                .overflow_y(Overflow::Hidden)
                 .border_top(1.0)
                 .border_color(theme::border_subtle())
                 .apply_if(rows.with(Vec::is_empty), |s| s.hide())
@@ -951,7 +973,7 @@ struct Row {
 }
 
 fn messages(lean: &Rc<Lean>) -> impl IntoView + use<> {
-    let (sheet, of) = (lean.info.caret.sheet.clone(), lean.clone());
+    let (sheet, of, room) = (lean.info.caret.sheet.clone(), lean.clone(), lean.info.room);
     let rows = Memo::new(move |_| {
         let Some(file) = of.seen_file() else { return Vec::new() };
         let found = file.messages.get();
@@ -994,11 +1016,15 @@ fn messages(lean: &Rc<Lean>) -> impl IntoView + use<> {
             quiet_scroll(Scroll::new(list)).style(|s| s.width_full().min_height(0.0).flex_shrink(1.0)),
         ))
         .style(move |s| {
-            let s = s.width_full().min_height(0.0).border_top(1.0).border_color(theme::border_subtle());
+            let s = s
+                .width_full()
+                .min_height(share_of(room, MESSAGES))
+                .border_top(1.0)
+                .border_color(theme::border_subtle());
             let s = if sheet.is_empty() {
                 s.flex_grow(1.0).flex_basis(0.0)
             } else {
-                s.max_height(45.pct()).flex_shrink(0.0).margin_top(6.0)
+                s.max_height(45.pct()).flex_shrink(1.0).margin_top(6.0)
             };
             s.apply_if(rows.with(Vec::is_empty), |s| s.hide())
         })

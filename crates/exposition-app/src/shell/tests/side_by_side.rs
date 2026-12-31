@@ -1113,3 +1113,62 @@ fn what_is_said_can_be_read_in_the_narrowest_group() {
     desk.click(close.center());
     assert_eq!(desk.place_of(&format!("Close {name}")), None);
 }
+
+/// Goals of a pinned place, goals at the caret, what is not finished and long messages, all at once.
+#[test]
+fn every_part_of_infoview_keeps_a_place_in_it() {
+    use exposition_workspace::lean::rich::Rich;
+    use exposition_workspace::lean::session::{Message, Severity};
+    use exposition_workspace::lean::tokens::{Gap, Unfinished};
+    let mut desk = beside();
+    desk.click(desk.tab("One.lean"));
+    let lean = desk.test.shell.lean.clone();
+    let file = lean.seen_file().unwrap();
+    let info = desk.test.shell.keyboard.stop(Region::InfoView).unwrap();
+    let goals = |lines: usize| Rc::new(Rich::plain("h : a long hypothesis that takes a line\n".repeat(lines)));
+    let message =
+        |lines: usize| Message { severity: Severity::Error, range: 0..1, text: "a long line\n".repeat(lines) };
+    file.unfinished.set(Rc::new(vec![Unfinished { range: 0..1, gap: Gap::Sorry }; 12]));
+    lean.info.pin.shown.set(crate::infoview::Shown::Goals(1));
+    lean.info.is_pinned.set(true);
+    for size in [(1440.0, 900.0), (1440.0, 700.0), (980.0, 620.0)] {
+        desk.resize(size.0, size.1);
+        for (pinned, own, messages) in [(1, 1, 1), (40, 40, 40), (40, 0, 40), (0, 40, 3), (40, 40, 1)] {
+            lean.info.pin.sheet.rich.set(goals(pinned));
+            lean.info.caret.sheet.rich.set(goals(own));
+            lean.info.caret.shown.set(if own == 0 {
+                crate::infoview::Shown::NoGoal
+            } else {
+                crate::infoview::Shown::Goals(1)
+            });
+            file.messages.set(Rc::new(vec![message(messages), message(2)]));
+            desk.test.settle();
+            let (all, when) = (info.visual_rect_no_clip(), format!("{size:?}, {pinned}, {own}, {messages}"));
+            // The card in front of them is the last.
+            let parts: Vec<_> = info.children()[..6].iter().map(|part| part.visual_rect_no_clip()).collect();
+            let mut end = all.y0;
+            for part in parts.iter().filter(|part| part.area() > 0.0) {
+                assert!(
+                    part.y0 >= end - 0.5 && part.y1 <= all.y1 + 0.5,
+                    "{when}: {part:?} after {end} in {all:?} of {parts:?}"
+                );
+                end = part.y1;
+            }
+            assert!(own == 0 || parts[3].height() > 30.0, "{when}: {parts:?}");
+            // The last message is reached.
+            let last = parts.iter().rfind(|part| part.area() > 0.0).unwrap();
+            assert!(last.height() > 50.0, "{when}: {last:?}");
+            desk.test.window.scroll_down(last.center().x, last.y1 - 12.0, 5000.0);
+            desk.test.settle();
+            let link = desk.named().into_iter().rfind(|one| one.name == "Go to line 1").unwrap().place;
+            // It has two lines, and in the lowest window there is one below the name.
+            let is_low = last.height() < 72.0;
+            assert!((is_low || link.y0 >= last.y0) && link.y1 + 20.0 <= last.y1, "{when}: {link:?} in {last:?}");
+        }
+    }
+    // Back to nothing.
+    file.messages.set(Rc::default());
+    lean.info.unpin();
+    desk.test.settle();
+    assert!(desk.sees("Messages ·").is_none_or(|place| place.area() == 0.0));
+}
