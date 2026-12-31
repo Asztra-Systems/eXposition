@@ -33,7 +33,7 @@ use serde_json::Value;
 use crate::hover;
 use crate::names::{Map, Names};
 use crate::popup::{self, wave};
-use crate::shell::Shell;
+use crate::shell::{self, Shell};
 use crate::source::{SourceView, bring_into_view};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, quiet_scroll};
@@ -966,6 +966,7 @@ impl Writing {
         }
         let modifiers = pressed.modifiers;
         if modifiers.is_empty() && self.menu_key(&pressed.key) {
+            shell::spend(&pressed.key);
             return true;
         }
         match &pressed.key {

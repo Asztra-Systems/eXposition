@@ -57,6 +57,18 @@ pub struct Keyboard {
     pressed_in: RefCell<HashMap<Code, Holder>>,
 }
 
+thread_local! {
+    /// The key that went down last has done what it was for, in a list that lies in a text and leaves it the keyboard.
+    static IS_SPENT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Such a list has used this key. If that chose something or put the list away, the repeats are not for the text.
+pub fn spend(key: &Key) {
+    if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Tab | NamedKey::Escape)) {
+        IS_SPENT.set(true);
+    }
+}
+
 impl Keyboard {
     pub fn new(scope: Scope) -> Self {
         Self {
@@ -72,20 +84,30 @@ impl Keyboard {
         }
     }
 
-    /// Whether this is the repeat of an Enter, or an Escape, that went down where the keyboard was before. That one has
-    /// chosen something or put it away, and is not for the text that has the keyboard since. Nothing has to be heard of
-    /// its release, which another window may get: the next press counts by itself. Every other key goes on, since some
-    /// of them lead from one view to the next for as long as they are held.
+    /// Whether this is the repeat of an Enter, or an Escape, that went down where the keyboard was before, or in another
+    /// window. That one has chosen something or put it away, and is not for the text that has the keyboard since. Nothing
+    /// has to be heard of its release, which another window may get: the next press counts by itself. Every other key
+    /// goes on, unless it was spent, since some of them lead from one view to the next for as long as they are held.
     pub fn is_left_over(&self, pressed: &KeyboardEvent, holder: Holder) -> bool {
+        if !pressed.repeat {
+            IS_SPENT.set(false);
+        } else if IS_SPENT.get() {
+            return true;
+        }
         if !matches!(pressed.key, Key::Named(NamedKey::Enter | NamedKey::Escape)) {
             return false;
         }
         let mut pressed_in = self.pressed_in.borrow_mut();
         if pressed.repeat {
-            return pressed_in.get(&pressed.code).is_some_and(|before| *before != holder);
+            return pressed_in.get(&pressed.code).is_none_or(|before| *before != holder);
         }
         pressed_in.insert(pressed.code, holder);
         false
+    }
+
+    /// Another window gets the keys now. One that goes down there may still be held when this one has them again.
+    pub fn forget_presses(&self) {
+        self.pressed_in.borrow_mut().clear();
     }
 
     /// Whether a key led to this region.

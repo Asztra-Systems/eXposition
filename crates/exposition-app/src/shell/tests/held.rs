@@ -403,10 +403,125 @@ fn a_held_enter_cites_a_paper_once_and_writes_nothing_after_it() {
         });
         desk.test.type_in("nash");
         desk.hold_down(NamedKey::Enter, code);
+        // The bibliographies are read once more before it is written.
+        desk.until("it is cited", |desk| desk.test.text() != main);
+        rest(&mut desk, 30, |desk| desk.send(NamedKey::Enter, code, KeyState::Down, true));
         assert_eq!(desk.test.text(), main.replace("See .", "See \\cite{nash50}."));
         desk.let_go(NamedKey::Enter, code);
         // One undo takes it back, and there is nothing else.
         desk.test.control("z");
         assert_eq!(desk.test.text(), main);
     }
+}
+
+/// A list that lies in the text leaves it the keyboard all the time.
+#[test]
+fn a_key_that_took_a_name_from_a_list_in_the_text_writes_nothing_else() {
+    for (key, code) in
+        [(NamedKey::Enter, Code::Enter), (NamedKey::Enter, Code::NumpadEnter), (NamedKey::Tab, Code::Tab)]
+    {
+        let mut desk = desk();
+        desk.make(&[("Book/main.typ", "= A paper\n== Zorn <zorn>\n")]);
+        desk.open(&desk.at("Book"));
+        desk.open(&desk.at("Book/main.typ"));
+        let source = desk.test.session().source.clone();
+        source.select(0..0);
+        desk.test.focus(Region::Tabs);
+        for letter in ["@", "z", "o"] {
+            desk.test.type_in(letter);
+        }
+        desk.until("the name is offered", |_| !source.writing.offered().is_empty());
+        // What is offered at first is what was known. The rest comes a moment later, and nothing is chosen of that yet.
+        rest(&mut desk, 10, |_| ());
+        desk.test.press(NamedKey::ArrowDown);
+        desk.hold_down(key, code);
+        assert!(source.file.text().starts_with("@zorn= A paper\n"), "{key:?}: {:?}", source.file.text());
+        desk.let_go(key, code);
+        // One of its own counts at once.
+        if key == NamedKey::Enter {
+            desk.hold_down(key, code);
+            assert!(source.file.text().starts_with(&format!("@zorn{}= A", "\n".repeat(12))));
+        }
+    }
+}
+
+/// Enter is a new line there as long as nothing was gone to, and goes on being one.
+#[test]
+fn an_enter_that_only_closes_the_list_in_the_text_goes_on() {
+    let mut desk = desk();
+    desk.make(&[("Book/main.typ", "= A paper\n== Zorn <zorn>\n")]);
+    desk.open(&desk.at("Book"));
+    desk.open(&desk.at("Book/main.typ"));
+    let source = desk.test.session().source.clone();
+    source.select(0..0);
+    desk.test.focus(Region::Tabs);
+    for letter in ["@", "z", "o"] {
+        desk.test.type_in(letter);
+    }
+    desk.until("the name is offered", |_| !source.writing.offered().is_empty());
+    desk.hold_down(NamedKey::Enter, Code::Enter);
+    assert!(source.file.text().starts_with(&format!("@zo{}= A", "\n".repeat(12))), "{:?}", source.file.text());
+}
+
+#[test]
+fn a_held_enter_takes_a_name_that_lean_gave_and_writes_nothing_else() {
+    for code in ENTERS {
+        let mut desk = book();
+        desk.make(&[("Book/One.lean", "Nat.ad\n")]);
+        desk.open(&desk.at("Book/One.lean"));
+        let lean = desk.test.shell.lean.files.get_untracked()[0].clone();
+        desk.test.focus(Region::Tabs);
+        lean.view.put_caret(6);
+        desk.test.settle();
+        lean.view.offer_names(&["Nat.add_comm", "Nat.add_assoc"]);
+        desk.test.settle();
+        desk.hold_down(NamedKey::Enter, code);
+        assert_eq!(lean.file.text(), "Nat.add_comm\n");
+        desk.let_go(NamedKey::Enter, code);
+        desk.hold_down(NamedKey::Enter, code);
+        assert_eq!(lean.file.text(), format!("Nat.add_comm{}", "\n".repeat(13)));
+    }
+}
+
+/// It may have chosen something there, as in a window of Windows that opens a file, or have ended what was composed.
+#[test]
+fn an_enter_that_went_down_in_another_window_is_for_nothing_here() {
+    let mut desk = book();
+    desk.go_on_holding(NamedKey::Enter, Code::Enter);
+    assert_eq!(desk.changes(), 0, "nothing was heard of its press");
+    // One of its own first, so that this text is known to have had one.
+    desk.test.window.key_press(Key::Named(NamedKey::Enter), Code::Enter, Modifiers::empty());
+    desk.test.settle();
+    assert_eq!(desk.changes(), 1);
+    desk.test.window.dispatch_event(Event::Window(floem::event::WindowEvent::FocusLost));
+    desk.test.settle();
+    desk.test.window.dispatch_event(Event::Window(floem::event::WindowEvent::FocusGained));
+    desk.test.settle();
+    desk.go_on_holding(NamedKey::Enter, Code::Enter);
+    assert_eq!(desk.changes(), 1);
+    desk.let_go(NamedKey::Enter, Code::Enter);
+    desk.hold_down(NamedKey::Enter, Code::Enter);
+    assert_eq!(desk.changes(), 13);
+}
+
+#[test]
+fn a_held_escape_closes_the_list_in_the_text_and_not_the_search_as_well() {
+    let mut desk = desk();
+    desk.make(&[("Book/main.typ", "= A paper\n== Zorn <zorn>\n")]);
+    desk.open(&desk.at("Book"));
+    desk.open(&desk.at("Book/main.typ"));
+    let source = desk.test.session().source.clone();
+    desk.test.focus(Region::Tabs);
+    desk.test.control("f");
+    source.select(0..0);
+    desk.test.focus(Region::Tabs);
+    for letter in ["@", "z", "o"] {
+        desk.test.type_in(letter);
+    }
+    desk.until("the name is offered", |_| !source.writing.offered().is_empty());
+    desk.hold_down(NamedKey::Escape, Code::Escape);
+    assert!(source.writing.offered().is_empty() && desk.test.shell.finder.is_open.get_untracked());
+    desk.let_go(NamedKey::Escape, Code::Escape);
+    desk.test.press(NamedKey::Escape);
+    assert!(!desk.test.shell.finder.is_open.get_untracked());
 }

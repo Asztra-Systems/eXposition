@@ -50,7 +50,7 @@ use crate::wayfinding::{BeforeProof, Trail, Ways};
 use crate::widgets::has_caret;
 use crate::{demo, explorer};
 
-pub use keyboard::{Keyboard, Region};
+pub use keyboard::{Keyboard, Region, spend};
 
 pub struct Shell {
     /// The files that are open in an editor, except those of Lean.

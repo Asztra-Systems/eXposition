@@ -38,6 +38,7 @@ use crate::lean::{Lean, LeanFile};
 use crate::lean_fixes::{self, Fixes};
 use crate::lean_style::{LeanStyle, Words};
 use crate::popup::{self, wave};
+use crate::shell;
 use crate::source::{self, Left, Place, bring_into_view, is_there};
 use crate::theme::{self, StyleExt};
 use crate::widgets::keep_caret;
@@ -414,6 +415,13 @@ impl LeanView {
         self.menu.set((!menu.items.first().is_none_or(whole)).then_some(menu));
     }
 
+    /// As if Lean had given these.
+    #[cfg(test)]
+    pub fn offer_names(&self, names: &[&str]) {
+        let named = |name: &&str| Completion { label: (*name).into(), kind: 23, deprecated: false, item: "{}".into() };
+        self.offer(names.iter().map(named).collect());
+    }
+
     fn accept(&self, index: usize) {
         let (Some(menu), Some(editor)) = (self.menu.get_untracked(), self.editor()) else { return };
         self.close_menu();
@@ -594,6 +602,7 @@ impl LeanView {
     fn key(self: &Rc<Self>, pressed: &KeypressKey) -> bool {
         let (control, alt) = (pressed.modifiers.ctrl(), pressed.modifiers.alt());
         if !control && !alt && (self.fixes_key(&pressed.key) || self.menu_key(&pressed.key)) {
+            shell::spend(&pressed.key);
             return true;
         }
         match &pressed.key {

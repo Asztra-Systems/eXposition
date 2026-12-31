@@ -19,7 +19,7 @@ use crate::{explorer, frame, infoview, lemma, manuscript, menu, motion, over, pa
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
     shell.say_what_was_damaged();
     let (closing, keys, focused, unclaimed) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
-    let (pressed, gained, lost) = (shell.clone(), shell.clone(), shell.clone());
+    let (pressed, gained, lost, left) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
     let (size, dock) = (shell.lean.window, shell.panes.dock);
     let tabs = Tabs::new(&shell);
     let window = Stack::vertical()
@@ -56,6 +56,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             focused.look_again();
             motion::follow_system();
         })
+        .on_event_cont(listener::WindowLostFocus, move |_, _| left.keyboard.forget_presses())
         // On the way down, since Floem's editor keeps every key it is given.
         .on_event_with_config(
             listener::KeyDown,

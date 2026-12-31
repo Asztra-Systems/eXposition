@@ -552,6 +552,7 @@ fn quitting_saves_what_was_typed_while_lemma_ended() {
 }
 
 /// Another program that lets nobody else at a file, for as long as a save tries again.
+#[cfg(windows)]
 fn held_elsewhere(path: &Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     fs::OpenOptions::new().read(true).write(true).share_mode(0).open(path).unwrap()
@@ -559,6 +560,7 @@ fn held_elsewhere(path: &Path) -> fs::File {
 
 /// Begin to save what is typed in the chapter, and return while that save still waits for the file. It gets there a
 /// moment later, with what the other program has done `last`.
+#[cfg(windows)]
 fn while_it_is_saved(desk: &mut Desk, last: impl FnOnce(&mut fs::File) + Send + 'static) {
     let mut held = held_elsewhere(&desk.at(CHAPTER));
     desk.test.window.type_text("Mine. ");
