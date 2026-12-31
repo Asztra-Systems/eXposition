@@ -560,6 +560,7 @@ Before it starts, the project is checked: the Lean version it names is installed
 - Inside a proof by tactics, it shows the hypotheses and every open goal.
 - At a term, it adds the type that Lean expects there.
 - Below them are Lean's messages about the whole file, with those at the caret highlighted. Clicking the line number of one goes to its place.
+- If there is little room, what is pinned, the list of what is unfinished and the messages get shorter, and each can be scrolled. The goals at the caret keep a few lines.
 - It tells apart that Lean is starting, that it is still checking, that there is no goal at this position, that no goals remain, and that Lean is unavailable. An answer that belongs to an older text or another place is dropped.
 - Its text can be selected and copied, and the button at the top copies the goals.
 - It can be closed, or moved beside the source. That is remembered for each paper.

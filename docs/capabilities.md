@@ -281,6 +281,10 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 | Keep InfoView while the paper beside the Lean file is read, and the find bar above its text | Test |
 | Open a chapter from the page without covering the PDF that is read | Test |
 | Draw two PDFs at a time, and a third one when it is asked for | Test. Measured with two PDFs of 90 pages beside each other: see Speed |
+| Show where a place is on the pages, with the buttons below it free, while the window is made lower and higher | Test, driven |
+| Give the pinned goals, the goals at the caret and the last message a place in InfoView, down to the smallest window, and leave the line below it free | Test, driven |
+| Read a word that is wider than its pane to its end, in LaTeX, Typst and Lean, and write behind it. The file gets no line break from that | Test, driven |
+| Read the tip of a button at the edge of the window, and press the button | Test at two scales |
 | Read a PDF, and search a text, in the narrowest group of 240 points | Test that every button is inside of it |
 | Read there what is said of a file that changed or is gone, or of a PDF that cannot be read, and close a tab with a long name | Test that the sentence and the buttons are inside of it |
 | Close a tab, delete its file or have it read anew, and go on typing where you were: in the text, the search, a note or to Lemma | Test |
