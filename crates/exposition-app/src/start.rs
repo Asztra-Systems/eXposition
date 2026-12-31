@@ -400,12 +400,12 @@ pub fn form(shell: &Rc<Shell>, form: &Rc<NewPaper>) -> impl IntoView + use<> {
         trouble.set(None);
     });
     let (entered, entered_in) = (form.clone(), shell.clone());
-    let input = TextInput::new(name);
+    let input = TextInput::new_rw(name);
     let first = input.id();
     Timer::next_frame(move || first.request_focus());
     let input = input
         .placeholder("On compact sets")
-        .on_enter(move || entered.create(&entered_in))
+        .on_enter(move |_| entered.create(&entered_in))
         .accessible_label("Name of the paper")
         .style(|s| {
             s.width_full()

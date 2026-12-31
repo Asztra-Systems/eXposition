@@ -499,10 +499,9 @@ fn tab_stays_in_full_screen_and_space_presses_what_it_is_on() {
         test.window.key_press(Key::Character(" ".into()), Code::Space, Modifiers::empty());
         test.settle();
     };
-    // The other pages come first, then the buttons of the menu.
+    // The buttons of its menu come next, before the other pages.
     one.toggle_panel(Panel::Menu);
     test.settle();
-    test.press(NamedKey::Tab, Modifiers::empty());
     test.press(NamedKey::Tab, Modifiers::empty());
     space(&mut test);
     assert!(one.offset().y < 20.0 && one.place().fit != Fit::Width, "it zooms and does not scroll");

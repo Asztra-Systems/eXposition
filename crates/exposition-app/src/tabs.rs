@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use exposition_workspace::project;
+use floem::context::EventCx;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::kurbo::Point;
 use floem::prelude::*;
@@ -66,13 +67,13 @@ impl Tabs {
         std::iter::successors(Some(view), ViewId::parent).any(|view| tabs.contains(&view))
     }
 
-    /// A press on a tab leaves the keyboard where it was, as one on any other button does. Floem has moved it to
-    /// `pressed` by now, so it is asked for again.
-    pub fn hand_back(self, pressed: Option<ViewId>) {
-        if pressed.is_some_and(|pressed| self.is_in_row(pressed))
-            && let Some(view) = self.shell().and_then(|shell| self.keyboard(&shell))
+    /// A press on a tab leaves the keyboard where it is, as one on any other button does.
+    pub fn keep_keyboard(self, press: &mut EventCx) {
+        let hit = press.hit_path.as_ref().and_then(|path| path.last()).map(|part| part.owning_id());
+        if hit.is_some_and(|hit| self.is_in_row(hit))
+            && self.shell().is_some_and(|shell| self.keyboard(&shell).is_some())
         {
-            view.request_focus();
+            press.prevent_default();
         }
     }
 

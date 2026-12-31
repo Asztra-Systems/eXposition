@@ -260,14 +260,14 @@ fn a_tab_that_is_chosen_gets_the_keyboard() {
     desk.test.type_in("- ");
     let lean = desk.test.shell.lean.files.get_untracked()[0].file.clone();
     assert_eq!(lean.text(), "- -- One.\n");
-    // The keyboard gets to the tabs on the way back from the files, and Enter chooses one.
+    // The keyboard gets to the tabs on the way on from the files, and Enter chooses one.
     desk.test.focus(Region::Files);
     let is_there = |desk: &Desk| desk.strip().iter().any(|tab| tab.name == "proof.tex" && tab.has_keyboard);
     for _ in 0..60 {
         if is_there(&desk) {
             break;
         }
-        desk.test.window.key_press(Key::Named(NamedKey::Tab), Code::Tab, Modifiers::SHIFT);
+        desk.test.window.key_press(Key::Named(NamedKey::Tab), Code::Tab, Modifiers::empty());
         desk.test.window.settle().unwrap();
     }
     assert!(is_there(&desk));

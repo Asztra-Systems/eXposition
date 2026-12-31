@@ -158,7 +158,7 @@ pub fn view(shell: &Rc<Shell>, palette: &Rc<Palette>) -> impl IntoView + use<> {
         }
         Purpose::Main => ("Choose the main document".to_owned(), "There is no LaTeX or Typst document here."),
     };
-    let input = TextInput::new(palette.query);
+    let input = TextInput::new_rw(palette.query);
     let id: ViewId = input.id();
     Timer::next_frame(move || id.request_focus());
     let input = input.placeholder(hint.clone()).accessible_label(hint).style(|s| {

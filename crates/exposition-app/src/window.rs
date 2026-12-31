@@ -94,7 +94,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
                 theme::set_by_key(false);
                 pressed.next_turn();
                 pressed.keyboard.unmark();
-                // Floem has moved it by now, but has not told of it.
+                // Before the press moves it.
                 pressed.keyboard.before_press.set(Some((pressed.keyboard.view.get(), pressed.region())));
                 EventPropagation::Continue
             },
@@ -205,7 +205,7 @@ fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
                 listener::PointerDown,
                 EventCallbackConfig { phases: Phases::CAPTURE },
                 move |cx, _| {
-                    tabs.hand_back(cx.window_state.focused_view());
+                    tabs.keep_keyboard(cx);
                     EventPropagation::Continue
                 },
             )
@@ -510,7 +510,12 @@ fn region(shell: &Rc<Shell>, region: Region, view: impl IntoView + 'static) -> S
                 EventPropagation::Continue
             },
         )
-        .on_event_cont(listener::PointerDown, move |_, _| now.set(Some(region)))
+        // One that leaves the keyboard where it is does not bring it here either.
+        .on_event_cont(listener::PointerDown, move |cx, _| {
+            if !cx.is_default_prevented() {
+                now.set(Some(region));
+            }
+        })
 }
 
 /// The gap between two regions. `moved` is told how far it was brought from where it is. What had

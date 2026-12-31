@@ -252,7 +252,7 @@ impl Shell {
 }
 
 fn field(value: RwSignal<String>, hint: &'static str) -> TextInput {
-    TextInput::new(value).placeholder(hint).accessible_label(hint).style(|s| {
+    TextInput::new_rw(value).placeholder(hint).accessible_label(hint).style(|s| {
         s.flex_grow(1.0)
             .flex_basis(0.0)
             .min_width(60.0)

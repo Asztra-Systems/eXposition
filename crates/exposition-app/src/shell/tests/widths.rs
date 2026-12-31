@@ -293,7 +293,7 @@ fn a_text_stands_still_at_its_top_while_a_gap_beside_it_is_dragged() {
                 }
             }
             assert!(sheet.desk.pane(name).x0 < pane.x0 - 40.0, "the gap was moved");
-            sheet.after(|desk| _ = desk.test.window.pointer_up(x, y)).assert_begins_as(&before, name);
+            sheet.after(|desk| desk.test.window.pointer_up(x, y)).assert_begins_as(&before, name);
         }
     }
 }
@@ -309,7 +309,7 @@ fn a_text_behind_another_keeps_the_line_at_its_top_too() {
                 sheet.desk.click(other);
                 sheet.desk.test.control("m");
                 let tab = sheet.desk.tab(name);
-                sheet.after(|desk| _ = desk.test.window.click(tab.x, tab.y))
+                sheet.after(|desk| desk.test.window.click(tab.x, tab.y))
             };
             let wide = turn_behind(&mut sheet);
             assert_ne!(wide.rows, before.rows);
@@ -333,7 +333,7 @@ fn a_caret_that_could_be_seen_can_be_seen_at_another_width() {
         assert_eq!(sheet.turn(), before, "{name}");
         assert_eq!(sheet.turn(), narrow, "{name}");
         // What is written goes on there.
-        sheet.after(|desk| _ = desk.test.window.type_text(" "));
+        sheet.after(|desk| desk.test.window.type_text(" "));
         assert!(sheet.page().row_of(sheet.caret()).is_some(), "{name}: the caret is gone");
     }
 }
@@ -502,6 +502,22 @@ fn a_text_begins_at_its_first_letters_and_ends_before_the_bar_at_any_width() {
             assert!(page.rows.iter().all(|row| row.sides.0 == 0.0), "{name}, {width} wide: {page:?}");
             assert!(page.rows.iter().all(|row| row.sides.1 > BAR + LETTER), "{name}, {width} wide: {page:?}");
         }
+    }
+}
+
+/// The bar has a strip of its own, so that a press on the last letter of a row is not one on the bar.
+#[test]
+fn the_bar_is_beside_the_text_and_moves_it() {
+    for name in KINDS {
+        let mut sheet = Sheet::new(name, 200);
+        let place = sheet.views().0.parent().unwrap().visual_rect();
+        let before = sheet.page();
+        sheet.desk.click(Point::new(place.x1 - BAR - 1.0, place.y0 + 300.0));
+        assert_eq!(sheet.page(), before, "{name}: a press beside it");
+        sheet.desk.click(Point::new(place.x1 - BAR / 2.0, place.y0 + 300.0));
+        sheet.desk.test.window.advance_clock(std::time::Duration::from_millis(400));
+        sheet.desk.test.settle();
+        assert!(sheet.page().rows[0].at > before.rows[0].at + 500, "{name}: a press on it");
     }
 }
 

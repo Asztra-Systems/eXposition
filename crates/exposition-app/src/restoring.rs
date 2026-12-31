@@ -914,10 +914,10 @@ fn name_field(
     label: &'static str,
     enter: impl Fn() + 'static,
 ) -> (AnyView, floem::ViewId) {
-    let input = TextInput::new(name);
+    let input = TextInput::new_rw(name);
     let id = input.id();
     Timer::next_frame(move || id.request_focus());
-    let input = input.placeholder(hint).on_enter(enter).accessible_label(label).style(|s| {
+    let input = input.placeholder(hint).on_enter(move |_| enter()).accessible_label(label).style(|s| {
         s.width_full()
             .height(32.0)
             .padding_horiz(10.0)

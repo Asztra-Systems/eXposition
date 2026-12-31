@@ -791,7 +791,7 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
                     s.scrollbar_width(6.0)
                         .border_right(6.0)
                         .border_color(Color::TRANSPARENT)
-                        .custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0))
+                        .custom(|s: ScrollCustomStyle| s.vertical_bar_inset(-6.0).horizontal_bar_inset(-24.0))
                 })
                 .class(EditorViewClass, |s| s.max_width_full())
                 .class(ScrollHandleClass, |s| s.background(theme::scrollbar()).border_radius(3.0))

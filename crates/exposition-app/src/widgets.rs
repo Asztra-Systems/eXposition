@@ -172,12 +172,11 @@ pub fn has_caret() -> bool {
     CARET.get().is_some()
 }
 
-/// Lets `press_button` give the caret back to this text, and the caret blink only while it has the keyboard.
+/// Lets `press_button` leave the caret in this text, and the caret blink only while it has the keyboard.
 pub fn keep_caret(editor: TextEditor) -> TextEditor {
     let view = editor.editor().editor_view_id;
     xvc_core::blink_with_keyboard(editor)
         .on_event_cont(listener::FocusGained, move |_, _| CARET.set(view.get_untracked()))
-        // The text that gets the focus hears of it before the one that loses it.
         .on_event_cont(listener::FocusLost, move |_, _| {
             if CARET.get() == view.get_untracked() {
                 CARET.set(None);
@@ -191,17 +190,14 @@ pub fn keep_caret(editor: TextEditor) -> TextEditor {
         })
 }
 
-/// A button that leaves the caret in the text when it is clicked. A press
-/// always moves Floem's focus, so the text asks for it again. The Tab key
-/// reaches the button as usual.
+/// A button that leaves the caret in the text when it is clicked. The Tab key
+/// reaches it as usual.
 pub fn press_button() -> Button {
-    xvc_core::press_button().on_event_cont(listener::PointerDown, |_, _| give_caret_back())
-}
-
-fn give_caret_back() {
-    if let Some(text) = CARET.get() {
-        text.request_focus();
-    }
+    xvc_core::press_button().on_event_cont(listener::PointerDown, |cx, _| {
+        if has_caret() {
+            cx.prevent_default();
+        }
+    })
 }
 
 /// A short message over a pane, for as long as there is one.

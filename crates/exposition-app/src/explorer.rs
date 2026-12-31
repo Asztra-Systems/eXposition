@@ -484,8 +484,8 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     let scroll = quiet_scroll(Scroll::new(list)).style(|s| s.size_full());
     let area = Stack::new();
     let area_id = area.id();
-    // A press goes to what is inside first, and Floem tells what gained the
-    // keyboard before what lost it. So neither is taken at its word.
+    // One thing in here can pass it to another, so neither message is taken at
+    // its word.
     let follow = move |cx: &EventCx| has_keyboard.set(cx.window_state.is_focus_within(area_id));
     let area = area
         .children(scroll)

@@ -803,7 +803,7 @@ const WIDE: f64 = 680.0;
 
 pub fn view(shell: &Rc<Shell>, places: &Rc<Places>) -> impl IntoView + use<> {
     let purpose = places.purpose;
-    let input = TextInput::new(places.query);
+    let input = TextInput::new_rw(places.query);
     let id: ViewId = input.id();
     Timer::next_frame(move || id.request_focus());
     let input = input.placeholder(places.title.clone()).accessible_label(places.title.clone()).style(move |s| {

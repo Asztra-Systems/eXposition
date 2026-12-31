@@ -464,6 +464,20 @@ fn a_list_that_has_no_room_gets_nothing_that_is_typed() {
 }
 
 #[test]
+fn a_press_on_a_tab_does_not_move_the_keyboard_to_the_tabs() {
+    let mut desk = beside();
+    desk.test.focus(Region::Files);
+    let before = desk.test.shell.keyboard.view.get();
+    assert!(before.is_some());
+    // The menu of a tab. What is asked for later goes by where the keyboard is said to be.
+    desk.click_with(PointerButton::Secondary, desk.tab("nash.pdf"));
+    assert!(desk.test.shell.is_covered());
+    assert_eq!(desk.test.shell.region(), Some(Region::Files));
+    desk.test.press(NamedKey::Escape);
+    assert_eq!((desk.test.shell.keyboard.view.get(), desk.test.shell.region()), (before, Some(Region::Files)));
+}
+
+#[test]
 fn what_lies_over_the_window_keeps_the_keyboard_when_the_list_goes() {
     let mut desk = beside();
     desk.test.control("m");

@@ -71,7 +71,7 @@ fn step_button(
 /// A line to type in. While it has the keyboard, the reader leaves it alone.
 fn field(reader: &Rc<Reader>, buffer: RwSignal<String>, hint: &str, name: &'static str) -> TextInput {
     let typing = reader.typing;
-    let input = TextInput::new(buffer);
+    let input = TextInput::new_rw(buffer);
     let id = input.id();
     input
         .placeholder(hint)
@@ -188,7 +188,7 @@ fn page_box(reader: &Rc<Reader>) -> impl IntoView + use<> {
             is_typing.set(false);
             asked.set(false);
         })
-        .on_enter(move || {
+        .on_enter(move |_| {
             let number = typed.with_untracked(|typed| typed.trim().parse::<usize>());
             if let Ok(number) = number {
                 entered.go_to_page(number.clamp(1, count().max(1)) - 1);
@@ -291,7 +291,7 @@ pub fn menu(reader: &Rc<Reader>, is_full: bool) -> impl IntoView + use<> {
             typed.set(String::new());
         })
         .on_event_cont(listener::FocusLost, move |_, _| is_typing.set(false))
-        .on_enter(move || {
+        .on_enter(move |_| {
             let percent = typed.with_untracked(|typed| typed.trim().trim_end_matches('%').trim().parse::<f64>());
             if let Ok(percent) = percent
                 && percent > 0.0

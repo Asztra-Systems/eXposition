@@ -24,9 +24,9 @@ use floem::prelude::*;
 use floem::views::editor::core::cursor::CursorAffinity;
 use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::line_ending::{LineEnding, LineEndingDetermination};
+use floem::views::editor::core::rope::delta::DeltaElement;
+use floem::views::editor::core::rope::{Rope, RopeDelta};
 use floem::views::editor::core::selection::{SelRegion, Selection};
-use floem::views::editor::core::xi_rope::delta::DeltaElement;
-use floem::views::editor::core::xi_rope::{Rope, RopeDelta};
 use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 

@@ -276,7 +276,7 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
         buttons.push(view);
     }
     let first = stops.first().copied();
-    shell.stops_over.replace(stops);
+    shell.stops_over.replace(stops.clone());
     Timer::next_frame(move || {
         if let Some(first) = first {
             first.request_focus();
@@ -303,9 +303,11 @@ fn question(shell: &Rc<Shell>, asked: &Rc<Question>) -> impl IntoView + use<> {
         .style(|s| s.width_full().justify_end().gap(8.0).padding_top(8.0));
     parts.push(row.into_any());
     sheet(parts, width)
-        // A press that hits no control would leave none of them the keyboard.
+        // A press that hits no control leaves none of them the keyboard. Floem moves it after this.
         .on_event_cont(listener::PointerDown, move |cx, _| {
-            if let (None, Some(safe)) = (cx.window_state.focused_view(), first) {
+            let hit = cx.hit_path.iter().flat_map(|path| path.iter());
+            let is_on_one = hit.map(|part| part.owning_id()).any(|view| stops.contains(&view));
+            if let Some(safe) = first.filter(|_| !is_on_one) {
                 safe.request_focus();
             }
         })

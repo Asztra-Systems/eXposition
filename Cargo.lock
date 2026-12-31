@@ -1179,7 +1179,7 @@ dependencies = [
 [[package]]
 name = "floem"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -1196,6 +1196,7 @@ dependencies = [
  "floem_index",
  "floem_reactive",
  "floem_renderer",
+ "floem_rope",
  "floem_style",
  "floem_tiny_skia_renderer",
  "floem_ui_events_winit",
@@ -1204,7 +1205,6 @@ dependencies = [
  "image",
  "imbl",
  "indexmap",
- "lapce-xi-rope",
  "muda 0.17.2",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1241,12 +1241,11 @@ dependencies = [
 [[package]]
 name = "floem-editor-core"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "bitflags 2.13.2",
+ "floem_rope",
  "floem_style",
- "itertools",
- "lapce-xi-rope",
  "memchr",
  "serde",
  "strum 0.28.0",
@@ -1255,7 +1254,7 @@ dependencies = [
 [[package]]
 name = "floem-vger"
 version = "0.4.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "euclid",
  "linebender_resource_handle",
@@ -1266,7 +1265,7 @@ dependencies = [
 [[package]]
 name = "floem_box_tree"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "bitflags 2.13.2",
  "floem_index",
@@ -1276,7 +1275,7 @@ dependencies = [
 [[package]]
 name = "floem_event_state"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "kurbo",
 ]
@@ -1284,7 +1283,7 @@ dependencies = [
 [[package]]
 name = "floem_focus"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "kurbo",
 ]
@@ -1292,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "floem_index"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "hashbrown 0.17.2",
  "smallvec",
@@ -1301,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "floem_mcp"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "accesskit_consumer",
  "base64 0.22.1",
@@ -1324,7 +1323,7 @@ dependencies = [
 [[package]]
 name = "floem_reactive"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "parking_lot",
  "rustc-hash 2.1.5",
@@ -1335,7 +1334,7 @@ dependencies = [
 [[package]]
 name = "floem_renderer"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "floem_style",
  "fontique",
@@ -1349,9 +1348,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "floem_rope"
+version = "0.3.0"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
+dependencies = [
+ "bytecount",
+ "memchr",
+ "serde",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "floem_style"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "bitflags 2.13.2",
  "floem_reactive",
@@ -1367,7 +1377,7 @@ dependencies = [
 [[package]]
 name = "floem_tiny_skia_renderer"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "anyhow",
  "floem_renderer",
@@ -1382,7 +1392,7 @@ dependencies = [
 [[package]]
 name = "floem_ui_events_winit"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "dpi",
  "ui-events",
@@ -1393,7 +1403,7 @@ dependencies = [
 [[package]]
 name = "floem_vger_renderer"
 version = "0.3.0"
-source = "git+https://github.com/lapce/floem?rev=80b5d76166c93e3a486020848437409f23d5d038#80b5d76166c93e3a486020848437409f23d5d038"
+source = "git+https://github.com/lapce/floem?rev=6ef53e458ca0b6ed0a61076997990be137fcb2d1#6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 dependencies = [
  "anyhow",
  "floem-vger",
@@ -2522,15 +2532,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "itertools"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2755,19 +2756,6 @@ dependencies = [
  "polycool",
  "serde",
  "smallvec",
-]
-
-[[package]]
-name = "lapce-xi-rope"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edc91b8df26aaa2700656a7c1a5b0aeb587aca512a44618974f79673dbe793ba"
-dependencies = [
- "bytecount",
- "memchr",
- "regex",
- "serde",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -4815,19 +4803,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "skrifa"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
-dependencies = [
- "bytemuck",
- "once_cell",
- "read-fonts 0.47.0",
- "smallvec",
- "yoke",
-]
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5120,7 +5095,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.50.0",
+ "skrifa 0.42.1",
  "yazi",
  "zeno",
 ]
@@ -5198,7 +5173,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",
@@ -7521,7 +7496,7 @@ checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
 [[package]]
 name = "xvc-base"
 version = "0.1.0"
-source = "git+https://github.com/Asztra-Systems/XVC-Core?rev=6d5fbdd297328587041c4bdbc46f2bb14de50725#6d5fbdd297328587041c4bdbc46f2bb14de50725"
+source = "git+https://github.com/Asztra-Systems/XVC-Core?rev=16fa868ff7f0335dc77159a939b29563127c9148#16fa868ff7f0335dc77159a939b29563127c9148"
 dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -7531,7 +7506,7 @@ dependencies = [
 [[package]]
 name = "xvc-core"
 version = "0.1.0"
-source = "git+https://github.com/Asztra-Systems/XVC-Core?rev=6d5fbdd297328587041c4bdbc46f2bb14de50725#6d5fbdd297328587041c4bdbc46f2bb14de50725"
+source = "git+https://github.com/Asztra-Systems/XVC-Core?rev=16fa868ff7f0335dc77159a939b29563127c9148#16fa868ff7f0335dc77159a939b29563127c9148"
 dependencies = [
  "floem",
  "wgpu",

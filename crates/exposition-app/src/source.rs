@@ -19,8 +19,8 @@ use floem::views::editor::Editor;
 use floem::views::editor::command::Command;
 use floem::views::editor::core::command::EditCommand;
 use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
+use floem::views::editor::core::rope::Transformer;
 use floem::views::editor::core::selection::{SelRegion, Selection};
-use floem::views::editor::core::xi_rope::Transformer;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::{Styling, WrapMethod};
 use floem::views::editor::text_document::TextDocument;
@@ -733,7 +733,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
                 s.scrollbar_width(6.0)
                     .border_right(6.0)
                     .border_color(Color::TRANSPARENT)
-                    .custom(|s: ScrollCustomStyle| s.horizontal_bar_inset(-24.0))
+                    .custom(|s: ScrollCustomStyle| s.vertical_bar_inset(-6.0).horizontal_bar_inset(-24.0))
             })
             .class(EditorViewClass, |s| s.max_width_full())
             .class(ScrollHandleClass, |s| s.background(theme::scrollbar()).border_radius(3.0))

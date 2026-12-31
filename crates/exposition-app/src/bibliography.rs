@@ -302,7 +302,7 @@ pub fn view(shell: &Rc<Shell>, list: &Rc<Cite>) -> impl IntoView + use<> {
     } else {
         "Find a paper, or enter a DOI or an arXiv number"
     };
-    let input = TextInput::new(list.query);
+    let input = TextInput::new_rw(list.query);
     let id: ViewId = input.id();
     begin_behind(id);
     let input = input.placeholder(hint).accessible_label(hint).style(|s| {
