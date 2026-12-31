@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// A name and its character on each line. `$` is where the caret goes, if not
-/// to the end.
+/// to the end. `ABBREVIATIONS.md` says where the table comes from, with its
+/// license.
 const TABLE: &str = include_str!("abbreviations.txt");
 
 fn table() -> &'static BTreeMap<&'static str, &'static str> {
