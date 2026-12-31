@@ -71,6 +71,7 @@ mod tracking;
 mod wayfinding;
 mod widgets;
 mod window;
+mod wrapping;
 mod writing;
 
 use std::io::Cursor;

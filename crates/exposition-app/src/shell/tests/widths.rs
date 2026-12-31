@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use floem::ViewId;
+use floem::kurbo::Point;
 use floem::paint::PaintEntry;
 use floem::views::editor::Editor;
 use xvc_core::Side;
@@ -518,5 +519,58 @@ fn only_what_is_in_view_is_wrapped_anew() {
         let is_wrapped = |line: &usize| editor.lines().try_get_text_layout(state, config, *line).is_some();
         let wrapped = (0..5000).filter(is_wrapped).count();
         assert!(wrapped < 60, "{wrapped} lines");
+    }
+}
+
+/// What has no gap to wrap at, as an address or a path, goes on in the next row. The text itself stays as it is.
+#[test]
+fn a_word_that_is_wider_than_its_pane_can_be_read_to_its_end() {
+    let long: String = (0..848).map(|at| char::from(b'a' + (at % 26) as u8)).collect();
+    let text =
+        format!("{long}\nSee https://example.org/{}?q=1 there.\n\nshort\n{}\n", "path/".repeat(60), "ä𝔽→".repeat(90));
+    for name in KINDS {
+        let mut desk = desk();
+        let book = desk.book("Book");
+        fs::write(book.join(name), &text).unwrap();
+        desk.open(&book.join("main.tex"));
+        desk.open(&book.join(name));
+        desk.split("main.tex", name, Side::Left);
+        if name.ends_with(".lean") {
+            // InfoView leaves no room for all of the rows.
+            desk.test.control("i");
+        }
+        let mut sheet = Sheet { desk, name, text: text.clone(), digits: HashMap::new() };
+        for turn in 0..4 {
+            let view = sheet.views().0;
+            let place = view.parent().unwrap().visual_rect();
+            let rows = letters(&mut sheet.desk, view);
+            for (y, row) in &rows {
+                assert!(
+                    row.iter().all(|(x, _)| *x > place.x0 - 0.5 && *x + LETTER <= place.x1 + 0.5),
+                    "{name}, {turn}: {y}"
+                );
+            }
+            // All of the first word can be seen, in as many rows as it takes.
+            let per_row = rows[0].1.len();
+            assert!((20..200).contains(&per_row), "{name}, {turn}: {per_row}");
+            let first: usize = rows.iter().take(848usize.div_ceil(per_row)).map(|(_, row)| row.len()).sum();
+            assert!((848..848 + 2).contains(&first), "{name}, {turn}: {first}");
+            sheet.desk.test.control("m");
+        }
+        // The caret goes to its last letter, which is where something is written.
+        let view = sheet.views().0;
+        let last_row = 847 / letters(&mut sheet.desk, view)[0].1.len();
+        let place = sheet.views().0.parent().unwrap().visual_rect();
+        sheet.desk.click(Point::new(place.x1 - 12.0, place.y0 + (last_row as f64 + 0.5) * ROW));
+        assert_eq!(sheet.caret(), 848, "{name}");
+        sheet.desk.test.press(NamedKey::ArrowLeft);
+        assert_eq!(sheet.caret(), 847, "{name}");
+        sheet.desk.test.type_in("Z");
+        assert!(sheet.editor().doc().text().to_string().starts_with(&format!("{}Z", &long[..847])));
+        sheet.desk.test.control("z");
+        assert!(sheet.editor().doc().text().to_string() == text, "{name}");
+        sheet.desk.test.control("s");
+        // What is saved has no line break that was not there.
+        sheet.desk.until("it is saved", |_| fs::read_to_string(book.join(name)).unwrap() == text);
     }
 }
