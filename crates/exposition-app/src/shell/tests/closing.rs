@@ -551,6 +551,80 @@ fn quitting_saves_what_was_typed_while_lemma_ended() {
     assert_eq!(desk.read(CHAPTER).unwrap(), "Mine. A closed proof.\n");
 }
 
+/// Another program that lets nobody else at a file, for as long as a save tries again.
+fn held_elsewhere(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).write(true).share_mode(0).open(path).unwrap()
+}
+
+/// Begin to save what is typed in the chapter, and return while that save still waits for the file. It gets there a
+/// moment later, with what the other program has done `last`.
+fn while_it_is_saved(desk: &mut Desk, last: impl FnOnce(&mut fs::File) + Send + 'static) {
+    let mut held = held_elsewhere(&desk.at(CHAPTER));
+    desk.test.window.type_text("Mine. ");
+    desk.test.settle();
+    assert_ne!(file(desk, CHAPTER).save_state.get_untracked(), SaveState::Saved, "it cannot get there");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        last(&mut held);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn quitting_during_a_save_waits_for_it_and_saves_what_comes_later() {
+    let mut desk = book();
+    let running = Lock::try_take(&desk.test.shell.state.lemma_lock()).unwrap().unwrap();
+    while_it_is_saved(&mut desk, |_| ());
+    desk.quit();
+    assert!(desk.asked().is_none() && desk.test.shell.quitting.get_untracked());
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Mine. A closed proof.\n");
+    // Lemma ends late, and there is time to go on.
+    file(&desk, CHAPTER).write_in(&[(0..0, "Also mine. ".into())]);
+    drop(running);
+    desk.waits_for_the_end();
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Also mine. Mine. A closed proof.\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn quitting_during_a_save_that_finds_another_version_asks_every_time() {
+    use std::io::Write;
+    let mut desk = book();
+    while_it_is_saved(&mut desk, |held| {
+        held.set_len(0).unwrap();
+        held.write_all(b"Theirs.\n").unwrap();
+    });
+    for later in ["Later. ", "Later still. ", ""] {
+        desk.quit();
+        assert!(desk.asked().is_some_and(|asked| asked.text.contains("closed/proof.tex")), "before {later:?}");
+        assert!(!desk.test.shell.quitting.get_untracked());
+        desk.test.press(NamedKey::Escape);
+        file(&desk, CHAPTER).write_in(&[(0..0, later.into())]);
+    }
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Theirs.\n");
+    desk.quit();
+    desk.discard();
+    desk.waits_for_the_end();
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Theirs.\n");
+}
+
+#[test]
+fn another_version_that_comes_while_lemma_ends_is_asked_about() {
+    let mut desk = book();
+    let running = Lock::try_take(&desk.test.shell.state.lemma_lock()).unwrap().unwrap();
+    desk.test.type_in("Mine. ");
+    desk.quit();
+    assert!(desk.test.shell.quitting.get_untracked() && desk.asked().is_none(), "all of it is saved");
+    patiently(|| fs::write(desk.at(CHAPTER), "Theirs.\n"));
+    file(&desk, CHAPTER).write_in(&[(0..0, "Later. ".into())]);
+    drop(running);
+    desk.until("it is asked", |desk| desk.asked().is_some());
+    assert!(!desk.test.shell.quitting.get_untracked() && !desk.is_closed());
+    assert_eq!(desk.read(CHAPTER).unwrap(), "Theirs.\n");
+    assert_eq!(file(&desk, CHAPTER).text(), "Later. Mine. A closed proof.\n");
+}
+
 #[test]
 fn nothing_of_a_window_outlives_it() {
     let mut desk = book();
