@@ -12,7 +12,7 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 ## Requirements
 
 - Windows 11, 64-bit. Nothing else has been tried.
-- [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
+- [Git](https://git-scm.com/downloads/win), [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio C++ build tools. `rust-toolchain.toml` selects the compiler version.
 - For papers in LaTeX, a distribution: TeX Live, MiKTeX or TinyTeX. Papers with a bibliography or an index also need `latexmk`, with Perl, and `bibtex`, `biber` or `makeindex` from it. TeX Live for Windows brings Perl along. eXposition installs none of this and says what is missing. Only TeX Live 2026 was tried. The sample paper uses `amsmath`, `amssymb`, `amsthm`, `geometry`, `lmodern` and `microtype`. If `pdflatex` is not on `PATH`, set `EXPOSITION_TEX_BIN` to its folder.
 - For suggestions, definitions and the outline in LaTeX files, [TexLab](https://github.com/latex-lsp/texlab/releases) 5.26.0, the version that was tried. Put `texlab.exe` in a folder on `PATH`, or set `EXPOSITION_TEXLAB` to its full path. eXposition does not install or update it. Without it, everything else works.
 - For papers in Typst, nothing more: Typst 0.15.1 is built along with eXposition, see [Run](#run). Packages have to be on your computer already. To have one, compile a paper that uses it once with [Typst's own program](https://github.com/typst/typst/releases).
@@ -22,11 +22,13 @@ This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github
 ## Run
 
 ```
+git clone https://github.com/Asztra-Systems/eXposition.git
+cd eXposition
 cargo build
 target\debug\exposition.exe
 ```
 
-The first build compiles Floem and takes a few minutes. Later builds take seconds. It makes two programs, `exposition.exe` and `lemma.exe`. Start only the first. It starts Lemma from the same folder when you send the first message.
+The first build needs the internet, because Cargo fetches the libraries. It compiles Floem and takes a few minutes. Later builds take seconds. It makes two programs, `exposition.exe` and `lemma.exe`. Start only the first. It starts Lemma from the same folder when you send the first message.
 
 For papers in Typst, build a third one once:
 
@@ -221,7 +223,7 @@ The paper is corrected and typeset, your sentence is in it, and the response off
 | `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
 | `xvc-base`, from [XVC Core](https://github.com/Asztra-Systems/XVC-Core) | What this program shares with Xvibecode and needs no window: a file is replaced whole, and never by a program that has not seen what is in it. What is deleted can be restored from the Recycle Bin, or it stays. Compilers and language servers end with the program that started them. |
 | `xvc-core`, also there | What both windows have in common, on Floem: how the window starts and which way to the graphics card it takes, its edges and its three buttons, the colours, the font and the icons that both draw, buttons, menus and the grips between parts, and the tabs with their places beside each other. It knows nothing of papers. |
-| `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 380 crates are not built or linked with them. |
+| `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 300 crates are not built or linked with them. |
 
 ```
 cargo check --workspace --all-targets
@@ -246,6 +248,8 @@ Tests also keep to a folder that may be thrown away. A desktop built with `autom
 
 `cargo test` leaves such an `exposition.exe` and `lemma.exe` in `target\debug`. Run `cargo build` before you start the window again.
 
-## Third-party material
+## Copyright and licenses
 
-The interface font is IBM Plex Sans under another name (SIL Open Font License 1.1). It is in `crates/xvc-core/assets` of [XVC Core](https://github.com/Asztra-Systems/XVC-Core), with some of the icons, and once more in the tests of `exposition-workspace`. Icons come from Lucide (ISC) and Material Icon Theme (MIT). The licence texts are beside the files, there and in `crates/exposition-app/assets`. The two shared crates are under the Apache License 2.0.
+Copyright 2026 Danny Phung. An Asztra Systems project.
+
+There is no license for eXposition as a whole. What comes from others keeps its own: the two crates of XVC Core are under the Apache License 2.0, and the font, the icons, the table of Lean's abbreviations and the libraries have theirs. The [third-party notices](THIRD-PARTY-NOTICES.md) list them.
