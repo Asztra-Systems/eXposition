@@ -24,7 +24,7 @@ const PROGRAM: &str = if cfg!(windows) { "exposition-typst.exe" } else { "exposi
 /// Shown when it is not there.
 pub const GUIDANCE: &str = "The part of eXposition that typesets Typst is not installed. It is a program of its own, \
                             exposition-typst, which belongs in the same folder. Your files can be edited and saved \
-                            without it.";
+                            without it. Once it is there, typeset again.";
 
 /// Whether a file is Typst by its name.
 pub fn is_document(path: &Path) -> bool {

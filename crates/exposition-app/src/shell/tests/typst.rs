@@ -1,9 +1,9 @@
 //! Papers written in Typst, from the first page to the export. These need the program
 //! that typesets them, `cargo build -p exposition-typst`, and fail without it.
 
-use exposition_workspace::tex::Build;
 use exposition_workspace::tex::mapping::GlyphTarget;
 use exposition_workspace::tex::pdf::PdfDocument;
+use exposition_workspace::tex::{Build, Effort};
 use exposition_workspace::typst;
 
 use floem::views::editor::core::cursor::CursorAffinity;
@@ -17,6 +17,7 @@ use super::*;
 use crate::file::OpenFile;
 use crate::names::Status;
 use crate::over::Over;
+use crate::paper::IS_WITHOUT_TYPST;
 use crate::publish::{Order, Way};
 use crate::reader::{Fit, Layout, Target};
 
@@ -228,6 +229,39 @@ const NAMED: [(&str, &str); 3] = [
     ("Book/chapters/one.typ", "== Areas\n𝔽 is a field.\n$ integral_0^1 x dif x $ <eq:gauss>\nSee @eq:gauss.\n"),
     ("Book/other.typ", "Another one, with @eq:gauss.\n"),
 ];
+
+/// Whoever puts the missing program back has not to open the paper again.
+#[test]
+fn the_program_that_was_missing_is_found_when_it_is_asked_for() {
+    needs_typst();
+    for is_saved in [false, true] {
+        let mut desk = desk();
+        desk.make(&[("Book/main.typ", "= A paper\nFirst.\n")]);
+        IS_WITHOUT_TYPST.set(true);
+        let book = desk.at("Book");
+        desk.open(&book);
+        desk.test.settle();
+        let paper = desk.test.session().paper.clone();
+        paper.compile(Effort::Known);
+        desk.test.settle();
+        assert_eq!((state(&desk), is_busy(&desk), has_pages(&desk)), (BuildState::NoToolchain, false, false));
+        IS_WITHOUT_TYPST.set(false);
+        if is_saved {
+            // A save is enough as well.
+            desk.test.focus(Region::Tabs);
+            desk.test.type_in("More. ");
+            desk.test.control("s");
+        } else {
+            paper.compile(Effort::Known);
+        }
+        desk.until("it is typeset", |desk| state(desk) == BuildState::Built && has_pages(desk));
+        assert!(words(&desk).contains("First."));
+        // From then on as ever.
+        desk.test.focus(Region::Tabs);
+        desk.test.type_in("Again. ");
+        desk.until("an edit is typeset", |desk| words(desk).contains("Again."));
+    }
+}
 
 #[test]
 fn a_link_to_an_equation_leads_to_all_of_it() {

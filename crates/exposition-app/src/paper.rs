@@ -15,6 +15,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +56,8 @@ thread_local! {
     /// Typesets in place of the real one, to have a build that is slow or fails when a
     /// test needs that.
     pub static STAND_IN: RefCell<Option<Arc<dyn Typesetter>>> = const { RefCell::new(None) };
+    /// As if the program for Typst was not there.
+    pub static IS_WITHOUT_TYPST: Cell<bool> = const { Cell::new(false) };
 }
 
 /// How the newest build ended.
@@ -73,7 +76,8 @@ pub struct Paper {
     pub scope: Scope,
 
     state: Arc<State>,
-    engine: Option<Arc<dyn Typesetter>>,
+    /// None if its program was not there, which is looked for again with each build.
+    engine: RefCell<Option<Arc<dyn Typesetter>>>,
     /// The same one, if it is LaTeX.
     latex: Option<Arc<Engine>>,
     pub is_typst: bool,
@@ -131,6 +135,16 @@ impl Deref for Paper {
     }
 }
 
+fn find_typst(state: &Arc<State>, sources: &Sources, path: &Path) -> Option<Arc<dyn Typesetter>> {
+    #[cfg(test)]
+    if IS_WITHOUT_TYPST.get() {
+        return None;
+    }
+    let program = typst::locate()?;
+    let folder = sources.folder.get_untracked();
+    Some(Arc::new(typst::Engine::new(program, state, folder.as_deref(), path)))
+}
+
 impl Paper {
     /// Take an open file, all of which is saved, as the main document, and show
     /// its build, which may be there already.
@@ -142,10 +156,7 @@ impl Paper {
         let latex = latex.map(|toolchain| Arc::new(Engine::new(toolchain, state.clone(), &path)));
         let engine: Option<Arc<dyn Typesetter>> = match &latex {
             Some(latex) => Some(latex.clone()),
-            None if is_typst => typst::locate().map(|program| {
-                let folder = sources.folder.get_untracked();
-                Arc::new(typst::Engine::new(program, &state, folder.as_deref(), &path)) as Arc<dyn Typesetter>
-            }),
+            None if is_typst => find_typst(&state, &sources, &path),
             None => None,
         };
         #[cfg(test)]
@@ -155,7 +166,7 @@ impl Paper {
             file,
             scope,
             state,
-            engine,
+            engine: RefCell::new(engine),
             latex,
             is_typst,
             sources,
@@ -201,7 +212,7 @@ impl Paper {
 
     /// An open file was edited. LaTeX waits for the save.
     pub fn edited(self: &Rc<Self>) {
-        if !self.is_typst || self.engine.is_none() {
+        if !self.is_typst || !self.can_compile() {
             return;
         }
         trace("text changed", &format!("revision {}", self.file.log().revision()));
@@ -306,7 +317,7 @@ impl Paper {
         if self.building.get_untracked() {
             return self.is_unsure.set(true);
         }
-        let (Some(engine), Some(job)) = (self.engine.clone(), self.job_now()) else { return };
+        let (Some(engine), Some(job)) = (self.engine(), self.job_now()) else { return };
         let check = self.checks.get() + 1;
         self.checks.set(check);
         let paper = self.clone();
@@ -343,7 +354,7 @@ impl Paper {
 
     /// The pages to read until the first build.
     fn show_last_good(self: &Rc<Self>, job: Job) {
-        let Some(engine) = self.engine.clone() else { return };
+        let Some(engine) = self.engine() else { return };
         let paper = self.clone();
         let found = self.scope.create_sender(move |build| {
             if paper.build.with_untracked(Option::is_none) {
@@ -356,6 +367,11 @@ impl Paper {
     /// Build what was saved last, with more effort than after a save.
     pub fn compile(self: &Rc<Self>, effort: Effort) {
         self.save();
+        if !self.can_compile() {
+            // Nothing was built so far, so there is no job to go by.
+            let (revision, source) = (self.revision.get_untracked(), Arc::from(self.text()));
+            self.main_written(revision, source, self.hash());
+        }
         if let Some(job) = self.job_now() {
             self.request_build(Job { effort, ..job });
         }
@@ -395,9 +411,13 @@ impl Paper {
         if self.is_typst { typst::GUIDANCE } else { exposition_workspace::tex::toolchain::GUIDANCE }
     }
 
+    fn engine(&self) -> Option<Arc<dyn Typesetter>> {
+        self.engine.borrow().clone()
+    }
+
     /// Whether there is a program that typesets it.
     pub fn can_compile(&self) -> bool {
-        self.engine.is_some()
+        self.engine.borrow().is_some()
     }
 
     /// The compilers to choose from.
@@ -434,7 +454,7 @@ impl Paper {
     /// takes them away. `then` gets nothing if the paper changed meanwhile, and is
     /// not called at all if this was stopped or something else is taken.
     pub fn take(self: &Rc<Self>, then: impl Fn(std::io::Result<Option<Taken>>) + 'static) {
-        let (Some(engine), Some(mut job)) = (self.engine.clone(), self.job_now()) else { return };
+        let (Some(engine), Some(mut job)) = (self.engine(), self.job_now()) else { return };
         // Everything is saved, and what is given away is what is on disk.
         job.texts.clear();
         if self.waits() {
@@ -467,7 +487,7 @@ impl Paper {
 
     /// Read everything that the compiler said last.
     pub fn read_output(&self, then: impl Fn(String) + 'static) {
-        let (Some(engine), Some(job)) = (self.engine.clone(), self.job.borrow().clone()) else { return };
+        let (Some(engine), Some(job)) = (self.engine(), self.job.borrow().clone()) else { return };
         let read = self.scope.create_sender(then);
         std::thread::spawn(move || read(engine.said(&job)));
     }
@@ -479,7 +499,7 @@ impl Paper {
             self.taking.borrow().cancel();
             self.cancel.borrow().cancel();
             // What was cancelled may take a moment to end.
-            if let Some(engine) = self.engine.clone() {
+            if let Some(engine) = self.engine() {
                 std::thread::spawn(move || engine.rest());
             }
             return;
@@ -491,8 +511,14 @@ impl Paper {
     }
 
     fn request_build(self: &Rc<Self>, job: Job) {
-        if self.engine.is_none() {
-            return;
+        if !self.can_compile() {
+            // Somebody may have put the program there since.
+            let found = if self.is_typst { find_typst(&self.state, &self.sources, &self.path()) } else { None };
+            if found.is_none() {
+                return;
+            }
+            self.engine.replace(found);
+            self.build_state.set(BuildState::NotBuilt);
         }
         self.owed.set(self.owed.get().max(job.effort));
         self.is_stopped.set(false);
@@ -517,7 +543,7 @@ impl Paper {
     }
 
     fn start_build(self: &Rc<Self>, ticket: Ticket) {
-        let (Some(engine), Some(job)) = (self.engine.clone(), self.job_now()) else { return };
+        let (Some(engine), Some(job)) = (self.engine(), self.job_now()) else { return };
         self.started_at.set(Some(Instant::now()));
         let effort = self.owed.take();
         let job = Job { effort, ..job };

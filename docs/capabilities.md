@@ -285,6 +285,7 @@ Checked with a thesis of three files that cites a paper with proofs and displaye
 | Give the pinned goals, the goals at the caret and the last message a place in InfoView, down to the smallest window, and leave the line below it free | Test, driven |
 | Read a word that is wider than its pane to its end, in LaTeX, Typst and Lean, and write behind it. The file gets no line break from that | Test, driven |
 | Read the tip of a button at the edge of the window, and press the button | Test at two scales |
+| Find the program for Typst that was missing, at the next save or when it is asked to typeset, without opening the paper again | Test, driven |
 | Read a PDF, and search a text, in the narrowest group of 240 points | Test that every button is inside of it |
 | Read there what is said of a file that changed or is gone, or of a PDF that cannot be read, and close a tab with a long name | Test that the sentence and the buttons are inside of it |
 | Close a tab, delete its file or have it read anew, and go on typing where you were: in the text, the search, a note or to Lemma | Test |
