@@ -135,6 +135,12 @@ impl Palette {
         true
     }
 
+    /// How many were found, and which one of them is chosen.
+    #[cfg(test)]
+    pub fn found(&self) -> (usize, usize) {
+        (self.results.with_untracked(|results| results.len()), self.chosen.get_untracked())
+    }
+
     fn choose(&self, shell: &Rc<Shell>, at: usize) {
         let Some(found) = self.results.with_untracked(|results| results.get(at).cloned()) else { return };
         shell.close_over();

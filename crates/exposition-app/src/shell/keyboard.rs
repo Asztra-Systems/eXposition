@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use floem::ViewId;
 use floem::prelude::*;
+use floem::ui_events::keyboard::{Code, KeyboardEvent};
 
 /// The parts of the window that can have the keyboard, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +33,10 @@ fn next_region(from: Option<Region>, forward: bool, shown: impl Fn(Region) -> bo
     (1..=count).map(|by| REGIONS[step(by)]).find(|region| shown(*region))
 }
 
+/// The view that has the keyboard, and whether something lies over the window. That gets the keys as soon as it is there,
+/// and the keyboard a moment later.
+pub type Holder = (Option<ViewId>, bool);
+
 /// Where the keyboard is, and what gets it in a region that has no text of its own.
 pub struct Keyboard {
     /// The region that has it, or had it last.
@@ -48,6 +53,8 @@ pub struct Keyboard {
     pub before_press: Cell<Option<(Option<ViewId>, Option<Region>)>>,
     /// What had it before the menu of a tab.
     pub before_menu: Cell<Option<ViewId>>,
+    /// Where it was when each Enter, or Escape, went down last.
+    pressed_in: RefCell<HashMap<Code, Holder>>,
 }
 
 impl Keyboard {
@@ -61,7 +68,24 @@ impl Keyboard {
             before_settings: Cell::default(),
             before_press: Cell::default(),
             before_menu: Cell::default(),
+            pressed_in: RefCell::default(),
         }
+    }
+
+    /// Whether this is the repeat of an Enter, or an Escape, that went down where the keyboard was before. That one has
+    /// chosen something or put it away, and is not for the text that has the keyboard since. Nothing has to be heard of
+    /// its release, which another window may get: the next press counts by itself. Every other key goes on, since some
+    /// of them lead from one view to the next for as long as they are held.
+    pub fn is_left_over(&self, pressed: &KeyboardEvent, holder: Holder) -> bool {
+        if !matches!(pressed.key, Key::Named(NamedKey::Enter | NamedKey::Escape)) {
+            return false;
+        }
+        let mut pressed_in = self.pressed_in.borrow_mut();
+        if pressed.repeat {
+            return pressed_in.get(&pressed.code).is_some_and(|before| *before != holder);
+        }
+        pressed_in.insert(pressed.code, holder);
+        false
     }
 
     /// Whether a key led to this region.

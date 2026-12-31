@@ -61,11 +61,15 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             listener::KeyDown,
             EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
             move |cx, e| {
+                let focused = cx.window_state.focused_view();
+                if keys.keyboard.is_left_over(&e.event, (focused, keys.is_covered())) {
+                    cx.prevent_default();
+                    return EventPropagation::Stop;
+                }
                 keys.withdraw(&e.event);
                 if e.event.key == Key::Named(NamedKey::Tab) {
                     theme::set_by_key(true);
                 }
-                let focused = cx.window_state.focused_view();
                 if !keys.shortcut(focused, &e.event) {
                     return EventPropagation::Continue;
                 }
