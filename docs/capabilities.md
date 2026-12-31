@@ -60,7 +60,7 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Rename and move files and folders, also with something open and unsaved in them, with nothing written to the old path later | Test, driven |
 | Refuse names that are taken, not allowed by Windows or outside the project | Test, driven |
 | Leave a file alone that another program or another window holds | Test, driven |
-| Delete to the Recycle Bin after a question, files and folders | Driven with the real bin, before the check of the result was added. Since then test and driven, with a stand-in |
+| Delete to the Recycle Bin after a question, files and folders | Driven with the real bin, before the check of the result was added. Since then test and driven, with a stand-in, and once with the real bin: one text file, which Windows restored with the same contents and the same time of its last change |
 | Leave alone what cannot certainly be restored: no bin, a bin that is off, too small or too full, a network folder, a path that is too long, or anything that cannot be measured | Test of each decision, with results as Windows would give them. A network path without a bin: tried with Windows itself, for a file and a folder |
 | Call something deleted only if Windows names it in the bin; say so if it is gone and not there | Test |
 | Keep text, caret, undo and redo of an open file through a new name, another folder, or a deletion that is refused, and save to the new place | Test, driven |
@@ -647,7 +647,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 
 **Lean**
 - Nothing is installed, fetched or built. A file that imports another file of the project sees that one as it was last built with `lake build`, not as it is in the editor.
-- About 460 abbreviations are known, fewer than the extension for VS Code has.
+- About 460 abbreviations are known, fewer than the extension for VS Code has. 24 of them give something else than there: `\int` is ∫ here and ℤ there. [All of them](../crates/exposition-workspace/src/lean/ABBREVIATIONS.md)
 - Widgets, which are small programs that a package shows in its goals, are not run. What they stand for is shown as text.
 - One goal can be pinned. Two states are not compared.
 - No renaming, no folding and no formatting. A suggestion that would change another file is refused.
@@ -804,7 +804,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Long papers by real authors. Those here were generated.
 - Manuscripts of many chapters by real authors. The long one here was generated, in English, and uses few packages. Projects on a slow disk.
 - Deleting something larger than the Recycle Bin, which could empty the one of whoever tries it. It is refused before Windows is asked.
-- Deleting to the real Recycle Bin since that is done together with Xvibecode. The automated tests have a stand-in.
+- Deleting folders to the real Recycle Bin, several files one after another, or anything when it is full, since that is done with the crate that Xvibecode uses too. Only the one text file named above was. The automated tests have a stand-in.
 - Paths longer than 260 characters.
 - Installation, and release builds on any computer but the one used here.
 - Signing out or shutting down Windows during a request, and losing power.
