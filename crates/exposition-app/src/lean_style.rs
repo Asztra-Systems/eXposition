@@ -12,11 +12,9 @@ use floem::text::{Attrs, AttrsList, FamilyOwned, FontStyle, FontWeight};
 use floem::views::editor::EditorStyle;
 use floem::views::editor::core::buffer::rope_text::RopeText;
 use floem::views::editor::id::EditorId;
-use floem::views::editor::layout::TextLayoutLine;
 use floem::views::editor::text::{Document, Styling};
 
 use crate::theme;
-use crate::wrapping::break_wide_words;
 
 pub const ROW: f32 = 20.0;
 
@@ -71,10 +69,6 @@ impl Styling for LeanStyle {
 
     fn tab_width(&self, _: EditorId, _: usize) -> usize {
         2
-    }
-
-    fn apply_layout_styles(&self, id: EditorId, look: &EditorStyle, line: usize, made: &mut TextLayoutLine) {
-        break_wide_words(self, id, look, line, made);
     }
 
     fn apply_attr_styles(&self, _: EditorId, _: &EditorStyle, line: usize, default: Attrs, attrs: &mut AttrsList) {
@@ -144,10 +138,6 @@ impl Styling for GoalStyle {
 
     fn font_family(&self, _: EditorId, _: usize) -> Cow<'_, [FamilyOwned]> {
         Cow::Borrowed(&self.family)
-    }
-
-    fn apply_layout_styles(&self, id: EditorId, look: &EditorStyle, line: usize, made: &mut TextLayoutLine) {
-        break_wide_words(self, id, look, line, made);
     }
 
     fn apply_attr_styles(&self, _: EditorId, _: &EditorStyle, line: usize, default: Attrs, attrs: &mut AttrsList) {
