@@ -544,8 +544,12 @@ pub fn view(
         ))
         .on_event_cont(listener::VisualChanged, move |_, change| origin.set(change.visual_window_origin()))
         .on_event_cont(listener::LayoutChanged, move |_, change| room.set(change.new_box.height()))
-        // Whatever there is no room for, the line below InfoView stays free.
-        .style(|s| s.size_full().min_width(0.0).min_height(0.0).overflow_y(Overflow::Hidden))
+        // Whatever there is no room for, the line below InfoView stays free. Hidden both ways: with one alone Floem cuts by
+        // a shape without an end, and then the names in it are not drawn.
+        .style(|s| {
+            let s = s.size_full().min_width(0.0).min_height(0.0);
+            s.overflow_x(Overflow::Hidden).overflow_y(Overflow::Hidden)
+        })
 }
 
 /// The goals of the place that was pinned, over those of the caret.
@@ -954,6 +958,7 @@ fn unfinished(lean: &Rc<Lean>) -> impl IntoView + use<> {
                 .min_height(0.0)
                 .max_height(120.0)
                 .flex_shrink(4.0)
+                .overflow_x(Overflow::Hidden)
                 .overflow_y(Overflow::Hidden)
                 .border_top(1.0)
                 .border_color(theme::border_subtle())

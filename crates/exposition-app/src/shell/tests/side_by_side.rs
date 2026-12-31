@@ -3,7 +3,7 @@
 
 use exposition_workspace::language::session::Place;
 use exposition_workspace::lean::positions::{Position, Span};
-use floem::kurbo::{Point, Rect, Vec2};
+use floem::kurbo::{Point, Rect, Shape as _, Vec2};
 use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::text::Document as _;
 use xvc_core::Side;
@@ -15,6 +15,7 @@ use super::*;
 use crate::file::SaveState;
 use crate::layout::Placement;
 use crate::reader::Reader;
+use floem::paint::PaintEntry;
 
 impl Desk {
     fn number(&self, name: &str) -> u64 {
@@ -1155,6 +1156,12 @@ fn every_part_of_infoview_keeps_a_place_in_it() {
                 end = part.y1;
             }
             assert!(own == 0 || parts[3].height() > 30.0, "{when}: {parts:?}");
+            // What is cut by a shape without an end is not drawn on every graphics card.
+            for entry in desk.test.window.paint_record().entries() {
+                if let PaintEntry::Clip { path, .. } | PaintEntry::PushLayer { path, .. } = entry {
+                    assert!(path.is_finite() && path.bounding_box().width() < 1e5, "{when}: {path:?}");
+                }
+            }
             // The last message is reached.
             let last = parts.iter().rfind(|part| part.area() > 0.0).unwrap();
             assert!(last.height() > 50.0, "{when}: {last:?}");
