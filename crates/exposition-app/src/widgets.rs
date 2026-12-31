@@ -2,7 +2,8 @@
 
 use std::cell::Cell;
 
-use floem::event::{Event, Phases, RouteKind};
+use floem::event::{Event, Phases, RouteKind, listener};
+use floem::kurbo::{Rect, Size, Vec2};
 use floem::prelude::*;
 use floem::ui_events::keyboard::KeyboardEvent;
 use floem::{AnyView, ViewId};
@@ -104,13 +105,38 @@ pub fn with_tip(control: impl IntoView + 'static, tip: &'static str) -> impl Int
     with_live_tip(control, move || tip.into())
 }
 
+/// How far a tip has to move to be seen whole. Where there is no room below the pointer it goes above, so that it never
+/// covers what is pointed at.
+fn into_window(tip: Rect, window: Size) -> Vec2 {
+    /// From the edge of the window, and how far below the pointer Floem puts it.
+    const EDGE: f64 = 4.0;
+    const CLEAR: f64 = 10.0;
+    let across = (window.width - EDGE - tip.x1).min(0.0).max(EDGE - tip.x0);
+    let up = -(tip.height() + 2.0 * CLEAR);
+    let is_low = tip.y1 > window.height - EDGE && tip.y0 + up >= 0.0;
+    Vec2::new(if tip.x1 > window.width - EDGE { across } else { 0.0 }, if is_low { up } else { 0.0 })
+}
+
 /// A tooltip that depends on something. An empty one is not shown.
 pub fn with_live_tip(control: impl IntoView + 'static, tip: impl Fn() -> String + 'static) -> impl IntoView {
     Tooltip::new(control, move || {
         let tip = tip();
         let is_empty = tip.is_empty();
-        Label::new(tip).style(move |s| {
-            s.background(theme::tooltip())
+        let moved = RwSignal::new(Vec2::ZERO);
+        let label = Label::new(tip);
+        let (id, window) = (label.id(), label.id().root());
+        // Floem puts it right of the pointer and below it, also where the window ends.
+        let label = label.on_event_cont(listener::UpdatePhaseBoxTreeCommit, move |_, _| {
+            let before = moved.get_untracked();
+            let by = into_window(id.visual_rect_no_clip() - before, window.size().unwrap_or_default());
+            if by != before {
+                moved.set(by);
+            }
+        });
+        label.style(move |s| {
+            s.translate_x(moved.get().x)
+                .translate_y(moved.get().y)
+                .background(theme::tooltip())
                 .color(theme::tooltip_text())
                 .font_family(theme::SANS.to_owned())
                 .font_size(12.0)
@@ -397,9 +423,64 @@ mod tests {
     use std::rc::Rc;
 
     use floem::headless::HeadlessHarness;
+    use floem::kurbo::Point;
     use floem::views::editor::Editor;
 
     use super::*;
+
+    /// Two buttons at the right edge of a window, one at the left and one at the foot.
+    #[test]
+    fn a_tip_is_seen_whole_and_leaves_its_button_free() {
+        const WORDS: &str = "Fit the page to the width of the window (Ctrl+0)";
+        let pressed: Rc<RefCell<Vec<_>>> = Rc::default();
+        let presses = pressed.clone();
+        let view = move |_| {
+            let button = |name: &'static str, x: f64, y: f64| {
+                let presses = presses.clone();
+                let button = press_button().on_click(move |_| presses.borrow_mut().push(name));
+                let button = button.style(|s| s.size(28.0, 28.0));
+                with_tip(button, WORDS).into_view().style(move |s| s.absolute().inset_left(x).inset_top(y))
+            };
+            Stack::new()
+                .children((
+                    button("last", 1412.0, 54.0),
+                    button("beside", 1380.0, 54.0),
+                    button("left", 0.0, 54.0),
+                    button("low", 1412.0, 872.0),
+                ))
+                .style(|s| s.size_full())
+        };
+        for scale in [1.0, 1.5] {
+            let mut window = HeadlessHarness::open(view.clone(), (1440.0, 900.0));
+            window.set_scale(scale);
+            let root = window.root_id();
+            let tip = move || root.children().last().copied().filter(|_| root.children().len() > 1);
+            for (name, x, y) in
+                [("last", 1438.0, 68.0), ("beside", 1394.0, 60.0), ("left", 2.0, 80.0), ("low", 1430.0, 890.0)]
+            {
+                window.pointer_move(x, y);
+                window.advance_clock(std::time::Duration::from_millis(700));
+                window.settle().unwrap();
+                let place = tip().unwrap_or_else(|| panic!("{name} has no tip")).visual_rect_no_clip();
+                let inside = Rect::new(0.0, 0.0, 1440.0, 900.0);
+                assert!(place.width() > 250.0 && place.height() < 40.0, "{name}, {scale}: {place:?} is on one line");
+                assert!(inside.contains_rect(place), "{name}, {scale}: {place:?}");
+                assert!(!place.inflate(4.0, 4.0).contains(Point::new(x, y)), "{name}, {scale}: under the pointer");
+                window.click(x, y);
+                window.settle().unwrap();
+                assert!(tip().is_none(), "{name} was pressed");
+                assert_eq!(pressed.borrow_mut().pop(), Some(name));
+                window.pointer_move(700.0, 400.0);
+            }
+            // The window gets smaller while one is there.
+            window.pointer_move(1394.0, 60.0);
+            window.advance_clock(std::time::Duration::from_millis(700));
+            window.settle().unwrap();
+            window.set_size(1400.0, 900.0);
+            window.settle().unwrap();
+            assert!(tip().is_none_or(|tip| tip.visual_rect_no_clip().x1 <= 1400.0), "{scale}");
+        }
+    }
 
     #[test]
     fn a_button_leaves_the_caret_in_the_text_that_had_it_last_and_no_other_blinks() {
