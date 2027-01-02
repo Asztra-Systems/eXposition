@@ -46,6 +46,21 @@ impl Open {
     }
 }
 
+/// Why something keeps its path.
+enum Stays {
+    Because(String),
+    /// What was done in this file could no longer be undone.
+    History(String),
+    /// It is where it should go already.
+    There,
+}
+
+impl<T: ToString> From<T> for Stays {
+    fn from(reason: T) -> Self {
+        Self::Because(reason.to_string())
+    }
+}
+
 /// Why a paper with a note that cannot be saved has to stay as it is.
 fn unsaved_note(open: &Open) -> Option<String> {
     let paper = open.references.iter().find(|one| !one.reader.settle_notes())?;
@@ -125,7 +140,7 @@ impl Shell {
         }
     }
 
-    fn look_at_pages(&self) {
+    pub fn look_at_pages(&self) {
         if let Some(session) = self.session.get_untracked() {
             session.paper.see_whether_current();
         }
@@ -175,21 +190,50 @@ impl Shell {
 
     /// `is_known` tells that the researcher agreed to lose what can be undone.
     fn relocate_knowing(self: &Rc<Self>, path: &Path, folder: &Path, name: &str, is_known: bool) {
-        let Some(root) = self.sources.folder.get_untracked() else { return };
         self.trouble.set(None);
         self.note.set(None);
-        let refuse = |reason: String| self.trouble.set(Some(reason));
+        match self.carry(path, folder, name, is_known) {
+            Ok(to) => {
+                let old = self.sources.name(path);
+                self.say(match to.is_dir() {
+                    true => {
+                        format!(
+                            "Files that refer to something in {old} still use the old path. Update them where needed."
+                        )
+                    }
+                    false => format!("Files that refer to {old} still use the old path. Update them where needed."),
+                });
+                self.focus(Region::Files);
+            }
+            Err(Stays::There) => self.stop_naming(true),
+            Err(Stays::Because(reason)) => self.trouble.set(Some(reason)),
+            Err(Stays::History(file)) => {
+                let act = if path.parent() == Some(folder) { "rename" } else { "move" };
+                self.warn_of_history(&file, act, path, folder, name);
+            }
+        }
+    }
+
+    /// Give something another path for Lemma, or to take that back. Nothing is asked, so
+    /// it stays if anything speaks against it.
+    pub fn relocate_for(self: &Rc<Self>, path: &Path, folder: &Path, name: &str) -> Result<PathBuf, String> {
+        self.carry(path, folder, name, false).map_err(|stays| match stays {
+            Stays::Because(reason) => reason,
+            Stays::There => "It is there already.".into(),
+            Stays::History(file) => format!("What was done in {file} could no longer be undone. Close it first."),
+        })
+    }
+
+    fn carry(self: &Rc<Self>, path: &Path, folder: &Path, name: &str, is_known: bool) -> Result<PathBuf, Stays> {
+        let Some(root) = self.sources.folder.get_untracked() else { return Err("No project is open.".into()) };
         let project = Project { root: &root };
-        let to = match project.plan(path, folder, name) {
-            Ok(to) => to,
-            Err(error) => return refuse(error.to_string()),
-        };
+        let to = project.plan(path, folder, name)?;
         if to == path {
-            return self.stop_naming(true);
+            return Err(Stays::There);
         }
         let act = if path.parent() == Some(folder) { "rename" } else { "move" };
         if let Some(reason) = self.is_needed(path, act) {
-            return refuse(reason);
+            return Err(reason.into());
         }
         let open = self.open_below(path);
         // Lean knows a file by its path, and what is no text any more has no
@@ -199,22 +243,17 @@ impl Shell {
         let (kept, others): (Vec<_>, Vec<_>) = open.sources.into_iter().partition(|one| becomes(one).is_source());
         let open = Open { sources: others, ..open };
         if let (Some(file), false) = (open.files().find(|file| file.has_history()), is_known) {
-            return self.warn_of_history(&file.name(), act, path, folder, name);
+            return Err(Stays::History(file.name()));
         }
-        if let Err(reason) = self.settle(kept.iter().map(|one| &one.file).chain(open.files())) {
-            return refuse(reason);
-        }
+        self.settle(kept.iter().map(|one| &one.file).chain(open.files()))?;
         if let Some(reason) = unsaved_note(&open) {
-            return refuse(reason);
+            return Err(reason.into());
         }
         // Their new paths, as they will be known once they are there.
         let real = std::fs::canonicalize(folder).map_or_else(|_| to.clone(), |folder| folder.join(name));
         let reserved: Result<Vec<_>, _> =
             kept.iter().map(|one| one.file.reserve(&moved_path(&one.file.path(), path, &real))).collect();
-        let reserved = match reserved {
-            Ok(reserved) => reserved,
-            Err(error) => return refuse(error.to_string()),
-        };
+        let reserved = reserved?;
         let files: Vec<_> = kept.iter().map(|one| &one.file).chain(open.files()).collect();
         let own: Vec<PathBuf> = files.iter().map(|file| file.path()).collect();
         files.iter().for_each(|file| file.leave());
@@ -233,11 +272,11 @@ impl Shell {
             Ok(to) => to,
             Err(error) => {
                 files.iter().for_each(|file| file.stay());
-                return refuse(error.to_string());
+                return Err(error.into());
             }
         };
         self.notes_follow(path, &to);
-        let is_folder = to.is_dir();
+        self.assistant.moved(&root, path, &to);
         Effect::batch(|| {
             self.tree.naming.set(None);
             for (one, reserved) in kept.iter().zip(reserved) {
@@ -253,12 +292,7 @@ impl Shell {
         });
         self.record();
         self.look_at_pages();
-        let old = self.sources.name(path);
-        self.say(match is_folder {
-            true => format!("Files that refer to something in {old} still use the old path. Update them where needed."),
-            false => format!("Files that refer to {old} still use the old path. Update them where needed."),
-        });
-        self.focus(Region::Files);
+        Ok(to)
     }
 
     fn warn_of_history(self: &Rc<Self>, file: &str, act: &'static str, path: &Path, folder: &Path, name: &str) {
@@ -382,20 +416,41 @@ impl Shell {
     }
 
     fn delete(self: &Rc<Self>, path: &Path) {
-        let Some(root) = self.sources.folder.get_untracked() else { return };
+        let gone = path.to_path_buf();
+        let root = self.sources.folder.get_untracked();
+        let begun = self.remove(path, move |shell, result| {
+            if let Some(root) = root {
+                shell.tell_deleted(&root, &gone, result);
+            }
+        });
+        match begun {
+            Ok(()) => self.focus(Region::Files),
+            Err(reason) => self.trouble.set(Some(reason)),
+        }
+    }
+
+    /// Put something in the Recycle Bin. `then` hears how that went, unless it says right
+    /// away why it cannot be.
+    pub fn remove(
+        self: &Rc<Self>,
+        path: &Path,
+        then: impl FnOnce(&Rc<Self>, Result<(), ArrangeError>) + 'static,
+    ) -> Result<(), String> {
+        let Some(root) = self.sources.folder.get_untracked() else { return Err("No project is open.".into()) };
+        if let Some(reason) = self.is_needed(path, "delete") {
+            return Err(reason);
+        }
         if self.is_deleting.get() {
-            return self.trouble.set(Some("Something else is still being deleted.".into()));
+            return Err("Something else is still being deleted.".into());
         }
         // All of it stays open until the file is gone, with its history.
         let open = self.open_below(path);
-        if let Some(reason) = self.settle(open.files()).err().or_else(|| unsaved_note(&open)) {
-            return self.trouble.set(Some(reason));
+        self.settle(open.files())?;
+        if let Some(reason) = unsaved_note(&open) {
+            return Err(reason);
         }
         let own: Vec<PathBuf> = open.files().map(|file| file.path()).collect();
-        let locks = match (Project { root: &root }).reserve(&self.state, path, &own) {
-            Ok(locks) => locks,
-            Err(error) => return self.trouble.set(Some(error.to_string())),
-        };
+        let locks = (Project { root: &root }).reserve(&self.state, path, &own).map_err(|error| error.to_string())?;
         open.files().for_each(|file| file.leave());
         [&self.texlab, &self.tinymist].into_iter().for_each(|names| names.hold());
         self.is_deleting.set(true);
@@ -403,7 +458,8 @@ impl Shell {
         let done = self.scope.create_sender(move |result: Result<(), ArrangeError>| {
             shell.is_deleting.set(false);
             [&shell.texlab, &shell.tinymist].into_iter().for_each(|names| names.release());
-            shell.deleted(&home, &gone, &open, result);
+            shell.deleted(&home, &gone, &open, &result);
+            then(&shell, result);
         });
         let path = path.to_path_buf();
         let (state, paper) = (self.state.clone(), self.paper_id());
@@ -423,12 +479,16 @@ impl Shell {
             drop(locks);
             done(result);
         });
-        self.focus(Region::Files);
+        Ok(())
     }
 
-    fn deleted(self: &Rc<Self>, root: &Path, path: &Path, open: &Open, result: Result<(), ArrangeError>) {
-        let is_here = self.sources.folder.with_untracked(|folder| folder.as_deref() == Some(root));
-        let name = project::relative(root, path);
+    fn is_here(&self, root: &Path) -> bool {
+        self.sources.folder.with_untracked(|folder| folder.as_deref() == Some(root))
+    }
+
+    /// See to what was open below something that is gone, or is not.
+    fn deleted(self: &Rc<Self>, root: &Path, path: &Path, open: &Open, result: &Result<(), ArrangeError>) {
+        let is_here = self.is_here(root);
         let is_gone = matches!(result, Ok(()) | Err(ArrangeError::Lost(_)));
         if is_here && is_gone {
             // Some of it may have been closed meanwhile. What was typed meanwhile is nowhere else, so it stays open.
@@ -444,20 +504,29 @@ impl Shell {
         } else {
             open.files().for_each(|file| file.stay());
         }
+        if is_gone {
+            self.assistant.gone(root, path);
+        }
+        if !is_here {
+            return;
+        }
+        // A folder can be left in part.
+        self.tree.changed(&[path.parent().unwrap_or(root)]);
+        if result.is_ok() {
+            self.look_at_pages();
+            self.record();
+        }
+    }
+
+    fn tell_deleted(self: &Rc<Self>, root: &Path, path: &Path, result: Result<(), ArrangeError>) {
+        let name = project::relative(root, path);
         let Err(error) = result else {
-            if is_here {
-                self.tree.changed(&[path.parent().unwrap_or(root)]);
+            if self.is_here(root) {
                 self.tree.cursor.set(path.parent().filter(|parent| *parent != root).map(Path::to_path_buf));
-                self.look_at_pages();
-                self.record();
                 self.say(format!("{name} is in the Recycle Bin."));
             }
             return;
         };
-        if is_here {
-            // A folder can be left in part.
-            self.tree.changed(&[path.parent().unwrap_or(root)]);
-        }
         if !matches!(error, ArrangeError::NoBin(_) | ArrangeError::Stopped(_)) {
             return self.trouble.set(Some(error.to_string()));
         }

@@ -1,58 +1,106 @@
-//! Who is connected, which run is under way, and when to end.
+//! Who is connected, which Lemma runs, and who gets what it says.
+//!
+//! A question belongs to the window that asked it, or to the one that took it over.
+//! That window has the files open, so what Lemma wants of them goes there and nowhere
+//! else. If there is none, this process answers from what is saved, and changes nothing.
 
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use exposition_workspace::lemma::receipts::fresh;
+use exposition_workspace::lemma::{Engine, Gone, Line, Provider};
 use exposition_workspace::rehearsal::trace;
-use exposition_workspace::runs::{End, Inspection, Plan, Run};
-use exposition_workspace::state::{PaperId, State};
-use exposition_workspace::tex::CancelFlag;
-use exposition_workspace::wire::{Applied, Ask, Receiver, Sender, ToDesktop, ToLemma};
+use exposition_workspace::state::State;
+use exposition_workspace::wire::{Receiver, Sender, ToDesktop, ToRuntime};
+use serde::{Deserialize, Deserializer};
+use serde_json::json;
 
-use crate::turn;
+use crate::alone::Alone;
+use crate::engine::{self, Running, Talk};
 
 /// How long a runtime stays with no window and nothing to do.
 const LINGER: Duration = Duration::from_secs(60);
-/// How long the end of the running turn may take after a quit.
-const LAST_MOMENTS: Duration = Duration::from_secs(4);
+/// The longest that an orderly end can take.
+const LAST_MOMENTS: Duration = Duration::from_secs(80);
 
 pub struct Runtime {
-    pub state: Arc<State>,
+    state: Arc<State>,
     now: Mutex<Now>,
-    changed: Condvar,
+    /// Answers for windows that are gone.
+    alone: Mutex<Alone>,
     /// Wakes the thread that owns the tray.
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 struct Now {
-    connections: u64,
     arrivals: u64,
     windows: Vec<Window>,
-    turn: Option<Turn>,
+    engines: BTreeMap<Provider, Slot>,
     /// The paper worked on last.
     paper: Option<PathBuf>,
     quitting: bool,
     alone_since: Instant,
 }
 
-/// A desktop that has a paper open.
 struct Window {
-    connection: u64,
-    paper: PaperId,
+    number: u64,
     to: Arc<Sender>,
 }
 
-struct Turn {
-    run: String,
-    cancel: CancelFlag,
-    /// What the window did with the last thing it was asked to do.
-    reply: Option<Reply>,
+/// The Lemma of one provider.
+struct Slot {
+    stands: Engine,
+    /// Another one for each process. What an earlier one still says is not heard.
+    number: u64,
+    /// What the researcher wants, and not only what it was started with.
+    with_plan: bool,
+    running: Option<Running>,
+    to: Option<Talk>,
+    /// Who waits for the answer to a command.
+    commands: HashMap<String, Command>,
+    /// Who has begun something that takes long.
+    chores: HashMap<String, u64>,
+    /// Who a question belongs to.
+    runs: HashMap<String, u64>,
+    /// What it is working on.
+    active: HashSet<String>,
+    /// What it wants to know and was not told yet. That is one thing at a time.
+    asked: Option<Line>,
 }
 
-enum Reply {
-    Applied(Applied),
-    Inspected(Result<Inspection, String>),
+struct Command {
+    window: u64,
+    /// The question belongs to that window if this succeeds.
+    claims: bool,
+}
+
+/// What tells where a line goes. Nothing else in it is looked at, and a key that it
+/// holds is not copied.
+#[derive(Deserialize)]
+struct Heading<'a> {
+    #[serde(borrow, default, deserialize_with = "word")]
+    op: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "word")]
+    event: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "word")]
+    id: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "word")]
+    run: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "word")]
+    chore: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "word")]
+    state: Cow<'a, str>,
+    #[serde(borrow, default, deserialize_with = "word")]
+    operation: Cow<'a, str>,
+}
+
+/// Nothing is as good as no field.
+fn word<'de: 'a, 'a, D: Deserializer<'de>>(from: D) -> Result<Cow<'a, str>, D::Error> {
+    Ok(Option::deserialize(from)?.unwrap_or_default())
 }
 
 /// What the tray shows.
@@ -64,20 +112,86 @@ pub struct Status {
     pub paper: Option<PathBuf>,
 }
 
+impl Slot {
+    fn new() -> Self {
+        Self {
+            stands: Engine::Away,
+            number: 0,
+            with_plan: false,
+            running: None,
+            to: None,
+            commands: HashMap::new(),
+            chores: HashMap::new(),
+            runs: HashMap::new(),
+            active: HashSet::new(),
+            asked: None,
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.active.is_empty() && self.chores.is_empty()
+    }
+
+    fn say(&self, line: Line) {
+        if let Some(to) = &self.to {
+            let _ = to.send(line);
+        }
+    }
+
+    /// Say something for this process itself. Nobody waits for the answer.
+    fn tell(&self, mut command: serde_json::Value) {
+        (command["v"], command["id"]) = (json!(1), json!(fresh("t")));
+        self.say(Line::new(command.to_string()));
+    }
+
+    fn forget(&mut self) {
+        (self.running, self.to, self.asked) = (None, None, None);
+        self.commands.clear();
+        self.chores.clear();
+        self.runs.clear();
+        self.active.clear();
+    }
+}
+
+impl Now {
+    fn tell_all(&self, message: &ToDesktop) {
+        for window in &self.windows {
+            // One that is gone is taken out by the thread that listens to it.
+            let _ = window.to.send(message);
+        }
+    }
+
+    fn window(&self, number: u64) -> Option<&Arc<Sender>> {
+        self.windows.iter().find(|window| window.number == number).map(|window| &window.to)
+    }
+
+    fn set(&mut self, provider: Provider, engine: Engine) {
+        self.tell_all(&ToDesktop::Engine { provider, engine: engine.clone() });
+        self.slot(provider).stands = engine;
+    }
+
+    fn slot(&mut self, provider: Provider) -> &mut Slot {
+        self.engines.entry(provider).or_insert_with(Slot::new)
+    }
+
+    fn is_idle(&self) -> bool {
+        self.engines.values().all(Slot::is_idle)
+    }
+}
+
 impl Runtime {
     pub fn new(state: Arc<State>) -> Arc<Self> {
         Arc::new(Self {
+            alone: Mutex::new(Alone::new(state.clone())),
             state,
             now: Mutex::new(Now {
-                connections: 0,
                 arrivals: 0,
                 windows: Vec::new(),
-                turn: None,
+                engines: BTreeMap::new(),
                 paper: None,
                 quitting: false,
                 alone_since: Instant::now(),
             }),
-            changed: Condvar::new(),
             wake: OnceLock::new(),
         })
     }
@@ -87,7 +201,6 @@ impl Runtime {
     }
 
     fn notify(&self) {
-        self.changed.notify_all();
         if let Some(wake) = self.wake.get() {
             wake();
         }
@@ -100,8 +213,8 @@ impl Runtime {
     pub fn status(&self) -> Status {
         let now = self.now();
         Status {
-            attended: now.connections > 0 || now.arrivals == 0,
-            working: now.turn.is_some(),
+            attended: !now.windows.is_empty() || now.arrivals == 0,
+            working: now.engines.values().any(|slot| !slot.active.is_empty()),
             paper: now.paper.clone(),
         }
     }
@@ -109,207 +222,371 @@ impl Runtime {
     /// Whether the process should end.
     pub fn is_done(&self) -> bool {
         let now = self.now();
-        let idle = now.connections == 0 && now.alone_since.elapsed() > LINGER;
-        now.turn.is_none() && (now.quitting || idle)
+        if now.quitting {
+            return now.engines.values().all(|slot| matches!(slot.stands, Engine::Away | Engine::Gone(_)));
+        }
+        now.windows.is_empty() && now.is_idle() && now.alone_since.elapsed() > LINGER
     }
 
-    // Connections
+    // Windows
 
     pub fn serve(self: Arc<Self>, mut from: Receiver, to: Sender) {
         let to = Arc::new(to);
-        let connection = {
-            let mut now = self.now();
-            now.connections += 1;
-            now.arrivals += 1;
-            now.arrivals
-        };
-        self.notify();
+        let mut number = None;
         while let Some(message) = from.receive() {
-            match message {
-                ToLemma::Attach { paper } => self.attach(connection, &paper, &to),
-                ToLemma::Ask(ask) => self.ask(*ask, &to),
-                ToLemma::Applied { run, result } => self.replied(&run, Reply::Applied(result)),
-                ToLemma::Inspected { run, result } => self.replied(&run, Reply::Inspected(result)),
-                ToLemma::Stop { run } => self.stop(&run),
-                ToLemma::Leave => break,
-                ToLemma::Quit => self.quit(),
+            match (message, number) {
+                (ToRuntime::Here { paper }, _) => number = Some(self.arrived(number, paper, &to)),
+                (ToRuntime::Start { provider, with_plan }, Some(_)) => self.start(provider, with_plan),
+                (ToRuntime::Say { provider, line }, Some(window)) => self.pass_on(window, provider, line),
+                (ToRuntime::Leave, _) => break,
+                (ToRuntime::Quit, _) => self.quit(),
+                // Who has not said that they are there is not listened to.
+                (_, None) => {}
             }
         }
-        let mut now = self.now();
-        now.connections -= 1;
-        now.windows.retain(|window| window.connection != connection);
-        if now.turn.is_none() {
-            now.alone_since = Instant::now();
+        if let Some(number) = number {
+            self.left(number);
         }
-        drop(now);
-        trace("window left", "");
-        self.notify();
     }
 
-    /// Send the conversation, then everything that happens after it. A change
-    /// made just now may be in both; its number tells.
-    fn attach(&self, connection: u64, paper: &Path, to: &Arc<Sender>) {
-        let id = PaperId::of(paper);
+    fn arrived(&self, known: Option<u64>, paper: Option<PathBuf>, to: &Arc<Sender>) -> u64 {
         let mut now = self.now();
-        let runs = self.state.runs(&id).unwrap_or_default();
-        if to.send(&ToDesktop::Attached { process: std::process::id(), runs }).is_ok() {
-            now.paper = Some(paper.to_path_buf());
-            now.windows.push(Window { connection, paper: id, to: to.clone() });
+        now.paper = paper.or(now.paper.take());
+        let number = known.unwrap_or_else(|| {
+            now.arrivals += 1;
+            let number = now.arrivals;
+            now.windows.push(Window { number, to: to.clone() });
+            number
+        });
+        let engines = now.engines.iter().map(|(provider, slot)| (*provider, slot.stands.clone())).collect();
+        let _ = to.send(&ToDesktop::Here { process: std::process::id(), engines });
+        if now.windows.len() == 1 && known.is_none() {
+            now.engines.values().for_each(|slot| slot.tell(json!({ "op": "presence", "present": true })));
         }
         drop(now);
         trace("window attached", "");
         self.notify();
+        number
     }
 
-    /// Tell the windows that show this paper how its run stands.
-    pub fn tell(&self, run: &Run) {
-        let paper = PaperId::of(&run.paper);
-        for window in self.now().windows.iter().filter(|window| window.paper == paper) {
-            // One that is gone is taken out by the thread that listens to it.
-            let _ = window.to.send(&ToDesktop::Run(Box::new(run.clone())));
-        }
-    }
-
-    // Requests
-
-    fn ask(self: &Arc<Self>, ask: Ask, to: &Sender) {
-        let id = ask.run.id.clone();
+    fn left(self: &Arc<Self>, number: u64) {
+        let mut waiting = Vec::new();
         let mut now = self.now();
-        let known = match self.state.accept(&ask.run) {
-            Ok(true) if now.turn.is_none() && !now.quitting => {
-                let cancel = CancelFlag::default();
-                now.turn = Some(Turn { run: id, cancel: cancel.clone(), reply: None });
-                now.paper = Some(ask.run.paper.clone());
-                drop(now);
-                self.notify();
-                let runtime = self.clone();
-                std::thread::spawn(move || turn::take(&runtime, &ask, cancel));
-                return;
+        now.windows.retain(|window| window.number != number);
+        let is_last = now.windows.is_empty();
+        for (provider, slot) in &mut now.engines {
+            let was_theirs: Vec<String> =
+                slot.runs.iter().filter(|(_, window)| **window == number).map(|(run, _)| run.clone()).collect();
+            was_theirs.iter().for_each(|run| _ = slot.runs.remove(run));
+            if is_last {
+                slot.tell(json!({ "op": "presence", "present": false }));
             }
-            Ok(true) => {
-                let reason = "Lemma is still working on another request. Ask again when it is done.";
-                self.state.change_run(&id, |run| run.end = Some(End::Failed(reason.into())))
+            // Lemma waits for an answer that this window cannot give any more.
+            let is_theirs = |line: &Line| heading(line).is_some_and(|heading| was_theirs.contains(&heading.run.into()));
+            if slot.asked.as_ref().is_some_and(is_theirs) {
+                waiting.extend(slot.asked.take().map(|line| (*provider, slot.number, line)));
             }
-            // It is known: this is how it stands. Nothing is done twice.
-            Ok(false) => self.state.run(&id),
-            Err(error) => Err(error),
-        };
-        let run = match known {
-            Ok(Some(run)) => run,
-            Ok(None) => return,
-            Err(error) => {
-                let end = End::Failed(format!("Lemma could not write the request down, so it did nothing: {error}"));
-                Run { seq: ask.run.seq + 1, end: Some(end), ..ask.run }
-            }
-        };
-        let _ = to.send(&ToDesktop::Run(Box::new(run)));
-    }
-
-    fn stop(&self, run: &str) {
-        if let Some(turn) = self.now().turn.as_ref().filter(|turn| turn.run == run) {
-            trace("stop", run);
-            turn.cancel.cancel();
+        }
+        now.alone_since = Instant::now();
+        drop(now);
+        trace("window left", "");
+        for (provider, session, line) in waiting {
+            self.answer_alone(provider, session, line);
         }
         self.notify();
     }
 
-    pub fn turn_ended(&self) {
+    // Lemma
+
+    fn start(self: &Arc<Self>, provider: Provider, with_plan: bool) {
         let mut now = self.now();
-        now.turn = None;
-        now.alone_since = Instant::now();
+        if now.quitting {
+            return;
+        }
+        let slot = now.slot(provider);
+        let was_with_plan = std::mem::replace(&mut slot.with_plan, with_plan);
+        match &slot.stands {
+            Engine::Starting => return,
+            Engine::Ready(ready) => {
+                let engine = slot.stands.clone();
+                if ready.with_plan && !with_plan && was_with_plan {
+                    // It counts from now on, whatever is going on.
+                    slot.tell(json!({ "op": "disable_chatgpt" }));
+                }
+                now.tell_all(&ToDesktop::Engine { provider, engine });
+                drop(now);
+                return self.start_again(provider);
+            }
+            Engine::Away | Engine::Gone(_) => {}
+        }
+        slot.number += 1;
+        let number = slot.number;
+        now.set(provider, Engine::Starting);
+        drop(now);
+        self.notify();
+        let runtime = self.clone();
+        thread::spawn(move || runtime.attend(provider, number, with_plan));
+    }
+
+    /// If what may pay was changed, begin again as soon as nothing is under way. Every
+    /// question that waits is saved.
+    fn start_again(self: &Arc<Self>, provider: Provider) {
+        let mut now = self.now();
+        let slot = now.slot(provider);
+        let Engine::Ready(ready) = &slot.stands else { return };
+        let can_have = ready.variant == exposition_workspace::lemma::bundle::Variant::Full;
+        let wanted = slot.with_plan && can_have && provider == Provider::OpenAi;
+        if ready.with_plan == wanted || !slot.is_idle() {
+            return;
+        }
+        let with_plan = slot.with_plan;
+        slot.number += 1;
+        let number = slot.number;
+        let running = slot.running.take();
+        slot.forget();
+        now.set(provider, Engine::Starting);
+        drop(now);
+        let runtime = self.clone();
+        thread::spawn(move || {
+            // Two of them never work with the same folder.
+            if let Some(running) = running {
+                running.end();
+            }
+            runtime.attend(provider, number, with_plan);
+        });
+    }
+
+    /// Start it and listen to it until it ends.
+    fn attend(self: &Arc<Self>, provider: Provider, number: u64, with_plan: bool) {
+        let session = u64::from(std::process::id()) << 20 | number;
+        let started = engine::start(&self.state, session, provider, with_plan);
+        let mut now = self.now();
+        let (running, ready, lines) = match started {
+            Ok(started) => started,
+            Err(why) => {
+                if now.slot(provider).number == number {
+                    now.set(provider, Engine::Gone(why));
+                }
+                drop(now);
+                return self.notify();
+            }
+        };
+        if now.quitting {
+            drop(now);
+            running.end();
+            self.now().set(provider, Engine::Gone(Gone::Closed));
+            return self.notify();
+        }
+        let is_attended = !now.windows.is_empty();
+        let slot = now.slot(provider);
+        (slot.to, slot.running) = (Some(running.talk()), Some(running));
+        if !is_attended {
+            slot.tell(json!({ "op": "presence", "present": false }));
+        }
+        now.set(provider, Engine::Ready(ready));
+        drop(now);
+        self.notify();
+        // It can have been changed while it started.
+        self.start_again(provider);
+        for line in lines {
+            self.hear(provider, number, line);
+        }
+        let mut now = self.now();
+        if now.slot(provider).number == number {
+            let why = if now.quitting { Gone::Closed } else { Gone::Ended };
+            now.slot(provider).forget();
+            now.set(provider, Engine::Gone(why));
+            now.alone_since = Instant::now();
+        }
         drop(now);
         self.notify();
     }
 
-    // Through a window
-
-    /// Have the window that has the paper open make the edits. `None` when
-    /// there is no such window, or it left without saying what it did.
-    pub fn apply_in_window(&self, paper: &PaperId, run: &str, plan: &Plan) -> Option<Applied> {
-        // Not given up on a stop: the window may be writing the file.
-        match self.through_window(paper, &ToDesktop::Apply { run: run.to_owned(), plan: plan.clone() }, |_| false)? {
-            Reply::Applied(result) => Some(result),
-            Reply::Inspected(_) => None,
-        }
-    }
-
-    /// Have the window look up a goal. `None` when there is no window, it left,
-    /// or nobody waits for this any more.
-    pub fn inspect_in_window(
-        &self,
-        paper: &PaperId,
-        run: &str,
-        declaration: &str,
-    ) -> Option<Result<Inspection, String>> {
-        let request = ToDesktop::Inspect { run: run.to_owned(), declaration: declaration.to_owned() };
-        match self.through_window(paper, &request, |turn| turn.cancel.is_cancelled())? {
-            Reply::Inspected(result) => Some(result),
-            Reply::Applied(_) => None,
-        }
-    }
-
-    fn through_window(&self, paper: &PaperId, request: &ToDesktop, give_up: impl Fn(&Turn) -> bool) -> Option<Reply> {
+    /// Something that a window says to it.
+    fn pass_on(&self, window: u64, provider: Provider, line: Line) {
+        let Some(said) = heading(&line) else { return };
+        let (op, id, run) = (said.op.into_owned(), said.id.into_owned(), said.run.into_owned());
+        let operation = said.operation.into_owned();
         let mut now = self.now();
-        let window = now.windows.iter().find(|window| window.paper == *paper)?;
-        let connection = window.connection;
-        window.to.send(request).ok()?;
-        loop {
-            if let Some(reply) = now.turn.as_mut().and_then(|turn| turn.reply.take()) {
-                return Some(reply);
+        let others: Vec<u64> = now.windows.iter().map(|one| one.number).filter(|one| *one != window).collect();
+        let refuse = |code: &str| {
+            let error = json!({ "v": 1, "event": "error", "id": id, "code": code, "retryable": true });
+            ToDesktop::Said { provider, line: Line::new(error.to_string()) }
+        };
+        let slot = now.slot(provider);
+        let claims =
+            matches!(op.as_str(), "start" | "queue" | "review" | "attach" | "resume" | "steer" | "approve" | "reject");
+        let answer = match op.as_str() {
+            // These are for this process to say.
+            "hello" | "shutdown" | "presence" => return,
+            _ if slot.to.is_none() => Some(refuse("not_running")),
+            _ if claims && slot.runs.get(&run).is_some_and(|owner| others.contains(owner)) => {
+                Some(refuse("conversation_busy"))
             }
-            let left = !now.windows.iter().any(|window| window.connection == connection);
-            if left || now.turn.as_ref().is_some_and(&give_up) {
-                return None;
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            if let Some(to) = now.window(window) {
+                let _ = to.send(&answer);
             }
-            now = self.changed.wait(now).unwrap_or_else(PoisonError::into_inner);
+            return;
+        }
+        if op == "result" {
+            let is_it = |asked: &Line| heading(asked).is_some_and(|asked| asked.operation == operation);
+            slot.asked.take_if(|asked| is_it(asked));
+        }
+        slot.commands.insert(id, Command { window, claims });
+        slot.say(line);
+        trace("said", &op);
+    }
+
+    /// Something that it says.
+    fn hear(self: &Arc<Self>, provider: Provider, number: u64, line: Line) {
+        let Some(said) = heading(&line) else { return };
+        let mut now = self.now();
+        let slot = now.slot(provider);
+        if slot.number != number {
+            return;
+        }
+        let event = said.event.as_ref();
+        let (was_idle, was_at_one) = (slot.is_idle(), !slot.active.is_empty());
+        let command = if said.id.is_empty() { None } else { slot.commands.remove(said.id.as_ref()) };
+        let mut to = command.as_ref().map(|command| command.window);
+        if let Some(command) = &command
+            && event != "error"
+        {
+            if command.claims && !said.run.is_empty() {
+                slot.runs.insert(said.run.clone().into_owned(), command.window);
+            }
+            if said.state == "started" {
+                slot.chores.insert(said.id.clone().into_owned(), command.window);
+            }
+        }
+        if event == "done" {
+            to = slot.chores.remove(said.chore.as_ref());
+        } else if event == "progress" && !said.chore.is_empty() {
+            to = slot.chores.get(said.chore.as_ref()).copied();
+        }
+        let run = said.run.as_ref();
+        match event {
+            // A command that is repeated is told how the question stands by now.
+            "accepted" if said.state.is_empty() => _ = slot.active.insert(run.to_owned()),
+            "resumed" => _ = slot.active.insert(run.to_owned()),
+            "accepted" | "ack" | "attached" if said.state == "active" => _ = slot.active.insert(run.to_owned()),
+            "paused" | "finished" | "held" => _ = slot.active.remove(run),
+            _ => {}
+        }
+        // An answer to this process itself is for nobody else.
+        let is_own = !said.id.is_empty() && command.is_none();
+        let owner = slot.runs.get(run).copied();
+        let to = to.or(owner);
+        let asks = matches!(event, "request" | "reconcile" | "withdraw");
+        if event == "finished" {
+            slot.runs.remove(run);
+        }
+        if asks {
+            trace("asked", &format!("{event} {}", said.operation));
+            if event != "withdraw" {
+                slot.asked = Some(line.clone());
+            }
+        }
+        let is_idle = !was_idle && slot.is_idle();
+        let is_free = was_at_one && slot.active.is_empty();
+        drop(said);
+        let message = ToDesktop::Said { provider, line };
+        match to.map(|to| now.window(to)) {
+            _ if is_own => {}
+            Some(Some(window)) => _ = window.send(&message),
+            _ if asks => {
+                let ToDesktop::Said { line, .. } = message else { return };
+                now.slot(provider).asked = None;
+                drop(now);
+                return self.answer_alone(provider, number, line);
+            }
+            // Whoever knows the question can show how it goes on.
+            _ => now.tell_all(&message),
+        }
+        if is_free {
+            // Only one question is worked on at a time, and another window can wait.
+            let line = Line::new(json!({ "v": 1, "event": "free" }).to_string());
+            now.tell_all(&ToDesktop::Said { provider, line });
+        }
+        if is_idle {
+            now.alone_since = Instant::now();
+        }
+        drop(now);
+        if is_idle {
+            self.start_again(provider);
+            self.notify();
         }
     }
 
-    fn replied(&self, run: &str, reply: Reply) {
-        if let Some(turn) = self.now().turn.as_mut().filter(|turn| turn.run == run) {
-            turn.reply = Some(reply);
+    /// Answer for a window that is not there.
+    fn answer_alone(&self, provider: Provider, number: u64, line: Line) {
+        let answer = self.alone.lock().unwrap_or_else(PoisonError::into_inner).answer(provider, &line);
+        let Some(answer) = answer else { return };
+        let mut now = self.now();
+        let slot = now.slot(provider);
+        if slot.number == number {
+            slot.say(Line::new(answer));
         }
-        self.notify();
     }
 
     // Ending
 
-    pub fn is_quitting(&self) -> bool {
-        self.now().quitting
-    }
-
-    /// Take no more requests, stop the running one and end.
-    pub fn quit(&self) {
+    /// Take no more requests, have what runs saved as it is, and end.
+    pub fn quit(self: &Arc<Self>) {
         let mut now = self.now();
         if now.quitting {
             return;
         }
         trace("quit", "");
         now.quitting = true;
-        if let Some(turn) = &now.turn {
-            turn.cancel.cancel();
-        }
+        let running: Vec<(Provider, Running)> =
+            now.engines.iter_mut().filter_map(|(provider, slot)| Some((*provider, slot.running.take()?))).collect();
         drop(now);
+        for (provider, running) in running {
+            let runtime = self.clone();
+            thread::spawn(move || {
+                running.end();
+                let mut now = runtime.now();
+                now.slot(provider).forget();
+                now.set(provider, Engine::Gone(Gone::Closed));
+                drop(now);
+                runtime.notify();
+            });
+        }
         self.notify();
-        // The turn ends within moments. If something keeps it, the process ends
-        // all the same, and its children with it.
-        std::thread::spawn(|| {
-            std::thread::sleep(LAST_MOMENTS);
+        // If something keeps one of them, the process ends all the same, and its
+        // children with it.
+        thread::spawn(|| {
+            thread::sleep(LAST_MOMENTS);
             std::process::exit(1);
         });
     }
 
-    /// Let the last messages reach the windows.
-    pub fn drain(&self) {
+    /// Have everything end that still runs, and let the last messages reach the windows.
+    pub fn drain(self: &Arc<Self>) {
+        self.quit();
+        while !self.is_done() {
+            thread::sleep(Duration::from_millis(15));
+        }
         let windows: Vec<_> = self.now().windows.iter().map(|window| window.to.clone()).collect();
         windows.iter().for_each(|to| to.drain(Duration::from_millis(300)));
     }
 
     /// Quit from the tray, where a window may have just come back.
-    pub fn quit_everything(&self) {
-        for window in &self.now().windows {
-            let _ = window.to.send(&ToDesktop::Quit);
-        }
+    pub fn quit_everything(self: &Arc<Self>) {
+        self.now().tell_all(&ToDesktop::Quit);
         self.quit();
     }
+}
+
+fn heading(line: &Line) -> Option<Heading<'_>> {
+    serde_json::from_str(line.text()).ok()
+}
+
+/// The name of a paper, for the tray.
+pub fn name(paper: Option<&Path>) -> String {
+    paper.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned()
 }

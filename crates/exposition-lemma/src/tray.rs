@@ -1,4 +1,4 @@
-//! The icon that stands for Lemma while no window does.
+//! The icon that stands for eXposition while no window does.
 
 #![allow(unsafe_code)]
 
@@ -98,10 +98,11 @@ fn mark() -> Result<Icon, Box<dyn std::error::Error>> {
 }
 
 fn describe(status: &Status) -> String {
-    let paper = status.paper.as_deref().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
-    match status.working {
-        true => format!("eXposition: Lemma is working on {paper}"),
-        false => format!("eXposition: Lemma is done with {paper}"),
+    let paper = crate::runtime::name(status.paper.as_deref());
+    match (status.working, paper.is_empty()) {
+        (true, true) => "eXposition: Lemma is working".into(),
+        (true, false) => format!("eXposition: Lemma is working ({paper})"),
+        (false, _) => "eXposition: Lemma is not working on anything".into(),
     }
 }
 

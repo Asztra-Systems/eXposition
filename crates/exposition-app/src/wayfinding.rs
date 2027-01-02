@@ -518,6 +518,25 @@ impl Shell {
         });
     }
 
+    /// Go to a part of the text of a file as it is now, and point it out.
+    pub fn reveal_in(self: &Rc<Self>, path: &Path, range: Range<usize>) {
+        if Kind::of(path) == Kind::Lean {
+            return self.go_to_lean(path, move |text| range.start.min(text.len()));
+        }
+        let source = match self.sources.open_own(path) {
+            Ok(source) => source,
+            Err(reason) => return self.say(reason),
+        };
+        self.leave_spot();
+        let revision = source.file.log().revision();
+        let arriving = source.clone();
+        self.bring_up(&source, move || {
+            if let Ok(range) = arriving.file.log().translate(range.clone(), revision) {
+                arriving.reveal_name(range);
+            }
+        });
+    }
+
     /// Go to a place in a Lean file, given its text. Lean has a way back of its own,
     /// which begins anew when one comes from elsewhere.
     pub fn go_to_lean(self: &Rc<Self>, path: &Path, place: impl Fn(&str) -> usize) {

@@ -17,7 +17,9 @@
 //! * [`tex`] compiles LaTeX, reads the PDF and maps its glyphs to the source.
 //! * [`state`] is what the desktop and Lemma share on disk, with its locks.
 //! * [`unsaved`] keeps text there that cannot be saved where it belongs.
-//! * [`runs`] records what was asked of Lemma and what became of it.
+//! * [`lemma`] is what is known here of Lemma, which is a program of its own: whether
+//!   it is the one that it should be, what its requests mean, and what became of them.
+//! * [`runs`] has the record of the demonstration that was here before it.
 //! * [`wire`] is the connection between the two.
 //! * [`lean`] talks to Lean's language server for the desktop, and [`language`] to
 //!   those of LaTeX and Typst. [`server`] runs the process of each.
@@ -41,6 +43,7 @@ pub mod files;
 pub mod history;
 pub mod language;
 pub mod lean;
+pub mod lemma;
 pub mod markup;
 pub mod os;
 pub mod passage;

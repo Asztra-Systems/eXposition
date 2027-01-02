@@ -35,6 +35,8 @@ pub struct Frame {
     turn: Cell<u64>,
     /// The open menu.
     pub popup: RwSignal<Option<Popup>>,
+    /// The button that opened a menu last.
+    pub beside: Cell<Rect>,
 }
 
 impl Frame {
@@ -47,6 +49,7 @@ impl Frame {
             saved: Cell::default(),
             turn: Cell::default(),
             popup: scope.create_rw_signal(None),
+            beside: Cell::default(),
         })
     }
 

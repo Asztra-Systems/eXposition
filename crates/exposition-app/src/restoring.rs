@@ -143,7 +143,7 @@ impl Shell {
         let turn = restoring.turn.get() + 1;
         restoring.turn.set(turn);
         let (shell, asked) = (self.clone(), restoring.clone());
-        let is_talking = self.session.get_untracked().is_some_and(|one| one.conversation.busy.get_untracked());
+        let is_talking = self.is_lemma_at_work();
         let seen = self.scope.create_sender(move |seen: Result<(Plan, bool), String>| {
             if asked.turn.get() != turn || !shell.is_asking(&asked) {
                 return;
@@ -190,8 +190,8 @@ impl Shell {
     }
 
     fn stop_lemma(&self) {
-        if let Some(session) = self.session.get_untracked() {
-            session.conversation.stop_all();
+        if let Some(root) = self.sources.folder.get_untracked() {
+            self.assistant.pause_for(&root);
         }
     }
 
@@ -200,7 +200,8 @@ impl Shell {
         if !self.is_asking(restoring) || restoring.is_writing() {
             return;
         }
-        if !self.at_risk().is_empty() {
+        // Lemma may have begun on the project since this was shown.
+        if !self.at_risk().is_empty() || self.is_lemma_at_work() {
             return self.look_at_plan(restoring, Some(plan.clone()));
         }
         restoring.turn.set(restoring.turn.get() + 1);
@@ -290,6 +291,8 @@ impl Shell {
         if has_written {
             self.tree.refresh(self.scope);
             self.record();
+            // Nothing that Lemma has read counts for what is there now.
+            self.assistant.forget_revisions(&restoring.timeline.root);
         }
         match outcome {
             Outcome::Done(number) => {
@@ -375,21 +378,16 @@ impl Shell {
         self.retire_servers();
         let session = self.session.get_untracked().filter(|session| session.source.file.number == old.number());
         Effect::batch(|| {
-            let draft = session.map(|session| {
+            let was_main = session.is_some();
+            if let Some(session) = session {
                 self.save_places();
                 self.session.set(None);
                 session.close();
-                session.conversation.draft_text()
-            });
+            }
             self.panes.replace(&old, new.clone());
-            match (&new, draft) {
-                (OpenDocument::Lean(lean), _) => self.lean.introduce(lean),
-                (OpenDocument::Source(source), Some(draft)) => {
-                    self.begin(source);
-                    if let Some(session) = self.session.get_untracked().filter(|_| !draft.is_empty()) {
-                        session.conversation.set_draft(&draft);
-                    }
-                }
+            match &new {
+                OpenDocument::Lean(lean) => self.lean.introduce(lean),
+                OpenDocument::Source(source) if was_main => self.begin(source),
                 _ => {}
             }
         });
@@ -981,7 +979,9 @@ pub fn name_view(shell: &Rc<Shell>, form: &Rc<NameForm>) -> impl IntoView + use<
 }
 
 /// Something that can be wanted as well, with what it means below it.
-pub fn checkbox(is_on: RwSignal<bool>, label: &'static str, about: &'static str) -> (AnyView, floem::ViewId) {
+pub fn checkbox(is_on: RwSignal<bool>, label: impl Into<String>, about: impl Into<String>) -> (AnyView, floem::ViewId) {
+    let (label, about) = (label.into(), about.into());
+    let has_more = !about.is_empty();
     let mark =
         Stack::new()
             .children(icon(crate::widgets::icon::CHECK, 13.0, move || {
@@ -993,9 +993,11 @@ pub fn checkbox(is_on: RwSignal<bool>, label: &'static str, about: &'static str)
             });
     let words = Stack::vertical()
         .children((
-            Label::new(label).style(|s| s.medium().font_size(13.0)),
-            Label::new(about)
-                .style(|s| s.color(theme::muted()).font_size(12.0).line_height(1.45).max_width_full().text_wrap()),
+            Label::new(label.clone()).style(|s| s.medium().font_size(13.0).max_width_full().text_wrap()),
+            Label::new(about).style(move |s| {
+                let s = s.color(theme::muted()).font_size(12.0).line_height(1.45).max_width_full().text_wrap();
+                s.apply_if(!has_more, |s| s.hide())
+            }),
         ))
         .style(|s| s.gap(2.0).min_width(0.0).flex_grow(1.0).flex_basis(0.0));
     let view = press_button()
@@ -1003,7 +1005,7 @@ pub fn checkbox(is_on: RwSignal<bool>, label: &'static str, about: &'static str)
         .on_click(move |_| is_on.update(|is_on| *is_on = !*is_on))
         .semantics(move |node| {
             node.set_role(floem::accesskit::Role::CheckBox);
-            node.set_label(label);
+            node.set_label(label.clone());
             node.set_toggled(is_on.get().into());
         })
         .style(|s| {

@@ -17,7 +17,7 @@ use floem::views::slider::Slider;
 use floem::{Instant, ViewId};
 use floem_renderer::Renderer;
 
-use crate::conversation::Enlarged;
+use crate::assistant::Enlarged;
 use crate::mascot::is_in_view;
 use crate::motion;
 use crate::prose::live_prose;

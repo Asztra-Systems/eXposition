@@ -1,14 +1,16 @@
 //! The menus of the window: View, the project, and those of the files.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use floem::kurbo::Point;
 use floem::prelude::*;
+use floem::{AnyView, ViewId};
 use xvc_core::{Key, Layout, MENU_PADDING, MENU_RULE, menu_rule};
 
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{maybe, menu_row};
+use crate::widgets::{Emphasis, button, icon_button, maybe, menu_row};
 
 pub const WIDTH: f64 = 248.0;
 const ROW: f64 = 28.0;
@@ -102,6 +104,72 @@ impl Menu {
     }
 }
 
+/// A button whose menu opens beside it.
+pub fn menu_button(shell: &Rc<Shell>, label: &'static str, menu: impl Fn() -> Menu + 'static) -> AnyView {
+    keeping(shell, menu, |open| button(None, move || label.into(), Emphasis::Plain, || true, open).into_any())
+}
+
+/// The same with words that change.
+/// `about` is heard before them by whoever does not see what stands beside it.
+pub fn menu_words(
+    shell: &Rc<Shell>,
+    about: impl Fn() -> String + 'static,
+    label: impl Fn() -> String + 'static,
+    menu: impl Fn() -> Menu + 'static,
+) -> AnyView {
+    let label = Memo::new(move |_| label());
+    keeping(shell, menu, move |open| {
+        button(None, move || label.get(), Emphasis::Plain, || true, open)
+            .into_view()
+            .semantics(move |node| node.set_label(format!("{}: {}", about(), label.get())))
+            .into_any()
+    })
+}
+
+/// The same with an icon.
+pub fn menu_icon(
+    shell: &Rc<Shell>,
+    svg: &'static str,
+    name: &'static str,
+    menu: impl Fn() -> Menu + 'static,
+) -> AnyView {
+    keeping(shell, menu, |open| icon_button(svg, name, open).into_any())
+}
+
+/// Opens a menu from a button that keeps its clicks to itself, as ours do.
+fn keeping(
+    shell: &Rc<Shell>,
+    menu: impl Fn() -> Menu + 'static,
+    button: impl FnOnce(Box<dyn Fn()>) -> AnyView,
+) -> AnyView {
+    let (shell, place) = (shell.clone(), Rc::new(Cell::new(None::<ViewId>)));
+    let at = place.clone();
+    let open = move || {
+        if let Some(place) = at.get() {
+            shell.frame.beside.set(place.visual_rect());
+            shell.show_menu_beside(menu());
+        }
+    };
+    let around = Stack::new().children(vec![button(Box::new(open))]).style(|s| s.flex_shrink(0.0));
+    place.set(Some(around.id()));
+    around.into_any()
+}
+
+/// Opens a menu when what is in it is pressed, if that does not keep its clicks to
+/// itself.
+pub fn opening(shell: &Rc<Shell>, button: AnyView, menu: impl Fn() -> Menu + 'static) -> AnyView {
+    let shell = shell.clone();
+    let around = Stack::new().children(vec![button]);
+    let place = around.id();
+    around
+        .on_event_cont(listener::Click, move |_, _| {
+            shell.frame.beside.set(place.visual_rect());
+            shell.show_menu_beside(menu());
+        })
+        .style(|s| s.flex_shrink(0.0))
+        .into_any()
+}
+
 /// An open menu with its upper left corner.
 #[derive(Clone)]
 pub struct Popup {
@@ -110,6 +178,15 @@ pub struct Popup {
 }
 
 impl Shell {
+    /// Open a menu at the button that was pressed last. One menu can lead to another.
+    pub fn show_menu_beside(self: &Rc<Self>, menu: Menu) {
+        let (button, window) = (self.frame.beside.get(), self.lean.window.get_untracked());
+        // Below it, or above it where there is no room.
+        let below = button.y1 + 4.0;
+        let at = if below + menu.height() > window.height - 6.0 { button.y0 - 4.0 - menu.height() } else { below };
+        self.show_menu(menu, Point::new(button.x0, at));
+    }
+
     /// Open a menu there, or as near as the window has room for it.
     pub fn show_menu(self: &Rc<Self>, menu: Menu, at: Point) {
         let window = self.lean.window.get_untracked();

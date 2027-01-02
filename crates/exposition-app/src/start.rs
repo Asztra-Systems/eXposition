@@ -78,6 +78,8 @@ impl Shell {
         let before = folder.to_path_buf();
         choose(dialog, self, move |shell, path| {
             shell.projects.moved(&before, path);
+            // For Lemma it is the same project, with the same conversations.
+            let _ = shell.state.project_moved(&before, path);
             let moved = shell.notes_move_with_project(&before, path);
             shell.enter(path, Wanted::default());
             if let Err(reason) = moved {
@@ -161,7 +163,7 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
             .style(move |s| s.width_full().apply_if(!has_recents.get(), |s| s.hide()))
     };
     let actions = {
-        let [new, folder, file] = std::array::from_fn(|_| shell.clone());
+        let [new, folder, file, lemma] = std::array::from_fn(|_| shell.clone());
         Stack::vertical()
             .children((
                 action(icon::FILE_PLUS, "New paper", "A folder with a first page to write on", move || new.new_paper()),
@@ -169,6 +171,9 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
                     folder.choose_folder();
                 }),
                 action(icon::BOOK_OPEN, "Open file", "A paper, a PDF or a Lean file", move || file.choose_file()),
+                action(icon::BOT, "Ask Lemma", "Without a project, and without any of your files", move || {
+                    lemma.show_lemma();
+                }),
             ))
             .style(|s| s.width_full().gap(2.0))
     };

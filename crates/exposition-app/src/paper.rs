@@ -485,6 +485,11 @@ impl Paper {
         std::thread::spawn(move || taken(engine.take(&job, &cancel)));
     }
 
+    /// The main document as it was given to the typesetter last.
+    pub fn tried(&self) -> Option<ContentHash> {
+        self.job.borrow().as_ref().map(|job| job.hash)
+    }
+
     /// Read everything that the compiler said last.
     pub fn read_output(&self, then: impl Fn(String) + 'static) {
         let (Some(engine), Some(job)) = (self.engine(), self.job.borrow().clone()) else { return };

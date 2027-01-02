@@ -237,7 +237,7 @@ fn a_file_that_cannot_be_read_again_stays_open_as_it_was() {
     desk.open(&desk.at("Book/One.lean"));
     let shell = desk.test.shell.clone();
     let (session, draft) = (desk.test.session().number, "What about this?");
-    desk.test.session().conversation.set_draft(draft);
+    desk.test.shell.assistant.thread().set_draft(draft);
     let lean = shell.lean.files.get_untracked()[0].file.clone();
     for (path, file) in
         [("Book/main.tex", desk.file("Book/main.tex")), (OPEN, desk.file(OPEN)), ("Book/One.lean", lean)]

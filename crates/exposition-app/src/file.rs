@@ -11,11 +11,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use exposition_workspace::changes::{AppliedChange, ChangeLog, ChangeSet, Proposal, Rejection, Splice, TextSource};
+use exposition_workspace::changes::{AppliedChange, ChangeLog, ChangeSet, ProposedEdit, Splice, TextSource};
 use exposition_workspace::files::{self, ContentHash, FileError, LoadedFile, SaveTracker};
 use exposition_workspace::history::Author;
 use exposition_workspace::history::capture::Save;
-use exposition_workspace::runs::{Edit, EditError, Standing};
+use exposition_workspace::lemma::desk::Part;
 use exposition_workspace::state::{Lock, PaperId, State, StateError, Typesetting};
 use exposition_workspace::tex::Source;
 use exposition_workspace::unsaved::{self, Unsaved};
@@ -66,10 +66,18 @@ pub enum OpenError {
     State(#[from] StateError),
 }
 
-/// Edits of Lemma's in the document that the record does not have yet. The
-/// save that puts them on disk writes it.
+/// Names an edit of Lemma's by its receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub engine: String,
+    pub operation: String,
+    pub run: String,
+}
+
+/// An edit of Lemma's in the document whose receipt does not say yet that it is on
+/// disk. The save that puts it there writes that.
 struct Unrecorded {
-    run: String,
+    made: Made,
     changes: RwSignal<ChangeSet>,
     /// Told once how the save went.
     saved: Option<OnSaved>,
@@ -180,7 +188,7 @@ pub struct OpenFile {
     /// The text on the screen, as it was asked for last.
     screen: RefCell<Option<(u64, Source)>>,
     responses: RefCell<Vec<RwSignal<ChangeSet>>>,
-    unrecorded: RefCell<Option<Unrecorded>>,
+    unrecorded: RefCell<Vec<Unrecorded>>,
     /// Who edits just now, and who did since the last save began.
     editing: Cell<Author>,
     edited_by: RefCell<Vec<Author>>,
@@ -353,6 +361,16 @@ impl OpenFile {
     /// What the file holds on disk, as far as this application knows.
     pub fn hash(&self) -> ContentHash {
         lock(&self.on_disk).hash
+    }
+
+    /// What it was when it was opened, as its first revision.
+    pub fn opened(&self) -> ContentHash {
+        self.versions.borrow().first().map_or_else(|| self.hash(), |(hash, _)| *hash)
+    }
+
+    /// Whether all of it is on disk.
+    pub fn is_saved(&self) -> bool {
+        self.is_on_disk()
     }
 
     /// The revision that had this content, on disk or on the screen. `None` when it
@@ -590,27 +608,35 @@ impl OpenFile {
         self.responses.borrow_mut().push(response);
     }
 
-    /// Apply a proposal, one undo group for each of its edits, and record it
-    /// under `response`. Nothing is written unless every target still reads as
-    /// it did.
-    pub fn apply(&self, document: &str, proposal: &Proposal, response: RwSignal<ChangeSet>) -> Result<(), Rejection> {
-        let located = if document == self.document_id {
-            proposal.locate(&self.log.borrow(), &RopeSource(&self.text.borrow()))?
-        } else {
-            // It was made for a window that has closed, whose revisions mean
-            // nothing here.
-            proposal.find(&self.text())?
-        };
-        let revision = self.revision.get_untracked();
-        self.follow(response);
-        for (edit, range) in proposal.edits.iter().zip(located) {
-            // An edit made just now may have moved the next target.
-            let range = self.log.borrow().translate(range, revision).expect("the targets do not overlap");
-            let selection = Selection::region(range.start, range.end, CursorAffinity::Backward);
-            self.edit_as(Author::Lemma, || self.document.edit_single(selection, &edit.after, EditType::Other));
-            response.update(|changes| changes.applied(edit, range.start..range.start + edit.after.len()));
+    /// Make an edit of Lemma's that was worked out for the text as it is now, all of
+    /// it as one step that can be undone. What it changed is followed from then on.
+    pub fn make(&self, label: &str, parts: &[Part]) -> RwSignal<ChangeSet> {
+        let mut edits = parts
+            .iter()
+            .map(|part| (Selection::region(part.range.start, part.range.end, CursorAffinity::Backward), &*part.new));
+        self.edit_as(Author::Lemma, || self.document.edit(&mut edits, EditType::Other));
+        let mut changes = ChangeSet::default();
+        for part in parts {
+            let edit = ProposedEdit {
+                label: label.to_owned(),
+                target: part.range.clone(),
+                before: part.old.clone(),
+                after: part.new.clone(),
+            };
+            changes.applied(&edit, part.after.clone());
         }
-        Ok(())
+        let changes = self.scope.create_rw_signal(changes);
+        self.follow(changes);
+        changes
+    }
+
+    /// Put back what was undone of a response, where its surroundings are as they were.
+    pub fn redo_undone(&self, response: RwSignal<ChangeSet>) -> usize {
+        let undone = response.with_untracked(|changes| changes.undone(&RopeSource(&self.text.borrow())));
+        if !undone.is_empty() {
+            self.write_in(&undone);
+        }
+        undone.len()
     }
 
     /// Write something into the text that the researcher asked for, as one edit. Its
@@ -664,41 +690,42 @@ impl OpenFile {
         self.autosave.set(Some((timer, waiting_since)));
     }
 
-    /// Save now, with a record that the changes are those of `run`. `saved` is
-    /// told whether they are on disk. If they are not, the record is written
-    /// by the save that succeeds later.
+    /// Save now, and have the receipt of an edit say that it is on disk. `saved` is
+    /// told whether it got there. If it did not, its receipt is no longer waited for:
+    /// whoever asked for the edit takes it back.
     pub fn save_edit(
         self: &Rc<Self>,
-        run: &str,
+        made: Made,
         changes: RwSignal<ChangeSet>,
         saved: impl FnOnce(Result<(), String>) + 'static,
     ) {
-        let saved: Box<dyn FnOnce(_)> = Box::new(saved);
-        self.unrecorded.replace(Some(Unrecorded { run: run.to_owned(), changes, saved: Some(saved) }));
+        self.unrecorded.borrow_mut().push(Unrecorded { made, changes, saved: Some(Box::new(saved)) });
         self.save();
         let reason = match self.save_state.get_untracked() {
             SaveState::ChangedOnDisk => "changed on disk",
             SaveState::Missing => "is no longer on disk",
             _ => return,
         };
-        self.report_edit(Err(format!("{} {reason}, so it is not saved yet.", self.name())));
+        self.report_edits(None, &Err(format!("{} {reason}, so it is not saved yet.", self.name())));
     }
 
-    fn report_edit(&self, result: Result<(), String>) {
-        let saved = self.unrecorded.borrow_mut().as_mut().and_then(|edit| edit.saved.take());
-        if result.is_ok() {
-            self.unrecorded.take();
-        }
-        if let Some(saved) = saved {
-            saved(result);
+    /// Say how it went for these edits, or for all that wait.
+    fn report_edits(&self, which: Option<&[Made]>, result: &Result<(), String>) {
+        let is_meant = |edit: &mut Unrecorded| which.is_none_or(|which| which.contains(&edit.made));
+        let reported: Vec<Unrecorded> = self.unrecorded.borrow_mut().extract_if(.., is_meant).collect();
+        for saved in reported.into_iter().filter_map(|edit| edit.saved) {
+            saved(result.clone());
         }
     }
 
     /// What the next save has to put on record.
-    fn edit_to_record(&self) -> Option<(String, Vec<AppliedChange>)> {
-        let unrecorded = self.unrecorded.borrow();
-        let edit = unrecorded.as_ref()?;
-        Some((edit.run.clone(), edit.changes.with_untracked(|changes| changes.changes().to_vec())))
+    fn edits_to_record(&self) -> Vec<Recorded> {
+        let text = self.text();
+        let record = |edit: &Unrecorded| Recorded {
+            made: edit.made.clone(),
+            changes: edit.changes.with_untracked(|changes| changes.noted(&*text)),
+        };
+        self.unrecorded.borrow().iter().map(record).collect()
     }
 
     /// Whether the researcher has to say first what becomes of the file.
@@ -746,21 +773,21 @@ impl OpenFile {
         let (text, bom) = (self.text.borrow().clone(), self.bom.get());
         let by = self.edited_by.take();
         let on_disk = self.on_disk.clone();
-        let (state, edit) = (self.state.clone(), self.edit_to_record());
-        let recorded = edit.is_some();
+        let (state, edits) = (self.state.clone(), self.edits_to_record());
+        let recorded: Vec<Made> = edits.iter().map(|edit| edit.made.clone()).collect();
         let file = self.clone();
         let own = by.clone();
         let finished = self.scope.create_sender(move |result| {
             if !matches!(result, Some(Ok(_))) {
                 file.edited_by_also(&own);
             }
-            file.saved(revision, recorded, result);
+            file.saved(revision, &recorded, result);
         });
         std::thread::spawn(move || {
             let text: Arc<str> = Arc::from(String::from(&text));
             let mut disk = lock(&on_disk);
             let is_late = disk.is_away || disk.revision > revision;
-            let result = (!is_late).then(|| write(&state, (&text, bom), &mut disk, revision, by, edit));
+            let result = (!is_late).then(|| write(&state, (&text, bom), &mut disk, revision, by, &edits));
             drop(disk);
             finished(result.map(|result| result.map(|hash| (text, hash))));
         });
@@ -776,7 +803,7 @@ impl OpenFile {
     fn saved(
         self: &Rc<Self>,
         revision: u64,
-        recorded: bool,
+        recorded: &[Made],
         result: Option<Result<(Arc<str>, ContentHash), FileError>>,
     ) {
         let more = self.saves.borrow_mut().finished(revision, matches!(result, Some(Ok(_))));
@@ -787,7 +814,7 @@ impl OpenFile {
             Some(Err(error)) => return self.not_saved(&error),
             None => {}
         }
-        if more && self.unrecorded.borrow().is_some() {
+        if more && !self.unrecorded.borrow().is_empty() {
             // Lemma waits for these.
             self.save();
         } else if !self.saves.borrow().is_saved() && self.autosave.get().is_none() {
@@ -795,12 +822,10 @@ impl OpenFile {
         }
     }
 
-    fn reached_disk(&self, revision: u64, text: Arc<str>, hash: ContentHash, recorded: bool) {
+    fn reached_disk(&self, revision: u64, text: Arc<str>, hash: ContentHash, recorded: &[Made]) {
         self.versions.borrow_mut().push((hash, revision));
         // Edits made while an older text was being saved wait for the next.
-        if recorded {
-            self.report_edit(Ok(()));
-        }
+        self.report_edits(Some(recorded), &Ok(()));
         // Another save may have been faster to say so.
         if revision < self.saves.borrow().saved_revision() {
             return;
@@ -821,7 +846,7 @@ impl OpenFile {
     }
 
     fn not_saved(self: &Rc<Self>, error: &FileError) {
-        self.report_edit(Err(error.to_string()));
+        self.report_edits(None, &Err(error.to_string()));
         self.save_state.set(match error {
             FileError::ChangedOnDisk(_) => SaveState::ChangedOnDisk,
             FileError::Io { source, .. } if source.kind() == ErrorKind::NotFound => SaveState::Missing,
@@ -872,16 +897,17 @@ impl OpenFile {
         }
         self.cancel_autosave();
         let (revision, text) = (self.revision.get_untracked(), self.text());
-        let edit = self.edit_to_record();
-        let recorded = edit.is_some();
+        let edits = self.edits_to_record();
+        let recorded: Vec<Made> = edits.iter().map(|edit| edit.made.clone()).collect();
         self.announce(Saving::Begins);
         // Waits for a save that is running.
         let by = self.edited_by.take();
-        let result = write(&self.state, (&text, self.bom.get()), &mut lock(&self.on_disk), revision, by.clone(), edit);
+        let result =
+            write(&self.state, (&text, self.bom.get()), &mut lock(&self.on_disk), revision, by.clone(), &edits);
         match result {
             Ok(hash) => {
                 self.saves.borrow_mut().settled(revision);
-                self.reached_disk(revision, Arc::from(text), hash, recorded);
+                self.reached_disk(revision, Arc::from(text), hash, &recorded);
                 true
             }
             Err(error) => {
@@ -1020,8 +1046,7 @@ impl OpenFile {
         self.bom.set(theirs.bom);
         self.edited_by.take();
         // An edit of Lemma's that never got there is not what is saved next.
-        self.report_edit(Err(format!("{} changed on disk, so it was not saved.", self.name())));
-        self.unrecorded.take();
+        self.report_edits(None, &Err(format!("{} changed on disk, so it was not saved.", self.name())));
         self.saves.borrow_mut().settled(revision);
         self.versions.borrow_mut().push((theirs.hash, revision));
         self.save_state.set(SaveState::Saved);
@@ -1223,16 +1248,23 @@ fn write_anew(path: &Path, text: &str, bom: bool, before: ContentHash) -> Result
     }
 }
 
+/// An edit of Lemma's with where its parts are in the text that is written.
+struct Recorded {
+    made: Made,
+    changes: Vec<AppliedChange>,
+}
+
 /// Write the text if the file still is what it was when `on_disk` was taken,
-/// put the edit of Lemma's that it holds on record, and keep both texts in the
-/// history.
+/// have the receipts of Lemma's edits in it say so, and keep both texts in the
+/// history. A receipt knows what is about to be written before it is, so whoever
+/// finds it after a crash can tell. Where that cannot be noted, nothing is written.
 fn write(
     state: &State,
     (text, bom): (&str, bool),
     on_disk: &mut OnDisk,
     revision: u64,
     mut by: Vec<Author>,
-    edit: Option<(String, Vec<AppliedChange>)>,
+    edits: &[Recorded],
 ) -> Result<ContentHash, FileError> {
     let (path, before, is_wanted) = (on_disk.path.clone(), on_disk.hash, on_disk.is_wanted);
     let save = || if is_wanted { write_anew(&path, text, bom, before) } else { files::save(&path, text, bom, before) };
@@ -1240,18 +1272,20 @@ fn write(
     if by.is_empty() {
         by.push(Author::You);
     }
-    let run = edit.as_ref().map(|(run, _)| run.clone());
+    let run = edits.first().map(|edit| edit.made.run.clone());
     let kept = Save { path: path.clone(), before, after, by, run };
     let written = state.save_kept(state.tracked().as_deref(), &kept, (text, bom), || {
-        let Some((run, changes)) = edit else { return save() };
-        let edit = Edit { run, standing: Standing::Writing, before, after, changes };
-        match state.save_edit(&edit, save) {
-            Ok(hash) => Ok(hash),
-            Err(EditError::File(error)) => Err(error),
-            // Without a record the text is saved all the same.
-            Err(EditError::State(_)) if files::load(&path).is_ok_and(|file| file.hash == after) => Ok(after),
-            Err(EditError::State(_)) => save(),
+        for Recorded { made, changes } in edits {
+            state.announce_text(&made.engine, &made.operation, (before, after), changes.clone()).map_err(|error| {
+                FileError::Io { path: path.clone(), source: io::Error::other(format!("Nothing can be noted: {error}")) }
+            })?;
         }
+        let hash = save()?;
+        for Recorded { made, .. } in edits {
+            // If this fails, the receipt still says enough to find out later.
+            let _ = state.complete_receipt(&made.engine, &made.operation);
+        }
+        Ok(hash)
     });
     // Windows also says that there is no file when it does not let this application write one.
     let is_there = |source: &io::Error| source.kind() == ErrorKind::NotFound && path.try_exists().unwrap_or_default();

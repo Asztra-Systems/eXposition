@@ -201,6 +201,26 @@ pub fn print_or_open(path: &Path) -> io::Result<bool> {
     std::process::Command::new("xdg-open").arg(path).spawn().map(|_| false)
 }
 
+/// Show a page of the web in the browser of this user. Only an address of the web is
+/// taken, and nothing that this computer would run.
+pub fn browse(address: &str) -> bool {
+    let is_web = ["https://", "http://"].iter().any(|start| address.starts_with(start));
+    let is_plain = address.len() < 2_000
+        && address
+            .chars()
+            .all(|one| !one.is_control() && !one.is_whitespace() && !matches!(one, '"' | '\\' | '<' | '>'));
+    if !is_web || !is_plain {
+        return false;
+    }
+    if fence::IS_ON {
+        return fence::open_elsewhere(Path::new(address)).is_ok();
+    }
+    #[cfg(windows)]
+    return handed_over(Path::new(address), "open").is_ok();
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(address).spawn().is_ok()
+}
+
 #[cfg(windows)]
 fn handed_over(path: &Path, verb: &str) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -248,6 +268,21 @@ fn own_documents() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_address_of_the_web_is_shown() {
+        for wrong in [
+            "file:///C:/Windows/notepad.exe",
+            "C:\\Windows\\notepad.exe",
+            "javascript:alert(1)",
+            "https://a b",
+            "https://a\"b",
+            "ms-settings:",
+            "",
+        ] {
+            assert!(!browse(wrong), "{wrong}");
+        }
+    }
 
     #[test]
     fn a_clock_may_show_another_day() {

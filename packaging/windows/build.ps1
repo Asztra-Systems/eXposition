@@ -1,7 +1,9 @@
-# Makes the portable folder of eXposition for Windows x64: its three programs with the licenses of everything in them.
-# Ordinary builds with Cargo use none of this.
+# Makes the portable folder of eXposition for Windows x64: its three programs with the licenses of everything in them, and
+# Lemma. Ordinary builds with Cargo use none of this.
 [CmdletBinding()]
 param(
+    # The Lemma that goes along, which is what packaging\windows\host.ps1 of Lemma has made. See lemma.ps1.
+    [Parameter(Mandatory)][string]$Lemma,
     # Where Cargo builds, and where the folder goes. Both can be anywhere.
     [string]$TargetDir = 'target',
     [string]$OutDir = 'target\portable',
@@ -83,10 +85,11 @@ try {
     $root = (Get-Location).ProviderPath
     $built = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $TargetDir))
     $out = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $OutDir))
-    # The desktop and Lemma are built together, and the program for Typst by itself, as the README says. In one go they
+    # The desktop and the runtime are built together, and the program for Typst by itself, as the README says. In one go they
     # could get features from each other.
-    $programs = [ordered]@{ 'exposition-app' = 'exposition.exe'; 'exposition-lemma' = 'lemma.exe'; 'exposition-typst' = 'exposition-typst.exe' }
+    $programs = [ordered]@{ 'exposition-app' = 'exposition.exe'; 'exposition-lemma' = 'exposition-runtime.exe'; 'exposition-typst' = 'exposition-typst.exe' }
 
+    $lemmas = (Resolve-Path -LiteralPath $Lemma).ProviderPath
     $commit = Invoke-Git rev-parse HEAD
     $isChanged = [bool](Invoke-Git status --porcelain)
     if ($Zip -and $isChanged) { throw 'No archive is made of changes that are not committed.' }
@@ -213,12 +216,16 @@ try {
     }
     $bytes = $null
 
+    # Lemma comes as it is, with its own notices and the list of its files.
+    $engine = & (Join-Path $PSScriptRoot 'lemma.ps1') -From $lemmas -Beside $portable
+
     $compiler = rustc -vV
     $names = Get-ChildItem -LiteralPath $portable -Recurse -File | ForEach-Object { $_.FullName.Substring($portable.Length + 1) } | Sort-Object
     Write-Text (Join-Path $portable 'MANIFEST.txt') @(
         "eXposition $version for Windows x64, a private test build, not signed"
         "Source: $commit$(if ($isChanged) { ', with changes that are not committed' })"
         "Built:  $(cargo --version), $($compiler[0]), $target"
+        "Lemma:  $($engine.Revision), $($engine.Variant), in tools/lemma, built by itself"
         ''
         'SHA-256, bytes, version of the program, file'
         foreach ($name in $names) {
@@ -227,13 +234,19 @@ try {
                 $(if ($programs.Values -contains $name) { $version } else { '-' }), $name.Replace('\', '/')
         }
     )
+    # What is in the folder of Lemma was compared with its own list.
     $expected = @($files.Keys) + 'licenses\Rust-crates.txt' | Sort-Object
-    if (Compare-Object $expected $names) { throw 'The folder does not hold exactly what is listed in build.ps1.' }
+    if (Compare-Object $expected @($names | Where-Object { $_ -notlike 'tools\lemma\*' })) { throw 'The folder does not hold exactly what is listed in build.ps1.' }
 
     # The first address is in an example of Typst's own help. Those of the authors of styles for citations are in the
     # styles, so in exposition-typst.exe as well. Their names are in the folder `licenses`.
     $styles = Join-Path (Split-Path ($crates | Where-Object name -EQ 'hayagriva').manifest_path) 'archive'
     $findings = & (Join-Path $PSScriptRoot 'scan.ps1') -Path $portable -Folder $root, $built, $sysroot -Known 'hello@typst.app' -KnownIn $styles
+    # Python names those who wrote it and the computer that it was built on, and that is not this one. Everything else may
+    # not be in the folder of Lemma either.
+    $isOfOthers = { $_.File -match '^(\(name\) )?tools\\lemma\\' -and $_.Kind -in 'mail address', 'mail address of an author', 'folder of a user' }
+    "$(@($findings | Where-Object $isOfOthers).Count) addresses and folders of others in tools\lemma are not shown." | Write-Host
+    $findings = $findings | Where-Object { -not (& $isOfOthers) }
     $findings | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
     if ($findings | Where-Object Result -EQ 'FAILS') { throw 'The folder names something of this computer. See above.' }
 

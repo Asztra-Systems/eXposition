@@ -19,6 +19,7 @@ use exposition_workspace::lean::session::{Asked, Asker, Completion, Message, Que
 use floem::context::PaintCx;
 use floem::kurbo::{Point, Rect, Size, Stroke};
 use floem::prelude::*;
+use floem::reactive::Trigger;
 use floem::ui_events::keyboard::Modifiers;
 use floem::ui_events::pointer::PointerButton;
 use floem::views::editor::Editor;
@@ -101,6 +102,8 @@ pub struct LeanView {
     file: Weak<LeanFile>,
     lean: Weak<Lean>,
     editor: RefCell<Option<Editor>>,
+    /// Whoever follows the editor hears here that there is another one.
+    is_shown: Trigger,
     pub caret: RwSignal<usize>,
     /// The corner of the pane in the window.
     origin: RwSignal<Point>,
@@ -137,6 +140,7 @@ impl LeanView {
             file,
             lean,
             editor: RefCell::default(),
+            is_shown: scope.create_trigger(),
             caret: scope.create_rw_signal(0),
             origin: scope.create_rw_signal(Point::ZERO),
             edit: RefCell::default(),
@@ -163,6 +167,24 @@ impl LeanView {
 
     pub fn left(&self) -> Left {
         self.place.left(self.caret.get_untracked())
+    }
+
+    /// What is selected, or the caret.
+    pub fn selected(&self) -> Range<usize> {
+        let caret = self.caret.get_untracked();
+        let region = |cursor: &Cursor| match &cursor.mode {
+            CursorMode::Insert(selection) => selection.last_inserted().map(|region| region.min()..region.max()),
+            _ => None,
+        };
+        self.editor().and_then(|editor| editor.cursor.with_untracked(region)).unwrap_or(caret..caret)
+    }
+
+    /// Follow the caret and what is selected.
+    pub fn moves(&self) {
+        self.is_shown.track();
+        if let Some(editor) = self.editor() {
+            editor.cursor.track();
+        }
     }
 
     /// Put the caret and the view where the file was left.
@@ -748,6 +770,7 @@ fn editor(file: &Rc<LeanFile>, shown: Memo<bool>, open_menu: OpenMenu) -> impl I
     let text = editor.editor().clone();
     text.cursor.set(insert(view.caret.get_untracked()));
     view.editor.replace(Some(text.clone()));
+    view.is_shown.notify();
     let (document, words) = (file.file.document(), view.words.clone());
     view.place.keep(text.clone(), &document, shown);
     let (carried, place) = (text.clone(), view.place.clone());

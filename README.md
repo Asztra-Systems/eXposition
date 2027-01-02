@@ -4,7 +4,7 @@ A desktop application for reading and writing mathematics with an assistant. The
 
 This is a from-scratch rewrite of eXposition in Rust with [Floem](https://github.com/lapce/floem) and Floem's editor.
 
-**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So are papers in Typst, whose pages follow every letter. So is help with writing: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. So are the papers you refer to: a citation leads to its PDF, where you highlight and write notes, and a paper is added to the bibliography by its DOI or arXiv number. Some of this needs TexLab or Tinymist, which you install yourself. So is Lean: goals you can look into, messages, suggestions, completions and definitions come from the language server of your own project, and a theorem of the paper can be linked to its proof in Lean. So is Lemma's runtime, a process of its own that finishes its work when the window is gone. What Lemma says is scripted, and the window says so: it knows three requests, and for one of them it asks Lean. No AI provider is connected, and no API key is needed.
+**Status: prototype.** Projects, files, editing, saving, typesetting with bibliographies, export, selecting on the page, jumping to the source and undo are real. So is the PDF reader, which also works alone, without LaTeX, Lean or Lemma. So is the version history, which keeps earlier states of the whole project and brings them back. So are papers in Typst, whose pages follow every letter. So is help with writing: suggestions for labels and citations, going to definitions, an outline, find and replace. So is finding mathematics: a look at where a link leads, the references to a theorem, and a formula wherever it is written. So are the papers you refer to: a citation leads to its PDF, where you highlight and write notes, and a paper is added to the bibliography by its DOI or arXiv number. Some of this needs TexLab or Tinymist, which you install yourself. So is Lean: goals you can look into, messages, suggestions, completions and definitions come from the language server of your own project, and a theorem of the paper can be linked to its proof in Lean. So is Lemma, the assistant: it answers about the passage you select and everything that passage depends on, also in other files and in what you have not saved yet, and it changes the paper if you let it. You connect it to a ChatGPT plan or to a key of OpenAI or Anthropic. Everything else works without it. It was tried with stand-ins for these services only, and not with the services themselves.
 
 - [What it does](docs/functionality.md)
 - [What works, what does not, and what is untested](docs/capabilities.md)
@@ -28,7 +28,7 @@ cargo build
 target\debug\exposition.exe
 ```
 
-The first build needs the internet, because Cargo fetches the libraries. It compiles Floem and takes a few minutes. Later builds take seconds. It makes two programs, `exposition.exe` and `lemma.exe`. Start only the first. It starts Lemma from the same folder when you send the first message.
+The first build needs the internet, because Cargo fetches the libraries. It compiles Floem and takes a few minutes. Later builds take seconds. It makes two programs, `exposition.exe` and `exposition-runtime.exe`. Start only the first. It starts the other one from the same folder when you ask Lemma something or open its settings.
 
 For papers in Typst, build a third one once:
 
@@ -37,6 +37,14 @@ cargo build -p exposition-typst
 ```
 
 It contains the compiler, so this takes some two minutes, and is needed again only when that program changes. `exposition.exe` looks for `exposition-typst.exe` in its own folder, or where `EXPOSITION_TYPST` says, and starts it with the first paper in Typst.
+
+Lemma itself is another project and comes as a folder that is ready to use. There is no download of this folder yet. Where you have it, put it beside the programs once:
+
+```powershell
+.\packaging\windows\lemma.ps1 -From C:\path\to\lemma-full -Beside target\debug
+```
+
+This copies it to `target\debug\tools\lemma` and compares every file with what eXposition knows of it. There are two of these folders: in `full` a ChatGPT plan can pay, in `key-only` only a key. No other Lemma is ever started, also not one that you have installed. Without the folder, the window says that Lemma is missing, and all else works. [More on this](packaging/windows/README.md#lemma)
 
 | To | Do this |
 |---|---|
@@ -48,17 +56,18 @@ It contains the compiler, so this takes some two minutes, and is needed again on
 | Read a PDF, with nothing else open | `target\debug\exposition.exe C:\path\to\article.pdf` |
 | Read a PDF beside your paper | Click it in the list of files, or press Ctrl+O and choose it from anywhere. Pull its tab to a side to have it beside your text |
 | Open a Lean file without a paper | `target\debug\exposition.exe C:\path\to\project\File.lean` |
-| Close the window and let Lemma finish | Close it with **×**. While Lemma runs without a window, its icon is in the notification area, often behind the **^** arrow. |
+| Ask Lemma something without a project | **Ask Lemma** on the first page |
+| Close the window and let Lemma finish | Close it with **×** and choose **Let it finish**. While it works without a window, an icon is in the notification area, often behind the **^** arrow. |
 | Come back | Start `exposition.exe` and press **Resume**, or right-click the icon and choose **Open eXposition** |
-| End both programs | **Quit eXposition** at the top right, Ctrl+Q, or the icon's menu |
+| End all of it | **Quit eXposition** at the top right, Ctrl+Q, or the icon's menu |
 
 Lemma also ends by itself one minute after it has nothing to do and no window is open. Quit before you run `cargo build` again, because Windows does not replace a program that is running.
 
-Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversation, the record of Lemma's edits, the earlier versions of your projects, text that could not be saved, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, your highlights and notes on PDFs with the links from citations to them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder. To remove only the earlier versions, of all projects, quit and delete `history.db` and the files whose names begin with it. To remove only the highlights, notes and links, of all projects, do the same with `references.db`. They are nowhere else, not even in the PDFs.
+Copies of the sample paper are in `%TEMP%\exposition-demo`. The conversations with Lemma and its keys, the record of its edits, the earlier versions of your projects, text that could not be saved, the typeset pages, the place where you left each PDF, the list of recent projects with what was open in them, your highlights and notes on PDFs with the links from citations to them, and your settings and layouts are in `%LOCALAPPDATA%\eXposition Native`. Set `EXPOSITION_STATE` to use another folder. To remove everything, quit and delete both folders. To go back to the usual look, layout and window only, quit and delete `preferences.json` in that folder. To remove only the earlier versions, of all projects, quit and delete `history.db` and the files whose names begin with it. To remove only the highlights, notes and links, of all projects, do the same with `references.db`. They are nowhere else, not even in the PDFs. Everything of Lemma is in the folder `lemma` there. Conversations can be deleted one by one in the window, and keys are removed in **Settings**.
 
-eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read. Typst runs no programs and reads nothing outside the project except packages and fonts.
+eXposition compiles the papers it opens, and Lean runs code from the projects whose files you open. Open only papers and projects you trust: both run with your permissions, although shell escape is switched off for LaTeX, and settings for latexmk in the folder of a paper are not read. Typst runs no programs and reads nothing outside the project except packages and fonts. What Lemma runs is cut off from your files and the network, and it changes files only in projects that you have said you trust.
 
-eXposition uses the internet for one thing: when you press **Look up** to add a paper, it sends the DOI or arXiv number to Crossref, DataCite or arXiv, and nothing else. This can be switched off in Settings, under **Research**.
+Apart from Lemma, eXposition uses the internet for one thing: when you press **Look up** to add a paper, it sends the DOI or arXiv number to Crossref, DataCite or arXiv, and nothing else. This can be switched off in Settings, under **Research**. Lemma sends your question, what you selected and what it reads for it to the provider that you chose, OpenAI or Anthropic. [What leaves your computer](docs/functionality.md#what-leaves-your-computer) has the rest.
 
 ## Write a paper of several files
 
@@ -124,19 +133,23 @@ In a LaTeX or Typst paper with a bibliography, and the PDF of something it cites
 
 The PDF stays as it is, to the byte. [What it does](docs/functionality.md#papers-you-refer-to) says what happens when it is replaced by another version.
 
-## Try the demo
+## Ask Lemma about a theorem
 
-Start with `--fresh-demo`.
+Connect it first: press **Ctrl+,**, go to **Lemma**, and choose **Continue with ChatGPT** or save a key. What you ask is charged to that plan or key.
 
-1. On page 2, drag across Theorem 4, choose **Is this true?** below the source and press Enter.
-2. Click **Hold edits** and send **Add the missing hypothesis and correct the proof.** Double-click the sentence above the theorem on the page to open its source, and type another sentence after it.
-3. Click **Release edits**. Both edits land on the shifted text.
-4. Press Ctrl+E. Lemma takes the place of the source. Double-click the theorem on the page: its source comes back, highlighted.
-5. Press Ctrl+Z: only the proof goes back. Click **Undo remaining changes**: only the statement goes back.
+1. Start with `--fresh-demo`. Drag across Theorem 4 on page 2, or select it in the source.
+2. Type **Is this correct?** below the source and press Enter. Lemma gets the theorem as it reads now and is told where its definitions are. Nothing is changed.
+3. Open a definition in another file, or further up, change it without saving, and ask **And with this definition?**
+4. Ask **Correct it.** The window asks whether you trust this project. Choose **Allow changes**. The change is listed below the answer. Click it to see it in the text.
+5. Type a sentence elsewhere, and press **Undo** in that list. Only Lemma's change goes.
+
+Words that a model writes differ each time. [What it does](docs/functionality.md#lemma) has the rest: limits, programs, figures, checks, helpers and public search.
+
+## Look around
 
 ### See a mathematical conversation
 
-This shows how longer answers will look. It is prepared, exists in development builds only, and asks nothing of Lemma.
+This shows how long answers look. It is prepared, exists in development builds only, and asks nothing of Lemma.
 
 ```
 target\debug\exposition.exe --conversation-demo
@@ -186,41 +199,19 @@ Put a paper in the folder of a Lake project, or open a paper that is there, and 
 5. Click any part of a goal to see its type and where it is defined. Ctrl+Shift+P keeps a goal in view while you work elsewhere.
 6. Where Lean says **Try this**, press Ctrl+. in that line and take what it suggests with Enter. One Ctrl+Z takes it back.
 7. In the paper, right-click a labelled theorem, choose **Link Lean proof…** and then the declaration. Ctrl+Shift+L goes there and back. The link follows the theorem when you move it and its number changes.
-8. Ask Lemma **What is the goal in NAME?** with the name of a theorem in the project that is proved by tactics. The answer shows the goal before the last step of that proof. Your caret, your files and InfoView stay as they are.
+8. Ask Lemma about the goal at the caret. While the server runs, it can read the goal and Lean's messages. Your caret, your files and InfoView stay as they are.
 
 ### Lose the window
 
-In PowerShell, from this folder:
-
-```powershell
-$app = Start-Process target\debug\exposition.exe --fresh-demo -PassThru
-```
-
-Type a sentence above Theorem 4 and wait for **Saved** at the bottom. Then make Lemma wait right after it accepts the next request (development builds only):
-
-```powershell
-$hold = "$env:LOCALAPPDATA\eXposition Native\hold-accepted"
-New-Item $hold | Out-Null
-```
-
-Select the theorem and send **Add the missing hypothesis and correct the proof.** The response stays at **Waiting for Lemma to confirm the request…** Now end the window as a crash would, let Lemma go on, and open the paper again a few seconds later:
-
-```powershell
-Stop-Process $app -Force
-Remove-Item $hold
-Start-Sleep 5
-Start-Process target\debug\exposition.exe --demo
-```
-
-The paper is corrected and typeset, your sentence is in it, and the response offers **Undo changes**.
+Ask Lemma for something long and end `exposition.exe` in the Task Manager while it works. Start it again and open the paper: the question is in its conversation, paused, with **Go on**. If it was changing the paper at that moment, the file is compared with what was written down, and the change is there once or not at all.
 
 ## Develop
 
 | Crate | Contents |
 |---|---|
-| `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, and the views for Lean. Builds `exposition.exe`. |
-| `exposition-lemma` | Lemma's runtime: the scripted turn, its record and the tray icon. Builds `lemma.exe`. |
-| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
+| `exposition-app` | The window, the projects and their files, the PDF reader, the live documents, autosave, the views for Lean, and the conversation with Lemma: what it is told, and every change that it makes. Builds `exposition.exe`. |
+| `exposition-lemma` | The process between the window and Lemma: it starts Lemma, passes on what it says, outlives the window, and owns the tray icon. It knows no provider and no prompt. Builds `exposition-runtime.exe`. Lemma itself is not in this repository. |
+| `exposition-workspace` | What both need: files, folders and what may be done with them, revisions and proposed edits, the shared record, highlights and notes, bibliographies and the questions to Crossref, DataCite and arXiv, LaTeX builds, the mapping between pages and source, the messages between the two, which Lemma may be started, what it may be told of a paper and the record of its changes, and the clients of `exposition-typst`, TexLab, Tinymist and Lean's language server, which only the window uses. No interface code. |
 | `xvc-base`, from [XVC Core](https://github.com/Asztra-Systems/XVC-Core) | What this program shares with Xvibecode and needs no window: a file is replaced whole, and never by a program that has not seen what is in it. What is deleted can be restored from the Recycle Bin, or it stays. Compilers and language servers end with the program that started them. |
 | `xvc-core`, also there | What both windows have in common, on Floem: how the window starts and which way to the graphics card it takes, its edges and its three buttons, the colours, the font and the icons that both draw, buttons, menus and the grips between parts, and the tabs with their places beside each other. It knows nothing of papers. |
 | `exposition-typst` | The Typst compiler as a program of its own. It gets the texts and returns pages, where each letter on them comes from, and what is wrong. Builds `exposition-typst.exe`. The others do not depend on it, so its 300 crates are not built or linked with them. |
@@ -240,15 +231,22 @@ $env:EXPOSITION_LEAN_PROJECT = "C:\path\to\project"
 cargo test -p exposition-workspace --test lean
 ```
 
+The tests of the runtime use a small stand-in for Lemma, `examples/stand_in.rs`. One test uses the real one. It needs no account, no network and no model, and runs only when it is asked for:
+
+```powershell
+$env:EXPOSITION_TEST_PACKAGE = "C:\path\to\folder"   # with exposition-runtime.exe and tools\lemma
+cargo test -p exposition-lemma --test packaged -- --ignored
+```
+
 The `automation` feature of `exposition-app` serves the window to a local driver on a loopback port, for development only. It is off by default. Turning it on or off rebuilds Floem, which takes about a minute.
 
-Tests never use your own `%LOCALAPPDATA%\eXposition Native`. A desktop built with `automation` does not start unless `EXPOSITION_STATE` names a folder, and neither does `lemma.exe`, which gets the folder from the desktop. Only the normal desktop falls back to yours.
+Tests never use your own `%LOCALAPPDATA%\eXposition Native`. A desktop built with `automation` does not start unless `EXPOSITION_STATE` names a folder, and neither does `exposition-runtime.exe`, which gets the folder from the desktop. Only the normal desktop falls back to yours.
 
-Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. The `lemma.exe` that is built with it asks for the same folder, which it gets from the desktop. Everything in `cargo test` works in folders that it makes among the temporary files, and is kept there in the same way.
+Tests also keep to a folder that may be thrown away. A desktop built with `automation` does not start unless `EXPOSITION_TEST_ROOT` names one, and writes, moves and deletes nothing outside it. It has a Documents folder and a recycle bin of its own there. The `exposition-runtime.exe` that is built with it asks for the same folder, which it gets from the desktop. Everything in `cargo test` works in folders that it makes among the temporary files, and is kept there in the same way.
 
-`cargo test` leaves such an `exposition.exe` and `lemma.exe` in `target\debug`. Run `cargo build` before you start the window again.
+`cargo test` leaves such an `exposition.exe` and `exposition-runtime.exe` in `target\debug`. Run `cargo build` before you start the window again.
 
-To make a folder with the three programs and all licenses, for private tests, see [packaging](packaging/windows/README.md).
+To make a folder with the three programs, Lemma and all licenses, for private tests, see [packaging](packaging/windows/README.md).
 
 ## Copyright and licenses
 

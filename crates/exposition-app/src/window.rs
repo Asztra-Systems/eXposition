@@ -14,7 +14,7 @@ use crate::shell::{Region, Shell};
 use crate::tabs::Tabs;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{icon, icon_button, icon_of, notice, press_button, spacer, text, with_live_tip};
-use crate::{explorer, frame, infoview, lemma, manuscript, menu, motion, over, past_view, settings, start};
+use crate::{explorer, frame, history, infoview, lemma, manuscript, menu, motion, over, past_view, settings, start};
 
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
     shell.say_what_was_damaged();
@@ -191,7 +191,6 @@ fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
 
 /// The tabs, InfoView and Lemma.
 fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
-    let session = shell.session;
     let source = {
         let (shown, in_settings) = (shell.clone(), shell.panes.settings);
         let message = {
@@ -284,12 +283,9 @@ fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
         rows.style(move |s| s.apply_if(!shown.lemma_shows() || !shown.tabs_show(), |s| s.hide()))
     };
     let lemma = {
-        let (shell, own) = (shell.clone(), shell.clone());
+        let shell = shell.clone();
         let edge = edge(&shell, Region::Lemma);
-        let conversations = Stack::new()
-            .keyed_children(move || session.get(), |session| session.number, move |session| lemma::view(&own, session))
-            .style(|s| s.size_full().min_width(0.0).min_height(0.0));
-        region(&shell, Region::Lemma, conversations).style(move |s| {
+        region(&shell, Region::Lemma, lemma::view(&shell)).style(move |s| {
             let s = s.sheet(theme::conversation()).border_color(edge()).width_full();
             let s = s.apply_if(!shell.lemma_shows(), |s| s.hide());
             if shell.tabs_show() {
@@ -336,8 +332,7 @@ fn settings_pane(shell: &Rc<Shell>) -> impl IntoView + use<> {
 }
 
 fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
-    let [state, saved, format, open, lean, pages, missing, working, dock, silent] =
-        std::array::from_fn(|_| shell.clone());
+    let [state, saved, format, open, lean, pages, missing, silent] = std::array::from_fn(|_| shell.clone());
     let slow = {
         let shell = shell.clone();
         manuscript::runs_long(move || Some(shell.session()?.paper.building))
@@ -450,17 +445,7 @@ fn status_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                 if missing.pages_show() { String::new() } else { "Show the manuscript (Ctrl+M)".into() }
             },
         );
-    let is_working = move || {
-        let session = working.session().filter(|_| !working.lemma_shows());
-        session.is_some_and(|session| session.conversation.busy.get())
-    };
-    let lemma = press_button()
-        .children((icon(icon::BOT, 14.0, theme::accent_text), Label::new("Lemma is working")))
-        .on_click(move |_| dock.toggle_dock())
-        .style(move |s| {
-            let s = s.gap(4.0).items_center().border_radius(4.0).medium().color(theme::accent_text()).focus_ring();
-            s.apply_if(!is_working(), |s| s.hide())
-        });
+    let lemma = history::working(shell);
     let (trouble, starts) = (shell.trouble, shell.clone());
     let trouble = text(move || trouble.get().unwrap_or_default()).style(move |s| {
         let is_said = trouble.with(Option::is_none) || silent.shows(Region::Files) || starts.is_start();

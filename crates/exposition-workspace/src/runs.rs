@@ -399,6 +399,7 @@ mod tests {
                 after: "true claim".into(),
                 range: 2..12,
                 state: ChangeState::Applied,
+                near: None,
             };
             Edit {
                 run: self.run.id.clone(),

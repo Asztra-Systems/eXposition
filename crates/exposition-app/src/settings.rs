@@ -1,11 +1,13 @@
-//! Settings: how the window looks, and whether papers may be looked up. They lie over the tabs, so that what is
+//! Settings: how the window looks, whether papers may be looked up, and Lemma. They lie over the tabs, so that what is
 //! being read stays beside them.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use floem::ViewId;
 use floem::prelude::*;
 
+use crate::connect;
 use crate::restoring::checkbox;
 use crate::shell::Shell;
 use crate::theme::{self, Appearance, CODE_SIZE, CODE_SIZES, StyleExt};
@@ -58,6 +60,8 @@ pub fn view(shell: &Rc<Shell>) -> (impl IntoView + use<>, ViewId) {
         "Look up papers by DOI or arXiv number",
         "Only when you ask for one. The number goes to Crossref, DataCite or arXiv, and nothing else does.",
     );
+    let lemma = connect::view(shell).into_any();
+    let (place, to_lemma) = (lemma.id(), shell.panes.to_lemma_settings);
     let content = Stack::vertical()
         .children((
             Label::new("Appearance").style(|s| s.semibold().font_size(17.0)),
@@ -83,9 +87,15 @@ pub fn view(shell: &Rc<Shell>) -> (impl IntoView + use<>, ViewId) {
             Stack::horizontal().children((restore, spacer())).style(|s| s.width_full()),
             Label::new("Research").style(|s| s.semibold().font_size(17.0).padding_top(6.0)),
             lookups,
+            lemma,
         ))
         .style(|s| s.width_full().max_width(COLUMN).gap(26.0).padding_horiz(24.0).padding_vert(22.0));
-    let view = quiet_scroll(Scroll::new(content))
+    let is_first = Cell::new(true);
+    let scroll = Scroll::new(content).scroll_to_view(move || {
+        to_lemma.track();
+        (!is_first.replace(false)).then_some(place)
+    });
+    let view = quiet_scroll(scroll)
         .style(move |s| s.size_full().background(theme::surface()).apply_if(!shown.get(), |s| s.hide()));
     (view, first)
 }

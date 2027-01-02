@@ -23,6 +23,7 @@ use floem::reactive::ReadSignal;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use xvc_core::Side;
 
+use crate::assistant::Assistant;
 use crate::explorer::Tree;
 use crate::file::OpenFile;
 use crate::finder::Finder;
@@ -114,6 +115,8 @@ pub struct Shell {
     pub over: RwSignal<Option<Over>>,
     pub stops_over: Stops,
     pub quitting: RwSignal<bool>,
+    /// Lemma, with its conversations.
+    pub assistant: Rc<Assistant>,
     /// What the researcher gave up, until it goes.
     given_up: RefCell<closing::Losses>,
 
@@ -134,6 +137,7 @@ impl Shell {
         let preferences = Rc::new(preferences);
         let lookups = scope.create_rw_signal(preferences.lookups());
         let desk = Desk { views: Rc::new(Views::in_folder(state.folder())), stage: scope.create_rw_signal(None) };
+        let assistant = Assistant::new(state.clone(), scope, preferences.clone());
         let sources = Sources::new(state.clone(), scope, panes);
         let lean = Lean::new(state.clone(), scope, panes, trouble);
         let shell = Rc::new(Self {
@@ -176,6 +180,7 @@ impl Shell {
             scope,
             state,
             quitting: scope.create_rw_signal(false),
+            assistant,
             given_up: RefCell::default(),
             panes,
             arrangement: ShownArrangement::new(scope, preferences.clone(), panes.layout),
@@ -189,7 +194,48 @@ impl Shell {
         shell.record_changes();
         shell.begin_tracking();
         shell.load_recents();
+        shell.join_lemma();
         shell
+    }
+
+    /// Have Lemma know this window: which project is open, and what is selected.
+    fn join_lemma(self: &Rc<Self>) {
+        self.assistant.join(self);
+        self.assistant.follow_selection(self);
+        let (shell, folder) = (Rc::downgrade(self), self.sources.folder);
+        self.scope.create_effect(move |_| {
+            let folder = folder.get();
+            if let Some(shell) = shell.upgrade() {
+                Effect::untrack(|| shell.assistant.show_project(folder.as_deref()));
+            }
+        });
+        let (shell, session) = (Rc::downgrade(self), self.session);
+        self.scope.create_effect(move |_| {
+            // The tray names it.
+            let paper = session.get().map(|session| session.paper.path());
+            if let Some(shell) = shell.upgrade() {
+                shell.assistant.engines.link.show(paper);
+            }
+        });
+        // What Lemma has changed is followed in every file that is open.
+        let (shell, sources) = (Rc::downgrade(self), self.sources.list);
+        self.scope.create_effect(move |known: Option<Vec<u64>>| {
+            let all = sources.get();
+            let known = known.unwrap_or_default();
+            if let Some(shell) = shell.upgrade() {
+                for source in all.iter().filter(|source| !known.contains(&source.file.number)) {
+                    Effect::untrack(|| shell.assistant.follow_in(&source.file));
+                }
+            }
+            all.iter().map(|source| source.file.number).collect()
+        });
+        let (shell, asked) = (Rc::downgrade(self), self.assistant.quit_asked);
+        self.scope.create_effect(move |before: Option<()>| {
+            asked.track();
+            if let (Some(()), Some(shell)) = (before, shell.upgrade()) {
+                Effect::untrack(|| shell.quit());
+            }
+        });
     }
 
     /// Whatever is open by now has taken what it could from the small files of
@@ -302,11 +348,9 @@ impl Shell {
         }
     }
 
-    /// Show Lemma below the tabs, or hide the conversation wherever it is.
+    /// Show Lemma below the tabs, or hide the conversation wherever it is. It needs no
+    /// paper.
     pub fn toggle_dock(self: &Rc<Self>) {
-        if self.session.with_untracked(Option::is_none) {
-            return;
-        }
         let shows = Effect::untrack(|| self.lemma_shows());
         Effect::batch(|| {
             self.panes.revealed.set(false);
@@ -320,9 +364,6 @@ impl Shell {
 
     /// Give Lemma the place of the tabs, or go back to them as they were.
     pub fn toggle_lemma_expanded(self: &Rc<Self>) {
-        if self.session.with_untracked(Option::is_none) {
-            return;
-        }
         let expand = !Effect::untrack(|| self.panes.is_lemma_expanded());
         Effect::batch(|| {
             self.panes.settings.set(false);
@@ -330,6 +371,15 @@ impl Shell {
             self.panes.layout.update(|layout| layout.expanded = expand);
         });
         self.focus(if expand { Region::Lemma } else { Region::Tabs });
+    }
+
+    /// Have the conversation in view, with the keyboard.
+    pub fn show_lemma(self: &Rc<Self>) {
+        if Effect::untrack(|| self.lemma_shows()) {
+            self.focus(Region::Lemma);
+        } else {
+            self.toggle_dock();
+        }
     }
 
     pub fn toggle_info(self: &Rc<Self>) {
@@ -369,6 +419,14 @@ impl Shell {
         }
     }
 
+    /// Show what Settings say about Lemma. What is written to it stays as it is.
+    pub fn show_lemma_settings(self: &Rc<Self>) {
+        if !self.panes.settings.get_untracked() {
+            self.toggle_settings();
+        }
+        self.panes.to_lemma_settings.notify();
+    }
+
     /// Open the View menu below its button, or close it.
     pub fn toggle_menu(self: &Rc<Self>) {
         if self.close_menu() {
@@ -382,16 +440,14 @@ impl Shell {
             }
             if self.has_paper() {
                 menu = menu.choice("Manuscript", "Ctrl+M", layout.pages, Self::toggle_pages);
-                menu = menu.choice("Lemma", "Ctrl+J", self.lemma_shows(), Self::toggle_dock);
             }
+            menu = menu.choice("Lemma", "Ctrl+J", self.lemma_shows(), Self::toggle_dock);
             if self.sees_lean() && self.tabs_show() {
                 menu = menu.choice("InfoView", "Ctrl+I", layout.info, Self::toggle_info);
             }
             menu = menu.rule();
-            if self.has_paper() {
-                let is_expanded = self.panes.is_lemma_expanded();
-                menu = menu.choice("Expand Lemma", "Ctrl+E", is_expanded, Self::toggle_lemma_expanded);
-            }
+            let is_expanded = self.panes.is_lemma_expanded();
+            menu = menu.choice("Expand Lemma", "Ctrl+E", is_expanded, Self::toggle_lemma_expanded);
             menu = menu.choice("Reset Layout", "", false, Self::reset_layout);
             if self.sources.folder.with(Option::is_some) {
                 menu = menu.rule().choice("History", "Ctrl+Shift+H", false, Self::open_history);
@@ -457,11 +513,7 @@ impl Shell {
                     document.focus();
                 }
             }
-            Region::Lemma => {
-                if let Some(session) = self.session() {
-                    session.conversation.focus_composer();
-                }
-            }
+            Region::Lemma => self.assistant.thread().focus_composer(),
             Region::Pages => {
                 if let Some(session) = self.session() {
                     session.viewer.reader.focus();
@@ -891,17 +943,23 @@ impl Shell {
         self.vanished.with(Option::is_some) && self.has_front()
     }
 
-    /// Nothing at all is open, so there is something to begin with.
-    pub fn is_start(&self) -> bool {
+    /// Nothing at all is open.
+    pub fn is_empty(&self) -> bool {
         self.sources.folder.with(Option::is_none) && !self.has_front() && !self.panes.settings.get()
     }
 
+    /// There is something to begin with, and nothing else to see.
+    pub fn is_start(&self) -> bool {
+        self.is_empty() && !self.lemma_shows()
+    }
+
     pub fn tabs_show(&self) -> bool {
-        self.panes.tabs_show()
+        // A conversation about nothing that is open has all the room.
+        self.panes.tabs_show() && !(self.is_empty() && self.lemma_shows())
     }
 
     pub fn lemma_shows(&self) -> bool {
-        self.has_paper() && (self.panes.is_lemma_expanded() || self.panes.layout.with(|layout| layout.dock))
+        self.panes.is_lemma_expanded() || self.panes.layout.with(|layout| layout.dock)
     }
 
     pub fn pages_show(&self) -> bool {

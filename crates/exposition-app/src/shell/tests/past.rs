@@ -250,7 +250,7 @@ fn a_file_with_other_line_endings_is_opened_anew() {
     desk.until("the project was gone through", |desk| !desk.versions().is_empty());
     let first = desk.versions().remove(0);
     let shell = desk.test.shell.clone();
-    desk.test.session().conversation.set_draft("Is it right?");
+    desk.test.shell.assistant.thread().set_draft("Is it right?");
     // Another program changed all the lines of the main document.
     fs::write(desk.at("Book/main.tex"), MAIN.replace("open/proof", "open/proof.tex")).unwrap();
     shell.look_again();

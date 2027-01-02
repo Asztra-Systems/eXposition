@@ -388,7 +388,7 @@ fn a_click_on_a_folder_gives_its_keys_to_the_list() {
 }
 
 #[test]
-fn leaving_a_project_asks_about_a_draft_and_takes_nothing_along() {
+fn leaving_a_project_leaves_a_draft_with_it() {
     let mut desk = desk();
     let (one, two) = (desk.book("One"), desk.book("Two"));
     desk.open(&one);
@@ -397,19 +397,14 @@ fn leaving_a_project_asks_about_a_draft_and_takes_nothing_along() {
     desk.test.type_in("a question");
     desk.open(&two);
     let shell = desk.test.shell.clone();
-    assert!(shell.over.with_untracked(Option::is_some));
-    // Nothing else hears the keys meanwhile, and Escape stays.
-    desk.test.control("m");
-    desk.test.press(NamedKey::Escape);
-    assert_eq!(shell.sources.folder.get_untracked(), Some(one.clone()));
-    assert_eq!(desk.test.draft(), "a question");
-    assert!(shell.panes.layout.get_untracked().pages);
-    desk.open(&two);
-    desk.test.press(NamedKey::Tab);
-    desk.test.press(NamedKey::Enter);
+    assert!(shell.over.with_untracked(Option::is_none), "nothing is lost");
     assert_eq!(shell.sources.folder.get_untracked(), Some(two.clone()));
     assert_eq!((desk.test.draft(), desk.test.session().paper.path()), (String::new(), two.join("main.tex")));
     assert_eq!(desk.tabs(), ["main.tex"]);
+    desk.open(&one);
+    assert_eq!(desk.test.draft(), "a question");
+    desk.open(&two);
+    assert_eq!(desk.test.draft(), "");
     let folders: Vec<_> = shell.recents.get_untracked().iter().map(|one| one.folder.clone()).collect();
     assert_eq!(folders, [two, one]);
 }
@@ -563,7 +558,7 @@ fn a_new_paper_has_a_folder_of_its_own() {
         desk.test.press(NamedKey::Escape);
         assert_eq!(shell.sources.folder.get_untracked(), Some(papers.join("Second")));
     }
-    // A draft is asked about once.
+    // A draft stays with the project that it is about, so nothing is asked.
     desk.test.focus(Region::Lemma);
     desk.test.control("j");
     desk.test.type_in("a question");
@@ -571,9 +566,7 @@ fn a_new_paper_has_a_folder_of_its_own() {
     desk.test.settle();
     desk.test.type_in("Third");
     desk.test.press(NamedKey::Enter);
-    assert!(!papers.join("Third").exists());
-    desk.test.press(NamedKey::Tab);
-    desk.test.press(NamedKey::Enter);
+    assert_eq!(desk.test.draft(), "");
     assert_eq!(shell.sources.folder.get_untracked(), Some(papers.join("Third")));
     assert!(shell.over.with_untracked(Option::is_none));
 }

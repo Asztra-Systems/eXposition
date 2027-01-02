@@ -14,16 +14,13 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use exposition_workspace::files;
 use exposition_workspace::lean::edits::{Change, Refused};
-use exposition_workspace::lean::inspection::{self, Inspection, Step};
 use exposition_workspace::lean::positions::Lines;
 use exposition_workspace::lean::project;
 use exposition_workspace::lean::rpc::Handle;
 use exposition_workspace::lean::session::{Asked, Asker, Message, News, Place, Query, Reply, Session, Severity};
 use exposition_workspace::lean::tokens::{self, Token, Unfinished};
-use exposition_workspace::rehearsal::{Hold, trace};
-use exposition_workspace::runs;
+use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::State;
 use floem::kurbo::Size;
 use floem::prelude::*;
@@ -39,8 +36,7 @@ use crate::sources::OnReport;
 /// How long a server gets to end by itself.
 const GOODBYE: Duration = Duration::from_millis(1500);
 const LAST_GOODBYE: Duration = Duration::from_millis(250);
-/// How long the file that Lemma asked about last stays with the server, for a
-/// further question, and the server of a project whose last tab was closed.
+/// How long the server of a project whose last tab was closed goes on.
 const VISIT: Duration = Duration::from_secs(60);
 /// Lean forgets what it holds for us after half a minute without a word.
 const KEEPING: Duration = Duration::from_secs(10);
@@ -70,8 +66,6 @@ pub struct Workspace {
     number: Cell<u64>,
     /// Lives as long as the session that is listened to.
     listening: Cell<Option<Scope>>,
-    /// Files that are with the server for Lemma alone, and since when.
-    visits: RefCell<HashMap<PathBuf, Instant>>,
     /// This server gives its goals as text only.
     is_plain: Cell<bool>,
     /// Whether something is being kept alive at the server.
@@ -119,12 +113,6 @@ impl Workspace {
 
     pub fn forget(&self, by: &Asker) {
         self.session(|session| session.forget(by));
-    }
-
-    /// Take a file back from the server that was there for Lemma alone.
-    fn end_visit(&self, path: &Path) {
-        self.visits.borrow_mut().remove(path);
-        self.session(|session| session.close(path));
     }
 }
 
@@ -254,15 +242,6 @@ pub struct Spot {
     offset: usize,
 }
 
-type Deliver = Box<dyn FnOnce(Result<runs::Inspection, String>)>;
-
-/// A question of Lemma's that has no answer yet.
-struct Lookup {
-    question: Inspection,
-    workspace: Rc<Workspace>,
-    deliver: Deliver,
-}
-
 pub struct Lean {
     state: Arc<State>,
     scope: Scope,
@@ -274,7 +253,6 @@ pub struct Lean {
     pub card: Rc<Inspector>,
     /// Where definitions were followed from, the last on top.
     pub trail: RwSignal<Vec<Spot>>,
-    lookups: RefCell<Vec<Lookup>>,
     pub trouble: RwSignal<Option<String>>,
     /// Counts what was asked for and what was done since, in all of the window.
     pub asking: Cell<u64>,
@@ -294,7 +272,6 @@ impl Lean {
             info: InfoView::new(scope, panes.layout),
             card: Rc::new(Inspector::new(scope)),
             trail: scope.create_rw_signal(Vec::new()),
-            lookups: RefCell::default(),
             trouble,
             asking: Cell::default(),
             window: scope.create_rw_signal(Size::new(1440.0, 900.0)),
@@ -428,7 +405,6 @@ impl Lean {
 
     /// Have the server of a file know that it is open.
     pub fn introduce(self: &Rc<Self>, lean: &Rc<LeanFile>) {
-        lean.workspace.visits.borrow_mut().remove(&lean.file.path());
         match lean.workspace.status.get_untracked() {
             Status::Off => self.start(&lean.workspace),
             _ => hand_over(lean),
@@ -531,6 +507,42 @@ impl Lean {
         self.wait_for(&file.workspace, id, then);
     }
 
+    /// A file that Lean has read and watches, which it can be asked about right away.
+    pub fn running(&self, path: &Path) -> Option<Rc<LeanFile>> {
+        let file = self.tab(path)?;
+        let is_running = file.workspace.status.get_untracked() == Status::Running;
+        (is_running && !file.is_foreign()).then_some(file)
+    }
+
+    /// What its work on a file is called for Lemma, as long as it goes on. A server that
+    /// was started again has another name.
+    pub fn session_of(&self, path: &Path) -> Option<String> {
+        let file = self.running(path)?;
+        let process = file.workspace.session(|session| session.process())?;
+        Some(format!("lean-{process}-{}", file.workspace.number.get()))
+    }
+
+    /// Ask for the goals of a place for Lemma. `then` gets nothing if the text has changed
+    /// before there was an answer, and no goals where there is no proof.
+    pub fn ask_for_lemma(
+        self: &Rc<Self>,
+        file: &Rc<LeanFile>,
+        operation: String,
+        offset: usize,
+        then: impl FnOnce(&Rc<Self>, Option<Vec<String>>) + 'static,
+    ) {
+        let id = file.workspace.ask(Query::Goals, Asker::Lemma(operation), &file.file.path(), offset);
+        self.wait_for(&file.workspace, id, move |lean, reply| {
+            then(
+                lean,
+                match reply {
+                    Some(Reply::Goals(goals)) => Some(goals.unwrap_or_default()),
+                    _ => None,
+                },
+            );
+        });
+    }
+
     /// Look for a declaration in all that Lean knows of a project.
     pub fn find(
         self: &Rc<Self>,
@@ -580,7 +592,6 @@ impl Lean {
             session: RefCell::default(),
             number: Cell::new(0),
             listening: Cell::new(None),
-            visits: RefCell::default(),
             is_plain: Cell::default(),
             is_keeping: Cell::default(),
             waiting: RefCell::default(),
@@ -639,8 +650,6 @@ impl Lean {
         self.files.with_untracked(|files| {
             files.iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)).for_each(hand_over);
         });
-        let waiting: Vec<_> = self.runs_of(workspace);
-        waiting.iter().for_each(|run| self.look_up(run));
         self.hear(workspace, number);
     }
 
@@ -648,15 +657,11 @@ impl Lean {
     fn fail(self: &Rc<Self>, workspace: &Rc<Workspace>, reason: String) {
         trace("lean unavailable", &reason);
         workspace.session.take();
-        workspace.visits.borrow_mut().clear();
-        workspace.status.set(Status::Unavailable(reason.clone()));
+        workspace.status.set(Status::Unavailable(reason));
         for file in self.files.get_untracked().iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)) {
             file.refresh();
         }
         workspace.give_up_waiting(self);
-        for run in self.runs_of(workspace) {
-            self.deliver(&run, Err(format!("Lean is not available: {reason}")));
-        }
     }
 
     /// End the server and start another, with the text as it is now.
@@ -665,9 +670,6 @@ impl Lean {
             return;
         }
         trace("lean restart", &workspace.root.display().to_string());
-        for run in self.runs_of(workspace) {
-            self.deliver(&run, Err("Lean was restarted before it could answer. Ask again.".into()));
-        }
         end(workspace.session.take());
         workspace.give_up_waiting(self);
         for file in self.files.get_untracked().iter().filter(|file| Rc::ptr_eq(&file.workspace, workspace)) {
@@ -680,10 +682,7 @@ impl Lean {
     /// here, and the next file or question starts it again in a second or two.
     fn end_unused(&self, workspace: &Rc<Workspace>) {
         let is_open = |file: &Rc<LeanFile>| Rc::ptr_eq(&file.workspace, workspace);
-        let is_used = self.files.with_untracked(|files| files.iter().any(is_open))
-            || !workspace.visits.borrow().is_empty()
-            || !self.runs_of(workspace).is_empty();
-        if is_used || workspace.session.borrow().is_none() {
+        if self.files.with_untracked(|files| files.iter().any(is_open)) || workspace.session.borrow().is_none() {
             return;
         }
         trace("lean unused", &workspace.root.display().to_string());
@@ -749,7 +748,7 @@ impl Lean {
         match &asked.by {
             Asker::InfoView | Asker::Pin => infoview::answered(self, &asked, reply),
             Asker::Card => self.card.answered(self, &asked, reply),
-            Asker::Window => {
+            Asker::Window | Asker::Lemma(_) => {
                 let then = workspace.waiting.borrow_mut().remove(&asked.id);
                 if let Some(then) = then {
                     then(self, reply);
@@ -765,168 +764,8 @@ impl Lean {
                     file.view.answered(&asked, reply);
                 }
             }
-            Asker::Lemma(run) => match reply {
-                Some(reply) => self.looked_up(workspace, run.clone(), asked, reply),
-                None => self.look_up(run),
-            },
             Asker::Session => {}
         }
-    }
-
-    // Lemma's questions
-
-    /// Look up the goal at the last step of a proof, wherever in the project
-    /// it is. Nothing that the researcher sees changes by this.
-    pub fn inspect(
-        self: &Rc<Self>,
-        run: &str,
-        name: &str,
-        paper: &Path,
-        deliver: impl FnOnce(Result<runs::Inspection, String>) + 'static,
-    ) {
-        let seen = Effect::untrack(|| self.seen_file()).map(|file| file.workspace.clone());
-        // The project in use, or else the one that the paper is in.
-        let used = seen.or_else(|| self.files.with_untracked(|files| Some(files.last()?.workspace.clone())));
-        let around = || project::root_of(paper).map(|root| self.workspace(&root, Status::Off));
-        let Some(workspace) = used.or_else(around) else {
-            return deliver(Err("This paper is not in a Lean project, so there is no proof to look into.".into()));
-        };
-        if let Status::Unavailable(reason) = workspace.status.get_untracked() {
-            return deliver(Err(format!("Lean is not available: {reason}")));
-        }
-        let live = self.files.with_untracked(|files| {
-            let own = files.iter().filter(|file| Rc::ptr_eq(&file.workspace, &workspace) && !file.is_foreign());
-            own.map(|file| (file.file.path(), file.file.text())).collect::<Vec<_>>()
-        });
-        let found = {
-            let (lean, workspace, run, name) = (self.clone(), workspace.clone(), run.to_owned(), name.to_owned());
-            self.scope.create_sender(move |found: Result<PathBuf, String>| {
-                let path = match found {
-                    Ok(path) => path,
-                    Err(reason) => return deliver(Err(reason)),
-                };
-                // The server may have failed during the search.
-                if let Status::Unavailable(reason) = workspace.status.get_untracked() {
-                    return deliver(Err(format!("Lean is not available: {reason}")));
-                }
-                let question = Inspection::new(&run, &name, &path, &workspace.root);
-                let lookup = Lookup { question, workspace: workspace.clone(), deliver: Box::new(deliver) };
-                lean.lookups.borrow_mut().push(lookup);
-                match workspace.status.get_untracked() {
-                    Status::Off => lean.start(&workspace),
-                    _ => lean.look_up(&run),
-                }
-            })
-        };
-        let (root, name) = (workspace.root.clone(), name.to_owned());
-        thread::spawn(move || found(inspection::search(&root, &name, &live)));
-    }
-
-    /// Lemma does not wait for this any more.
-    pub fn give_up(&self, run: &str) {
-        let given_up = self.take(run);
-        if let Some(lookup) = given_up {
-            lookup.workspace.forget(&Asker::Lemma(run.to_owned()));
-        }
-    }
-
-    fn take(&self, run: &str) -> Option<Lookup> {
-        let mut lookups = self.lookups.borrow_mut();
-        let at = lookups.iter().position(|lookup| lookup.question.run == run)?;
-        Some(lookups.remove(at))
-    }
-
-    fn runs_of(&self, workspace: &Rc<Workspace>) -> Vec<String> {
-        let lookups = self.lookups.borrow();
-        let own = lookups.iter().filter(|lookup| Rc::ptr_eq(&lookup.workspace, workspace));
-        own.map(|lookup| lookup.question.run.clone()).collect()
-    }
-
-    fn deliver(&self, run: &str, result: Result<runs::Inspection, String>) {
-        if let Some(lookup) = self.take(run) {
-            trace("lookup delivered", &format!("{run} {}", if result.is_ok() { "a goal" } else { "a reason" }));
-            (lookup.deliver)(result);
-        }
-    }
-
-    /// Ask Lean about a proof as its text is now.
-    fn look_up(self: &Rc<Self>, run: &str) {
-        self.step(run, |question, session| question.ask(session));
-    }
-
-    /// Go on with a question of Lemma's, if its session is there.
-    fn step(self: &Rc<Self>, run: &str, act: impl FnOnce(&mut Inspection, &mut Session) -> Step) {
-        let known = |lookup: &&Lookup| lookup.question.run == run;
-        let about = |lookup: &Lookup| (lookup.workspace.clone(), lookup.question.file.clone());
-        let Some((workspace, path)) = self.lookups.borrow().iter().find(known).map(about) else { return };
-        if self.tab(&path).is_none() {
-            self.end_other_visits(&path);
-            self.visit(&workspace, &path);
-        }
-        let step = {
-            let mut lookups = self.lookups.borrow_mut();
-            let Some(lookup) = lookups.iter_mut().find(|lookup| lookup.question.run == run) else { return };
-            workspace.session(|session| act(&mut lookup.question, session))
-        };
-        if let Some(Step::Done(result)) = step {
-            self.deliver(run, result);
-        }
-    }
-
-    /// Give the server a file that is in no tab, for a while.
-    fn visit(self: &Rc<Self>, workspace: &Rc<Workspace>, path: &Path) {
-        let Ok(file) = files::load(path) else { return };
-        workspace.session(|session| {
-            // Another text is another version, so that no answer about the
-            // earlier one can pass for one about this.
-            let version = session.file(path).map_or(0, |known| known.version + i64::from(known.text != file.text));
-            session.hold(path, &file.text, version);
-        });
-        let now = Instant::now();
-        workspace.visits.borrow_mut().insert(path.to_path_buf(), now);
-        self.end_visit_later(workspace.clone(), path.to_path_buf(), now);
-    }
-
-    fn end_visit_later(self: &Rc<Self>, workspace: Rc<Workspace>, path: PathBuf, since: Instant) {
-        let lean = self.clone();
-        Timer::after(VISIT, move || {
-            // It may have been asked about again, or opened in a tab.
-            if workspace.visits.borrow().get(&path) != Some(&since) {
-                return;
-            }
-            // Lean can take longer than this to get to the question.
-            if lean.is_asked_about(&path) {
-                return lean.end_visit_later(workspace, path, since);
-            }
-            workspace.end_visit(&path);
-            lean.end_unused(&workspace);
-        });
-    }
-
-    /// Lean runs a process for each file, so questions about one file after
-    /// another would leave as many behind.
-    fn end_other_visits(&self, path: &Path) {
-        for workspace in self.workspaces.borrow().iter() {
-            let mut over: Vec<PathBuf> = workspace.visits.borrow().keys().cloned().collect();
-            over.retain(|visited| visited != path && !self.is_asked_about(visited));
-            over.iter().for_each(|visited| workspace.end_visit(visited));
-        }
-    }
-
-    /// Whether Lemma still waits for an answer about a file.
-    fn is_asked_about(&self, path: &Path) -> bool {
-        self.lookups.borrow().iter().any(|lookup| lookup.question.file == path)
-    }
-
-    /// Lean answered. A development build can keep the answer back here, to
-    /// show that nothing which happens meanwhile gets into it.
-    fn looked_up(self: &Rc<Self>, workspace: &Rc<Workspace>, run: String, asked: Asked, reply: Reply) {
-        if Hold::Inspection.is_set(self.state.folder()) {
-            let (lean, workspace) = (self.clone(), workspace.clone());
-            Timer::after(Duration::from_millis(30), move || lean.looked_up(&workspace, run, asked, reply));
-            return;
-        }
-        self.step(&run, |question, session| question.answer(session, &asked, reply));
     }
 }
 

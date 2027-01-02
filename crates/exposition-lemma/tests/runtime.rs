@@ -1,41 +1,35 @@
-//! The real `lemma.exe` over the real pipe, with this test in the place of the
-//! desktop. Holds make each moment certain; nothing here races a timer.
+//! The real runtime over the real pipe, with this test in the place of the desktop and a
+//! [stand-in](../examples/stand_in.rs) in the place of Lemma.
 #![cfg(windows)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use exposition_workspace::fence;
-use exposition_workspace::files::{self, ContentHash};
-use exposition_workspace::history::{Author, Version};
-use exposition_workspace::rehearsal::Hold;
-use exposition_workspace::runs::{Cause, Check, Edit, End, Inspection, REQUEST, Run, Stage, Standing};
-use exposition_workspace::state::{Lock, PaperId, State};
-use exposition_workspace::tex::{CancelFlag, Effort, Engine, Job, Outcome, Toolchain};
-use exposition_workspace::wire::{self, Applied, Ask, Receiver, Sender, ToDesktop, ToLemma};
+use exposition_workspace::files::ContentHash;
+use exposition_workspace::lemma::receipts::{Group, Receipt, Standing, Turn, arguments_hash, namespace};
+use exposition_workspace::lemma::{Engine, Gone, Line, Provider, Ready};
+use exposition_workspace::state::{Lock, State};
+use exposition_workspace::wire::{self, Sender, ToDesktop, ToRuntime};
+use serde_json::{Value, json};
 
 // The runtime would write wherever it is told to.
 const _: () = assert!(fence::IS_ON, "tests need exposition-workspace with its feature `disposable`");
 
-const PAPER: &str = include_str!("../../../examples/first-manuscript/main.tex");
-/// Keeps pdflatex busy for minutes.
-const SLOW: &str = "\\newcount\\n \\loop\\advance\\n by 1 \\ifnum\\n<2000000000 \\repeat\n";
-
-/// A paper, a state folder and the runtimes started for them.
+/// A state folder, a project, a stand-in for Lemma and the runtimes started for them.
 struct Bench {
     state: Arc<State>,
-    paper: PathBuf,
-    id: PaperId,
-    lemma: Option<Child>,
+    root: PathBuf,
+    runtime: Option<Child>,
     /// Last, so that what is open in it is closed first.
     dir: tempfile::TempDir,
 }
 
 struct Window {
-    from: Receiver,
+    from: mpsc::Receiver<ToDesktop>,
     to: Sender,
 }
 
@@ -50,469 +44,440 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+fn hash(bytes: &[u8]) -> String {
+    ContentHash::of(bytes).to_string()
+}
+
+/// A folder as Lemma comes in, with the stand-in as its program, and the list that a
+/// build for tests checks it against.
+fn bundle(at: &Path, variant: &str) {
+    let folder = at.join("lemma");
+    fs::create_dir_all(&folder).unwrap();
+    let own = std::env::current_exe().unwrap();
+    let stand_in = own.parent().unwrap().parent().unwrap().join("examples").join("stand_in.exe");
+    let program = fs::read(stand_in).expect("`cargo test` builds the examples as well");
+    fs::write(folder.join("lemma.exe"), &program).unwrap();
+    let about = json!({ "variant": variant, "revision": "0".repeat(40), "platform": "x86_64-pc-windows-msvc",
+        "protocol": 1, "state_formats": { "conversations": 7, "evidence": 1 } });
+    let mut manifest = about.clone();
+    manifest["files"] = json!([{ "name": "lemma.exe", "bytes": program.len(), "sha256": hash(&program) }]);
+    let manifest = manifest.to_string();
+    fs::write(folder.join("manifest.json"), &manifest).unwrap();
+    let mut trusted = about;
+    (trusted["manifest"], trusted["engine"]) = (json!(hash(manifest.as_bytes())), json!(hash(&program)));
+    fs::write(at.join("trusted.json"), json!([trusted]).to_string()).unwrap();
+}
+
 impl Bench {
-    fn new(paper: &str) -> Self {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let state = State::open(&dir.path().join("state")).unwrap();
-        let path = dir.path().join("main.tex");
-        fs::write(&path, paper).unwrap();
-        let id = PaperId::of(&path);
-        let mut bench = Self { dir, state, paper: path, id, lemma: None };
+        bundle(&dir.path().join("engine"), "full");
+        let root = dir.path().join("Study");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("main.tex"), "Saved.\n").unwrap();
+        let mut bench = Self { dir, state, root, runtime: None };
         bench.start();
         bench
     }
 
     fn start(&mut self) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lemma"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_exposition-runtime"));
         command.env("EXPOSITION_STATE", self.state.folder()).env("EXPOSITION_TRACE", "1");
         command.env("EXPOSITION_TEST_ROOT", self.dir.path()).current_dir(self.dir.path());
-        self.lemma = Some(command.spawn().unwrap());
+        command.env("EXPOSITION_TEST_LEMMA", self.dir.path().join("engine"));
+        // What Lemma is never told of.
+        command.env("OPENAI_API_KEY", "SYNTHETIC-MARKER").env("LEMMA_TOOLS", "SYNTHETIC-MARKER");
+        self.runtime = Some(command.spawn().unwrap());
     }
 
-    fn kill(&mut self) {
-        let mut lemma = self.lemma.take().unwrap();
-        lemma.kill().unwrap();
-        lemma.wait().unwrap();
-    }
-
-    /// A connection that has no paper open, so Lemma edits the file itself.
-    fn connect(&self) -> Window {
-        let (from, to) = wait_for("the pipe", || wire::connect(&self.state).ok());
-        Window { from, to }
-    }
-
-    fn open(&self) -> Window {
-        let window = self.connect();
-        window.to.send(&ToLemma::Attach { paper: self.paper.clone() }).unwrap();
+    fn window(&self) -> Window {
+        let (mut pipe, to) = wait_for("the pipe", || wire::connect(&self.state).ok());
+        let (said, from) = mpsc::channel();
+        std::thread::spawn(move || while pipe.receive().is_some_and(|message| said.send(message).is_ok()) {});
+        let mut window = Window { from, to };
+        window.send(ToRuntime::Here { paper: Some(self.root.join("main.tex")) });
+        let here = window.receive();
+        assert!(matches!(here, ToDesktop::Here { .. }), "{here:?}");
         window
     }
 
-    fn request(&self) -> Ask {
-        let source = fs::read_to_string(&self.paper).unwrap();
-        let at = source.find("Every continuous real-valued").unwrap();
-        let run = Run::new(&self.paper, REQUEST.into(), None);
-        Ask { run, document: "test".into(), revision: 0, source, passage: Some(at..at + 20) }
+    /// Everything that the stand-in was told.
+    fn heard(&self) -> Vec<Value> {
+        let text = fs::read_to_string(self.state.folder().join("lemma/heard.jsonl")).unwrap_or_default();
+        text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
     }
 
-    /// A question about a proof, which needs no passage of the paper.
-    fn question(&self, prompt: &str) -> Ask {
-        let mut ask = self.request();
-        ask.run.prompt = prompt.into();
-        ask.passage = None;
-        ask
+    fn heard_of(&self, op: &str) -> Vec<Value> {
+        self.heard().into_iter().filter(|one| one["op"] == op).collect()
     }
 
-    fn run(&self, id: &str) -> Run {
-        self.state.run(id).unwrap().unwrap()
+    fn end(&mut self) {
+        let mut runtime = self.runtime.take().unwrap();
+        wait_for("the end of the runtime", || runtime.try_wait().unwrap());
     }
 
-    fn ended(&self, id: &str) -> Run {
-        wait_for("the end of the run", || self.state.run(id).unwrap().filter(|run| run.end.is_some()))
-    }
-
-    fn text(&self) -> String {
-        fs::read_to_string(&self.paper).unwrap()
-    }
-
-    fn hash(&self) -> ContentHash {
-        files::load(&self.paper).unwrap().hash
-    }
-
-    /// What Lemma did of one kind, from its trace.
-    fn trace(&self, what: &str) -> Vec<String> {
-        let trace = fs::read_to_string(self.state.folder().join("trace.jsonl")).unwrap_or_default();
-        let events = trace.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
-        let wanted = events.filter(|event| event["what"] == what && event["program"] == "lemma");
-        wanted.map(|event| event["about"].as_str().unwrap().to_owned()).collect()
-    }
-
-    fn hold(&self, hold: Hold) {
-        hold.set(self.state.folder(), true);
-    }
-
-    fn held(&self, hold: Hold) {
-        wait_for("the hold", || self.trace("held").iter().any(|at| at.starts_with(&format!("{hold:?}"))).then_some(()));
-    }
-
-    fn release(&self, hold: Hold) {
-        hold.set(self.state.folder(), false);
+    /// Something that was asked about the project, as the window would have noted it.
+    fn turn(&self, run: &str) -> String {
+        let project = self.state.project_name(&self.root).unwrap();
+        let turn = Turn {
+            command: format!("command of {run}"),
+            engine: namespace(Provider::OpenAi),
+            run: Some(run.to_owned()),
+            conversation: Some("c1".into()),
+            project: Some(project.clone()),
+            root: Some(self.root.clone()),
+            main: Some("main.tex".into()),
+            selection: None,
+            expects: Vec::new(),
+            quote: None,
+            asked: "look".into(),
+            context: None,
+            is_public: false,
+            sent: 0,
+        };
+        self.state.add_turn(&turn).unwrap();
+        project
     }
 }
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            let trace = fs::read_to_string(self.state.folder().join("trace.jsonl")).unwrap_or_default();
-            eprintln!("{trace}{:#?}", self.state.runs(&self.id));
+        if let Some(mut runtime) = self.runtime.take() {
+            let _ = runtime.kill();
+            let _ = runtime.wait();
         }
-        if let Some(mut lemma) = self.lemma.take() {
-            let _ = lemma.kill();
-            let _ = lemma.wait();
-        }
+    }
+}
+
+/// Its other half still waits at the pipe, so it has to say that it goes.
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.to.send(&ToRuntime::Leave);
     }
 }
 
 impl Window {
-    fn ask(&self, ask: &Ask) {
-        self.to.send(&ToLemma::Ask(Box::new(ask.clone()))).unwrap();
+    fn receive(&self) -> ToDesktop {
+        self.from.recv_timeout(Duration::from_secs(30)).expect("the runtime says something")
     }
 
-    fn next(&mut self) -> ToDesktop {
-        self.from.receive().expect("Lemma is there")
+    fn send(&mut self, message: ToRuntime) {
+        self.to.send(&message).unwrap();
     }
 
-    fn until(&mut self, stage: Stage) -> Run {
+    fn say(&mut self, line: Value) {
+        let mut line = line;
+        line["v"] = json!(1);
+        self.send(ToRuntime::Say { provider: Provider::OpenAi, line: Line::new(line.to_string()) });
+    }
+
+    fn engine(&mut self) -> Engine {
         loop {
-            if let ToDesktop::Run(run) = self.next()
-                && (run.stage == stage || run.end.is_some())
-            {
-                return *run;
+            if let ToDesktop::Engine { engine, .. } = self.receive() {
+                return engine;
             }
         }
     }
 
-    /// What this side is asked to look up, for which run.
-    fn inspection(&mut self) -> (String, String) {
+    fn ready(&mut self, with_plan: bool) -> Ready {
+        self.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan });
         loop {
-            if let ToDesktop::Inspect { run, declaration } = self.next() {
-                return (run, declaration);
+            match self.engine() {
+                Engine::Starting => {}
+                Engine::Ready(ready) => return ready,
+                engine => panic!("{engine:?}"),
+            }
+        }
+    }
+
+    /// The next thing that Lemma says with this name.
+    fn event(&mut self, name: &str) -> Value {
+        loop {
+            if let ToDesktop::Said { line, .. } = self.receive() {
+                let said: Value = serde_json::from_str(line.text()).unwrap();
+                if said["event"] == name {
+                    return said;
+                }
             }
         }
     }
 }
 
-fn is_corrected(text: &str) -> bool {
-    text.contains("nonempty compact\nmetric space attains") && !text.contains("accumulate at some")
-}
-
-fn paper() -> String {
-    PAPER.replace("\r\n", "\n")
-}
-
-fn is_running(process: &str) -> bool {
-    let list = Command::new("tasklist").args(["/nh", "/fi", &format!("pid eq {process}")]).output().unwrap();
-    String::from_utf8_lossy(&list.stdout).contains(&format!(" {process} "))
+#[test]
+fn lemma_runs_once_it_is_needed_and_knows_only_what_it_has_to() {
+    let mut bench = Bench::new();
+    let mut window = bench.window();
+    assert!(bench.heard().is_empty(), "nobody has asked for it yet");
+    let ready = window.ready(true);
+    assert!(ready.with_plan && ready.has("durable") && ready.damaged.is_empty());
+    let begun = &bench.heard_of("begun")[0];
+    let arguments =
+        json!(["serve", "--stdio", "--profile", "exposition", "--provider", "openai", "--allow-chatgpt", "eXposition"]);
+    assert_eq!(begun["arguments"], arguments);
+    let environment = begun["environment"].to_string();
+    assert!(environment.contains("LEMMA_HOME") && environment.contains("SystemRoot"));
+    for secret in ["OPENAI_API_KEY", "LEMMA_TOOLS", "EXPOSITION_STATE", "\"PATH\""] {
+        assert!(!environment.to_lowercase().contains(&secret.to_lowercase()), "{secret}");
+    }
+    let hello = &bench.heard_of("hello")[0];
+    assert_eq!(hello["requires"], json!(["durable", "recovery"]));
+    let asked = hello["capabilities"].to_string();
+    assert!(!asked.contains("compute\"") && !asked.contains("chatgpt"));
+    // Asked again, it is the same one.
+    assert_eq!(window.ready(true).process, ready.process);
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "Hello." }));
+    assert_eq!(window.event("accepted")["id"], "s1");
+    assert_eq!(window.event("text")["delta"], "Hello.");
+    assert_eq!(window.event("finished")["reason"], "answered");
+    window.send(ToRuntime::Quit);
+    bench.end();
+    assert_eq!(bench.heard_of("shutdown").len(), 1);
 }
 
 #[test]
-fn a_request_delivered_again_is_done_once() {
-    let bench = Bench::new(&paper());
-    bench.hold(Hold::Accepted);
-    let first = bench.open();
-    let ask = bench.request();
-    first.ask(&ask);
-    bench.held(Hold::Accepted);
-    // No answer came, so it is sent again, also by a window that opened since.
-    first.ask(&ask);
-    drop(first);
-    let mut second = bench.open();
-    let ToDesktop::Attached { runs, .. } = second.next() else { panic!("the state comes first") };
-    assert_eq!((runs.len(), runs[0].stage), (1, Stage::Accepted));
-    second.ask(&ask);
-    let ToDesktop::Run(run) = second.next() else { panic!("the run it is known as") };
-    assert_eq!((&run.id, run.stage), (&ask.run.id, Stage::Accepted));
-    drop(second);
-    bench.release(Hold::Accepted);
+fn a_plan_that_is_switched_off_ends_at_once_and_stays_off() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    let first = window.ready(true);
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "wait" }));
+    let run = window.event("accepted")["run"].clone();
+    window.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan: false });
+    wait_for("the plan to end", || (!bench.heard_of("disable_chatgpt").is_empty()).then_some(()));
+    // The question is not cut off for that.
+    assert_eq!(bench.heard_of("begun").len(), 1);
+    window.say(json!({ "op": "stop", "id": "s2", "run": run }));
+    window.event("finished");
+    let ready = loop {
+        if let Engine::Ready(ready) = window.engine() {
+            break ready;
+        }
+    };
+    assert!(!ready.with_plan && ready.process != first.process && ready.session != first.session);
+    let begun = bench.heard_of("begun");
+    assert!(begun.len() == 2 && !begun[1]["arguments"].to_string().contains("chatgpt"));
+}
 
-    let run = bench.ended(&ask.run.id);
-    assert_eq!((run.end, run.edit.unwrap().standing), (Some(End::Corrected), Standing::Written));
-    assert!(is_corrected(&bench.text()));
-    // Once more after it ended.
-    let mut third = bench.open();
-    third.next();
-    third.ask(&ask);
-    let ToDesktop::Run(run) = third.next() else { panic!("the finished run") };
-    assert_eq!(run.end, Some(End::Corrected));
-    assert_eq!((bench.trace("accepted").len(), bench.trace("repeated").len()), (1, 3));
-    assert_eq!(bench.trace("write").len(), 1);
-    assert_eq!(bench.state.runs(&bench.id).unwrap().len(), 1);
-    if Toolchain::discover().is_some() {
-        assert_eq!(run.check, Some(Check::Built));
-        assert_eq!(bench.state.count_builds(&bench.id, bench.hash()).unwrap().0, 1);
+#[test]
+fn anything_but_the_lemma_that_came_along_is_not_started() {
+    let bench = Bench::new();
+    let program = bench.dir.path().join("engine/lemma/lemma.exe");
+    let mut window = bench.window();
+    let good = fs::read(&program).unwrap();
+    fs::write(&program, [good.as_slice(), b"!"].concat()).unwrap();
+    let start = ToRuntime::Start { provider: Provider::OpenAi, with_plan: false };
+    window.send(start.clone());
+    assert_eq!(window.engine(), Engine::Starting);
+    assert!(matches!(window.engine(), Engine::Gone(Gone::Unfit(_))));
+    fs::remove_dir_all(program.parent().unwrap()).unwrap();
+    window.send(start.clone());
+    assert_eq!((window.engine(), window.engine()), (Engine::Starting, Engine::Gone(Gone::Missing)));
+    assert!(bench.heard().is_empty());
+    // Once it is there, it works, unless it cannot save anything.
+    bundle(&bench.dir.path().join("engine"), "key-only");
+    assert!(!window.ready(true).with_plan, "this one has no plans");
+}
+
+#[test]
+fn a_lemma_that_cannot_do_what_it_takes_is_ended() {
+    let bench = Bench::new();
+    let ready = bench.state.folder().join("lemma/ready.json");
+    fs::create_dir_all(ready.parent().unwrap()).unwrap();
+    let mut window = bench.window();
+    for (said, gone) in [
+        (json!({ "durable": false, "code": "history_newer" }), Some("history_newer")),
+        (json!({ "demo": true }), None),
+        (json!({ "provider": "anthropic" }), None),
+        (json!({ "capabilities": ["durable"] }), None),
+    ] {
+        fs::write(&ready, said.to_string()).unwrap();
+        window.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan: false });
+        assert_eq!(window.engine(), Engine::Starting);
+        match (window.engine(), gone) {
+            (Engine::Gone(Gone::NotDurable(code)), Some(gone)) => assert_eq!(code, gone),
+            (Engine::Gone(Gone::NotStarted(_)), None) => {}
+            (engine, _) => panic!("{said}: {engine:?}"),
+        }
+    }
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "Hello." }));
+    assert_eq!(window.event("error")["code"], "not_running");
+}
+
+#[test]
+fn a_question_belongs_to_the_window_that_asked_it() {
+    let bench = Bench::new();
+    let (mut first, mut second) = (bench.window(), bench.window());
+    first.ready(false);
+    second.ready(false);
+    bench.turn("run-s1");
+    first.say(json!({ "op": "start", "id": "s1", "prompt": "look", "workspace": { "project": "p" } }));
+    let asked = first.event("request");
+    assert_eq!((&asked["operation"], &asked["tool"]), (&json!("q1"), &json!("list_documents")));
+    // Another one cannot take it over, and hears nothing of what it asks for.
+    second.say(json!({ "op": "attach", "id": "x1", "run": "run-s1" }));
+    assert_eq!(second.event("error")["code"], "conversation_busy");
+    first.say(json!({ "op": "result", "id": "s2", "run": "run-s1", "operation": "q1", "outcome": "completed",
+        "result": { "documents": [] } }));
+    assert_eq!(first.event("tool")["outcome"], "completed");
+    first.event("finished");
+    assert_eq!(bench.heard_of("result").len(), 1);
+    // Somebody may wait for that.
+    second.event("free");
+}
+
+#[test]
+fn without_a_window_the_saved_files_are_read_and_nothing_is_changed() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    window.ready(false);
+    let project = bench.turn("run-s1");
+    bench.turn("run-s2");
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "look", "workspace": { "project": project } }));
+    window.event("request");
+    // It goes without an answer.
+    drop(window);
+    let results =
+        |count: usize| wait_for("the answer", || Some(bench.heard_of("result")).filter(|all| all.len() == count));
+    let listed = results(1).remove(0);
+    assert_eq!(
+        (&listed["outcome"], &listed["result"]["documents"][0]["name"]),
+        (&json!("completed"), &json!("main.tex"))
+    );
+    let presence: Vec<Value> = bench.heard_of("presence").into_iter().map(|one| one["present"].clone()).collect();
+    assert_eq!(presence, [json!(false)]);
+
+    let mut window = bench.window();
+    window.ready(false);
+    window.say(json!({ "op": "start", "id": "s2", "prompt": "change", "workspace": { "project": project } }));
+    window.event("request");
+    drop(window);
+    let changed = results(2).remove(1);
+    assert_eq!((&changed["outcome"], &changed["code"]), (&json!("refused"), &json!("cancelled")));
+    assert_eq!(fs::read_to_string(bench.root.join("main.tex")).unwrap(), "Saved.\n");
+    // It stays called off.
+    let receipt = bench.state.receipt(&namespace(Provider::OpenAi), "r1.1").unwrap().unwrap();
+    assert_eq!((receipt.standing, receipt.run.as_str()), (Standing::Refused, "run-s2"));
+}
+
+#[test]
+fn what_a_window_had_begun_is_looked_up_when_it_is_gone() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    window.ready(false);
+    let project = bench.turn("run-s1");
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "change", "workspace": { "project": project } }));
+    let asked = window.event("request");
+    // The window has written the file, and ends before it says so.
+    let (path, engine) = (bench.root.join("main.tex"), namespace(Provider::OpenAi));
+    let receipt = json!({ "engine": engine, "operation": "r1.1", "run": "run-s1", "tool": "edit_document",
+        "project": project, "arguments": arguments_hash("edit_document", &project, &asked["arguments"]),
+        "document": "d", "revision": "r", "approval": null, "group": Group::default(), "standing": "Begun",
+        "effect": { "Edit": { "path": path, "before": hash(b"Saved.\n"), "after": null, "changes": [] } },
+        "answer": { "outcome": "completed", "result": { "document": "d", "revision": "r2", "changes": [] } } });
+    let mut receipt: Receipt = serde_json::from_value(fixed(receipt)).unwrap();
+    receipt.standing = Standing::Begun;
+    bench.state.begin_receipt(&receipt).unwrap();
+    let hashes = (ContentHash::of(b"Saved.\n"), ContentHash::of(b"Changed.\n"));
+    bench.state.announce_text(&engine, "r1.1", hashes, Vec::new()).unwrap();
+    fs::write(&path, "Changed.\n").unwrap();
+    drop(window);
+    let result = wait_for("the answer", || bench.heard_of("result").pop());
+    assert_eq!((&result["outcome"], &result["result"]["revision"]), (&json!("completed"), &json!("r2")));
+}
+
+/// A hash as it is saved.
+fn fixed(mut receipt: Value) -> Value {
+    receipt["effect"]["Edit"]["before"] = serde_json::to_value(ContentHash::of(b"Saved.\n")).unwrap();
+    receipt
+}
+
+#[test]
+fn everybody_hears_when_lemma_ends_and_it_can_begin_again() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    let first = window.ready(false);
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "crash" }));
+    window.event("accepted");
+    assert_eq!(window.engine(), Engine::Gone(Gone::Ended));
+    let second = window.ready(false);
+    assert_ne!((first.process, first.session), (second.process, second.session));
+}
+
+#[test]
+fn nothing_is_lost_when_lemma_says_very_much_at_once() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    window.ready(false);
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "flood" }));
+    window.event("accepted");
+    // Nobody looks for a while.
+    std::thread::sleep(Duration::from_secs(2));
+    for at in 0..2000 {
+        let said = window.event("text");
+        assert_eq!((&said["seq"], &said["delta"]), (&json!(at + 2), &json!(format!("{at} 𝔭∑ "))));
+    }
+    assert_eq!(window.event("text")["delta"].as_str().unwrap().chars().count(), 250_000);
+    assert_eq!(window.event("finished")["seq"], 2003);
+}
+
+#[test]
+fn what_cannot_be_read_ends_lemma_and_nothing_else() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    window.ready(false);
+    window.say(json!({ "op": "start", "id": "s1", "prompt": "garbage" }));
+    window.event("accepted");
+    assert_eq!(window.engine(), Engine::Gone(Gone::Ended));
+    window.ready(false);
+}
+
+#[test]
+fn a_key_is_passed_on_and_left_nowhere() {
+    let mut bench = Bench::new();
+    let mut window = bench.window();
+    window.ready(false);
+    window.say(json!({ "op": "set_key", "id": "k1", "key": "SYNTHETIC-KEY-0123456789" }));
+    window.event("ack");
+    assert_eq!(bench.heard_of("set_key")[0]["key"], 24);
+    window.send(ToRuntime::Quit);
+    bench.end();
+    drop(window);
+    let mut waiting = vec![bench.dir.path().to_path_buf()];
+    while let Some(folder) = waiting.pop() {
+        for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            if entry.path().is_dir() {
+                waiting.push(entry.path());
+            } else {
+                let bytes = fs::read(entry.path()).unwrap();
+                let has = bytes.windows(13).any(|part| part == b"SYNTHETIC-KEY");
+                assert!(!has, "{}", entry.path().display());
+            }
+        }
     }
 }
 
 #[test]
-fn a_paper_that_is_open_is_not_written_behind_the_window() {
-    let bench = Bench::new(&paper());
-    let open = Lock::try_take(&bench.state.paper_lock(&bench.id)).unwrap().unwrap();
-    bench.hold(Hold::Edits);
-    let window = bench.open();
-    let ask = bench.request();
-    window.ask(&ask);
-    bench.held(Hold::Edits);
-    // The connection drops; the window is still there.
-    drop(window);
-    bench.release(Hold::Edits);
-    wait_for("the pause", || (bench.run(&ask.run.id).stage == Stage::Paused).then_some(()));
-    assert_eq!((bench.text(), bench.trace("write").len()), (paper(), 0));
-    // The researcher typed and saved, then the window ended.
-    fs::write(&bench.paper, paper().replace("\\begin{theorem}", "Mine.\n\\begin{theorem}")).unwrap();
-    drop(open);
-    assert_eq!(bench.ended(&ask.run.id).end, Some(End::Corrected));
-    assert!(is_corrected(&bench.text()) && bench.text().contains("Mine."));
-}
-
-#[test]
-fn a_passage_that_changed_in_the_file_is_left_alone() {
-    let bench = Bench::new(&paper());
-    bench.hold(Hold::Edits);
-    let window = bench.open();
-    let ask = bench.request();
-    window.ask(&ask);
-    bench.held(Hold::Edits);
-    let mine = paper().replace("These points accumulate", "Some of these points accumulate");
-    fs::write(&bench.paper, &mine).unwrap();
-    drop(window);
-    bench.release(Hold::Edits);
-    let run = bench.ended(&ask.run.id);
-    assert_eq!((run.end, run.edit), (Some(End::Withheld("Proof".into())), None));
-    assert_eq!(bench.text(), mine);
-}
-
-#[test]
-fn a_write_that_was_never_confirmed_is_recognised_and_not_repeated() {
-    let mut bench = Bench::new(&paper());
-    bench.hold(Hold::Written);
-    let window = bench.open();
-    let ask = bench.request();
-    window.ask(&ask);
-    drop(window);
-    bench.held(Hold::Written);
-    assert!(is_corrected(&bench.text()), "the file is replaced");
-    assert_eq!(bench.run(&ask.run.id).edit.unwrap().standing, Standing::Writing, "the record does not know");
-    bench.kill();
-    bench.release(Hold::Written);
-
-    // What the desktop does when it opens the paper.
-    let lock = Lock::try_take(&bench.state.paper_lock(&bench.id)).unwrap().unwrap();
-    bench.state.settle_edits(&bench.id, &bench.paper).unwrap();
-    drop(lock);
-    assert_eq!(bench.run(&ask.run.id).edit.unwrap().standing, Standing::Written);
-
+fn there_is_one_runtime_and_it_ends_with_everything_it_has_started() {
+    let mut bench = Bench::new();
+    let mut window = bench.window();
+    let ready = window.ready(false);
+    let lock = bench.state.lemma_lock();
+    assert!(Lock::try_take(&lock).unwrap().is_none());
+    // Killed like by the task manager, it takes Lemma along.
+    let mut runtime = bench.runtime.take().unwrap();
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+    while let Ok(message) = window.from.recv_timeout(Duration::from_secs(30)) {
+        assert!(!matches!(message, ToDesktop::Engine { engine: Engine::Gone(_), .. }));
+    }
+    wait_for("Lemma to end as well", || (!is_running(ready.process)).then_some(()));
+    wait_for("the lock", || Lock::try_take(&lock).unwrap());
     bench.start();
-    let mut window = bench.open();
-    let ToDesktop::Attached { runs, .. } = window.next() else { panic!("the state comes first") };
-    assert_eq!((runs[0].stage, &runs[0].end), (Stage::Prepared, &Some(End::Interrupted(Cause::LemmaEnded))));
-    window.ask(&ask);
-    let ToDesktop::Run(run) = window.next() else { panic!("the interrupted run") };
-    assert_eq!(run.end, Some(End::Interrupted(Cause::LemmaEnded)));
-    assert_eq!((bench.trace("write").len(), bench.trace("accepted").len()), (1, 1));
+    bench.window().ready(false);
 }
 
-#[test]
-fn what_lemma_writes_with_no_window_is_in_the_history_of_the_project() {
-    let bench = Bench::new(&paper());
-    // The window kept the project before, and was closed since.
-    let project = bench.paper.parent().unwrap().to_path_buf();
-    let timeline = bench.state.timeline(&project).unwrap();
-    assert!(timeline.observe(&[], || false).unwrap());
-    let mut ask = bench.request();
-    ask.run.project = Some(project.clone());
-    let window = bench.open();
-    window.ask(&ask);
-    drop(window);
-    assert!(bench.ended(&ask.run.id).edit.is_some());
-    timeline.close().unwrap();
-    let versions = timeline.versions().unwrap();
-    let [after, before] = &versions[..] else { panic!("{versions:#?}") };
-    assert_eq!((after.authors(), &after.runs), (vec![Author::Lemma], &vec![ask.run.id.clone()]));
-    let text = |version: &Version| {
-        let tree = timeline.tree(version.number).unwrap();
-        let main = tree.values().find(|kept| kept.path == "main.tex").unwrap();
-        String::from_utf8(timeline.history.bytes(main).unwrap()).unwrap()
-    };
-    assert_eq!((text(before), text(after)), (paper(), bench.text()));
-}
-
-#[test]
-fn a_stopped_run_does_nothing_more_and_the_next_request_is_taken() {
-    let bench = Bench::new(&paper());
-    bench.hold(Hold::Edits);
-    let mut window = bench.open();
-    let ask = bench.request();
-    window.ask(&ask);
-    bench.held(Hold::Edits);
-    window.to.send(&ToLemma::Stop { run: ask.run.id.clone() }).unwrap();
-    assert_eq!(bench.ended(&ask.run.id).end, Some(End::Stopped));
-    bench.release(Hold::Edits);
-    let next = bench.request();
-    window.ask(&next);
-    while window.until(Stage::Prepared).id != next.run.id {}
-    assert_eq!(bench.text(), paper());
-    assert!(bench.trace("write").is_empty() && bench.trace("compiler").is_empty());
-}
-
-#[test]
-fn a_goal_is_looked_up_by_the_window_and_kept_with_the_answer() {
-    let bench = Bench::new(&paper());
-    let mut window = bench.open();
-    let ask = bench.question("What is the goal in Demo.B?");
-    window.ask(&ask);
-    let (run, declaration) = window.inspection();
-    assert_eq!((&run, declaration.as_str()), (&ask.run.id, "Demo.B"), "the name keeps its case");
-    let found = Inspection {
-        declaration,
-        place: "Demo/Order.lean · line 12".into(),
-        tactic: "exact Nat.add_comm n m".into(),
-        goals: Some(vec!["m n : ℕ\n⊢ n + m = m + n".into()]),
-    };
-    window.to.send(&ToLemma::Inspected { run, result: Ok(found.clone()) }).unwrap();
-    let run = bench.ended(&ask.run.id);
-    assert!(matches!(&run.end, Some(End::Answered(text)) if text[0].contains("Demo.B")), "{run:?}");
-    assert_eq!((run.inspection, run.plan, run.edit), (Some(found), None, None));
-    assert_eq!((bench.text(), bench.trace("write").len()), (paper(), 0));
-
-    let next = bench.question("what is the goal in c");
-    window.ask(&next);
-    let (run, _) = window.inspection();
-    let reason = "There is no declaration named “c” in this project.";
-    window.to.send(&ToLemma::Inspected { run, result: Err(reason.into()) }).unwrap();
-    let run = bench.ended(&next.run.id);
-    assert_eq!((run.end, run.inspection), (Some(End::Failed(reason.into())), None));
-}
-
-#[test]
-fn a_lookup_ends_with_the_window_and_when_it_is_stopped() {
-    let bench = Bench::new(&paper());
-    let mut window = bench.open();
-    let ask = bench.question("What is the goal in B?");
-    window.ask(&ask);
-    let (run, _) = window.inspection();
-    window.to.send(&ToLemma::Stop { run }).unwrap();
-    assert_eq!(bench.ended(&ask.run.id).end, Some(End::Stopped));
-
-    let ask = bench.question("What is the goal in B?");
-    window.ask(&ask);
-    window.inspection();
-    drop(window);
-    let run = bench.ended(&ask.run.id);
-    assert_eq!((run.end, run.inspection), (Some(End::Interrupted(Cause::WindowLeft)), None));
-    // A window that opens later is not asked to look it up.
-    let mut later = bench.open();
-    let ToDesktop::Attached { runs, .. } = later.next() else { panic!("the state comes first") };
-    assert_eq!(runs.last().unwrap().end, Some(End::Interrupted(Cause::WindowLeft)));
-    let next = bench.request();
-    later.ask(&next);
-    assert_eq!(later.until(Stage::Prepared).id, next.run.id);
-}
-
-/// The desktop saves the edits and builds the paper while Lemma checks it.
-#[test]
-fn both_processes_want_the_same_build_and_one_makes_it() {
-    let Some(toolchain) = Toolchain::discover() else { return };
-    let bench = Bench::new(&paper());
-    let _open = Lock::try_take(&bench.state.paper_lock(&bench.id)).unwrap().unwrap();
-    let mut window = bench.open();
-    let ask = bench.request();
-    window.ask(&ask);
-    let (run, plan) = loop {
-        if let ToDesktop::Apply { run, plan } = window.next() {
-            break (run, plan);
-        }
-    };
-    assert_eq!(plan.document, "test");
-    let file = files::load(&bench.paper).unwrap();
-    let (text, set) = plan.proposal.apply_to(&file.text, &plan.proposal.find(&file.text).unwrap());
-    let edit = Edit {
-        run: run.clone(),
-        standing: Standing::Writing,
-        before: file.hash,
-        after: ContentHash::of(text.as_bytes()),
-        changes: set.changes().to_vec(),
-    };
-    let hash = bench.state.save_edit(&edit, || files::save(&bench.paper, &text, file.bom, file.hash)).unwrap();
-    window.to.send(&ToLemma::Applied { run: run.clone(), result: Applied::Saved }).unwrap();
-    let engine = Engine::new(toolchain, State::open(bench.state.folder()).unwrap(), &bench.paper);
-    let job = Job {
-        revision: 1,
-        path: bench.paper.clone(),
-        source: Arc::from(text),
-        hash,
-        effort: Effort::Known,
-        texts: Vec::new(),
-    };
-    assert!(matches!(engine.run(&job, &CancelFlag::default()), Outcome::Built(_)));
-    let run = bench.ended(&run);
-    assert_eq!((run.end, run.check), (Some(End::Corrected), Some(Check::Built)));
-    assert_eq!(bench.state.count_builds(&bench.id, hash).unwrap().0, 1);
-    assert!(bench.trace("write").is_empty(), "the window wrote it");
-}
-
-#[test]
-fn stopping_after_the_write_keeps_the_record_of_it() {
-    if Toolchain::discover().is_none() {
-        return;
-    }
-    let bench = Bench::new(&paper().replace("\\end{document}", &format!("{SLOW}\\end{{document}}")));
-    let window = bench.connect();
-    let ask = bench.request();
-    window.ask(&ask);
-    let compiler = wait_for("the compiler", || bench.trace("compiler").pop());
-    window.to.send(&ToLemma::Stop { run: ask.run.id.clone() }).unwrap();
-    let run = bench.ended(&ask.run.id);
-    assert_eq!((run.stage, run.end, run.check), (Stage::Checking, Some(End::Stopped), None));
-    assert_eq!(run.edit.unwrap().standing, Standing::Written);
-    let process = compiler.split(' ').next().unwrap();
-    wait_for("the end of the compiler", || (!is_running(process)).then_some(()));
-}
-
-#[test]
-fn quitting_during_a_build_leaves_nothing_running() {
-    if Toolchain::discover().is_none() {
-        return;
-    }
-    let mut bench = Bench::new(&paper().replace("\\end{document}", &format!("{SLOW}\\end{{document}}")));
-    let mut window = bench.connect();
-    let ask = bench.request();
-    window.ask(&ask);
-    let compiler = wait_for("the compiler", || bench.trace("compiler").pop());
-    let process = compiler.split(' ').next().unwrap();
-    assert!(is_running(process));
-    window.to.send(&ToLemma::Quit).unwrap();
-    while window.from.receive::<ToDesktop>().is_some() {}
-    let mut lemma = bench.lemma.take().unwrap();
-    assert!(lemma.wait().unwrap().success());
-    assert!(!is_running(process));
-    let run = bench.run(&ask.run.id);
-    assert_eq!((run.stage, run.end), (Stage::Checking, Some(End::Interrupted(Cause::Quit))));
-    let left = bench.text();
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(bench.text(), left);
-    assert!(wire::connect(&bench.state).is_err(), "nothing started again");
-}
-
-/// A launch that forgets the folder must not end up in the researcher's own, and
-/// a build for tests needs one that it must not leave.
-#[test]
-fn a_runtime_that_is_not_told_its_folders_does_not_start() {
-    for (missing, code) in [("EXPOSITION_STATE", 1), ("EXPOSITION_TEST_ROOT", 2)] {
-        let home = tempfile::tempdir().unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lemma"));
-        for folder in ["EXPOSITION_STATE", "EXPOSITION_TEST_ROOT", "LOCALAPPDATA", "HOME"] {
-            command.env(folder, home.path());
-        }
-        let mut lemma = command.env_remove(missing).current_dir(home.path()).spawn().unwrap();
-        let made = || fs::read_dir(home.path()).unwrap().next().is_some();
-        wait_for("its end, or a folder it made", || (lemma.try_wait().unwrap().is_some() || made()).then_some(()));
-        let _ = lemma.kill();
-        let status = lemma.wait().unwrap();
-        assert!(!made(), "it started without {missing}");
-        assert_eq!(status.code(), Some(code), "{missing}");
-    }
-}
-
-/// However abruptly the runtime ends, its compiler ends with it.
-#[test]
-fn a_killed_runtime_takes_its_compiler_along() {
-    if Toolchain::discover().is_none() {
-        return;
-    }
-    let mut bench = Bench::new(&paper().replace("\\end{document}", &format!("{SLOW}\\end{{document}}")));
-    let window = bench.connect();
-    window.ask(&bench.request());
-    let compiler = wait_for("the compiler", || bench.trace("compiler").pop());
-    bench.kill();
-    let process = compiler.split(' ').next().unwrap();
-    wait_for("the end of the compiler", || (!is_running(process)).then_some(()));
+fn is_running(process: u32) -> bool {
+    let list =
+        Command::new("tasklist").args(["/FI", &format!("PID eq {process}"), "/NH", "/FO", "CSV"]).output().unwrap();
+    String::from_utf8_lossy(&list.stdout).contains(&format!("\"{process}\""))
 }

@@ -19,6 +19,7 @@ mod closing;
 mod coming_back;
 mod documents;
 mod held;
+mod lemma;
 mod outside;
 mod pace;
 mod past;
@@ -122,7 +123,7 @@ impl Test {
     }
 
     fn draft(&self) -> String {
-        self.session().conversation.draft_text()
+        self.shell.assistant.thread().draft_text()
     }
 
     fn focus(&mut self, region: Region) {
@@ -181,7 +182,7 @@ fn what_is_typed_after_settings_goes_where_the_caret_was() {
     test.press(NamedKey::Escape);
     test.type_in("!");
     assert_eq!(test.draft(), "a draft!");
-    assert!(!test.session().conversation.busy.get_untracked());
+    assert!(test.shell.assistant.thread().asked.get_untracked().is_empty(), "nothing was sent");
     assert_eq!(test.text(), PAPER);
 }
 

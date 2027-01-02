@@ -12,13 +12,15 @@ use std::time::Duration;
 
 use floem::prelude::*;
 
-use crate::conversation::{Conversation, Message};
-use crate::lemma::incoming;
+use exposition_workspace::lemma::said::Exchange;
+
+use crate::answer::incoming;
+use crate::assistant::thread::{Asked, Thread};
 use crate::mascot::Mascot;
 use crate::motion;
 use crate::prose::{Ink, Level, Look, Span, live_prose, prose};
 use crate::reply::{Code, Equation, Room, code, equation};
-use crate::session::Session;
+use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{Emphasis, button, icon, press_button, spacer};
 use roots::Roots;
@@ -105,74 +107,66 @@ impl Reply {
         self.standing.get_untracked() != Standing::Open
     }
 
-    fn step(&self, conversation: &Conversation) {
+    fn step(&self) {
         if self.is_settled() {
             return;
         }
         self.arrived.update(|arrived| *arrived += 1);
         if self.arrived.get_untracked() == self.parts.len() {
             self.standing.set(Standing::Done);
-            conversation.count_open();
         }
     }
 
-    fn stop(&self, conversation: &Conversation) {
+    fn stop(&self) {
         if !self.is_settled() {
             self.standing.set(Standing::Stopped);
-            conversation.count_open();
         }
     }
 }
 
 /// Let the rest arrive by itself.
-fn run(reply: Rc<Reply>, conversation: Rc<Conversation>, first: Duration, each: Duration) {
+fn run(reply: Rc<Reply>, first: Duration, each: Duration) {
     Timer::after(first, move || {
         if !reply.is_settled() {
-            reply.step(&conversation);
-            run(reply, conversation, each, each);
+            reply.step();
+            run(reply, each, each);
         }
     });
 }
 
-fn ask(session: &Session, prompt: &str, parts: &'static [Part], arrived: usize) -> Rc<Reply> {
-    let reply = Reply::new(session.paper.scope, parts, arrived);
-    let question = Message::Question { prompt: prompt.into(), passage: None };
-    session.conversation.exchange(question, Message::Staged(reply.clone()));
-    session.conversation.count_open();
+fn ask(scope: Scope, thread: &Thread, prompt: &str, parts: &'static [Part], arrived: usize) -> Rc<Reply> {
+    let reply = Reply::new(scope, parts, arrived);
+    let asked = Asked::new(scope, thread.provider, prompt.into(), None, Exchange::default());
+    thread.staged.update(|all| all.push((asked, reply.clone())));
     reply
 }
 
 /// The row of controls above the conversation, if it is offered.
-pub fn controls(session: &Rc<Session>) -> Option<impl IntoView + use<>> {
+pub fn controls(shell: &Rc<Shell>, thread: &Rc<Thread>) -> Option<impl IntoView + use<>> {
     if !IS_ON.get() {
         return None;
     }
-    for (prompt, parts) in SHORT {
-        ask(session, prompt, parts, parts.len());
+    let (scope, staged) = (shell.assistant.scope, thread.staged);
+    if staged.with_untracked(Vec::is_empty) {
+        for (prompt, parts) in SHORT {
+            ask(scope, thread, prompt, parts, parts.len());
+        }
     }
-    let conversation = session.conversation.clone();
-    let busy = conversation.busy;
+    let busy =
+        Memo::new(move |_| staged.with(|all| all.iter().any(|(_, reply)| reply.standing.get() == Standing::Open)));
     // Whether the parts wait for a press of Next.
     let by_hand = RwSignal::new(false);
     let start = {
-        let session = session.clone();
+        let thread = thread.clone();
         Rc::new(move |prompt: &str, parts: &'static [Part]| {
-            let reply = ask(&session, prompt, parts, 0);
+            let reply = ask(scope, &thread, prompt, parts, 0);
             if !by_hand.get_untracked() {
-                run(reply, session.conversation.clone(), THOUGHT, PART);
+                run(reply, THOUGHT, PART);
             }
         })
     };
-    let open = {
-        let conversation = conversation.clone();
-        move || {
-            conversation.messages.with_untracked(|messages| {
-                messages.iter().rev().find_map(|(_, message)| match message {
-                    Message::Staged(reply) if !reply.is_settled() => Some(reply.clone()),
-                    _ => None,
-                })
-            })
-        }
+    let open = move || {
+        staged.with_untracked(|all| all.iter().rev().map(|(_, reply)| reply).find(|reply| !reply.is_settled()).cloned())
     };
     let quick = |label: &'static str, enabled: fn(bool) -> bool, action: Box<dyn Fn()>| {
         press_button()
@@ -202,10 +196,8 @@ pub fn controls(session: &Rc<Session>) -> Option<impl IntoView + use<>> {
                     .focus_ring()
             })
     };
-    let (short, long, rapid) = (start.clone(), start, session.clone());
+    let (short, long, rapid) = (start.clone(), start, thread.clone());
     let next = Cell::new(0);
-    let (step, stop) = (open.clone(), open);
-    let (stepped, stopped) = (conversation.clone(), conversation);
     let is_calm = Memo::new(|_| motion::is_calm());
     let row = Stack::horizontal()
         .children((
@@ -219,13 +211,13 @@ pub fn controls(session: &Rc<Session>) -> Option<impl IntoView + use<>> {
                 }),
             ),
             quick("Long", |busy| !busy, Box::new(move || long(QUESTION, &ANSWER))),
-            quick("Rapid", |busy| !busy, Box::new(move || rapidly(rapid.clone(), 6))),
+            quick("Rapid", |busy| !busy, Box::new(move || rapidly(scope, rapid.clone(), 6))),
             quick(
                 "Next part",
                 |busy| busy,
                 Box::new(move || {
-                    if let Some(reply) = step() {
-                        reply.step(&stepped);
+                    if let Some(reply) = open() {
+                        reply.step();
                     }
                 }),
             ),
@@ -233,8 +225,8 @@ pub fn controls(session: &Rc<Session>) -> Option<impl IntoView + use<>> {
                 "Interrupt",
                 |busy| busy,
                 Box::new(move || {
-                    if let Some(reply) = stop() {
-                        reply.stop(&stopped);
+                    if let Some(reply) = open() {
+                        reply.stop();
                     }
                 }),
             ),
@@ -268,23 +260,23 @@ fn switch(label: &'static str, is_on: impl Fn() -> bool + 'static, action: impl 
 
 /// Exchanges that follow each other faster than a hop takes. Every second one
 /// is stopped before it says anything.
-fn rapidly(session: Rc<Session>, left: usize) {
+fn rapidly(scope: Scope, thread: Rc<Thread>, left: usize) {
     if left == 0 {
         return;
     }
     let (prompt, parts) = SHORT[left % 2];
-    let reply = ask(&session, prompt, parts, 0);
+    let reply = ask(scope, &thread, prompt, parts, 0);
     Timer::after(Duration::from_millis(120), move || {
         if left.is_multiple_of(2) {
-            reply.step(&session.conversation)
+            reply.step()
         } else {
-            reply.stop(&session.conversation)
+            reply.stop()
         }
-        Timer::after(Duration::from_millis(60), move || rapidly(session, left - 1));
+        Timer::after(Duration::from_millis(60), move || rapidly(scope, thread, left - 1));
     });
 }
 
-pub fn view(session: &Rc<Session>, reply: Rc<Reply>, room: Room) -> impl IntoView + use<> {
+pub fn view(thread: &Rc<Thread>, reply: Rc<Reply>, room: Room) -> impl IntoView + use<> {
     let (arrived, standing) = (reply.arrived, reply.standing);
     let is_waiting = Memo::new(move |_| arrived.get() == 0 && standing.get() == Standing::Open);
     let mascot = Mascot::new();
@@ -295,7 +287,7 @@ pub fn view(session: &Rc<Session>, reply: Rc<Reply>, room: Room) -> impl IntoVie
         }
         waiting
     });
-    let conversation = session.conversation.clone();
+    let enlarged = thread.enlarged;
     let shown = reply.clone();
     let is_text = reply.parts.iter().all(|part| matches!(part, Part::Text(_)));
     let count = reply.parts.len();
@@ -328,7 +320,7 @@ pub fn view(session: &Rc<Session>, reply: Rc<Reply>, room: Room) -> impl IntoVie
                     .children(equation(SUM))
                     .style(move |s| s.width_full().min_width(0.0).padding_horiz(room.inset()))
                     .into_any(),
-                Part::Figure => roots::figure(shown.roots.clone(), conversation.enlarged, room).into_any(),
+                Part::Figure => roots::figure(shown.roots.clone(), enlarged, room).into_any(),
                 Part::Python => code(python(), room).into_any(),
             },
         )
@@ -346,9 +338,7 @@ pub fn view(session: &Rc<Session>, reply: Rc<Reply>, room: Room) -> impl IntoVie
                 .margin_bottom(if is_text { 9.0 } else { 12.0 })
                 .apply_if(standing.get() != Standing::Stopped, |s| s.hide())
         });
-    let conversation = session.conversation.clone();
-    let stop =
-        button(Some(icon::SQUARE), || "Stop".into(), Emphasis::Plain, || true, move || reply.stop(&conversation));
+    let stop = button(Some(icon::SQUARE), || "Stop".into(), Emphasis::Plain, || true, move || reply.stop());
     let content = Stack::vertical().children((parts, note)).style(|s| s.width_full().min_width(0.0));
     let is_wide = Memo::new(move |_| !is_text && arrived.get() > 0);
     incoming(
@@ -389,7 +379,7 @@ print‹n›(abs‹n›(s) < 1e-12‹d›)";
         rest = after;
     }
     add(rest, Ink::Text);
-    Code { language: "Python", spans, output: Some("True") }
+    Code { language: "Python".into(), spans, output: Some("True") }
 }
 
 #[cfg(test)]

@@ -1,5 +1,4 @@
-//! An open paper with everything that belongs to it: its pages, its source
-//! view and its conversation.
+//! An open paper with everything that belongs to it: its pages and its source view.
 
 use std::ops::Range;
 use std::path::Path;
@@ -12,8 +11,6 @@ use exposition_workspace::state::State;
 use exposition_workspace::tex::{Build, Diagnostic, Effort, Place, Source, SourceSpan};
 use floem::prelude::*;
 
-use crate::conversation::{Conversation, Passage};
-use crate::lean::Lean;
 use crate::manuscript::Viewer;
 use crate::panes::Panes;
 use crate::paper::Paper;
@@ -44,33 +41,22 @@ pub struct Session {
     pub source: Rc<SourceView>,
     /// It and the other files of the project that are open.
     pub sources: Rc<Sources>,
-    pub conversation: Rc<Conversation>,
     pub panes: Panes,
     pub notice: RwSignal<Option<String>>,
 }
 
 impl Session {
     /// Make a paper of an open file, all of which is saved.
-    pub fn open(
-        state: Arc<State>,
-        source: Rc<SourceView>,
-        sources: Rc<Sources>,
-        panes: Panes,
-        desk: Desk,
-        lean: &Rc<Lean>,
-    ) -> Rc<Self> {
+    pub fn open(state: Arc<State>, source: Rc<SourceView>, sources: Rc<Sources>, panes: Panes, desk: Desk) -> Rc<Self> {
         let scope = Scope::new();
-        let paper = Paper::of(state.clone(), source.file.clone(), sources.clone(), scope);
+        let paper = Paper::of(state, source.file.clone(), sources.clone(), scope);
         let viewer = Viewer::new(paper.clone(), desk);
-        let conversation = Conversation::open(state, paper.clone(), source.clone(), viewer.clone(), lean.clone());
         let notice = scope.create_rw_signal(None);
-        Rc::new(Self { number: xvc_core::next_id(), paper, viewer, source, sources, conversation, panes, notice })
+        Rc::new(Self { number: xvc_core::next_id(), paper, viewer, source, sources, panes, notice })
     }
 
-    /// Show this paper no more. Its files stay open, and Lemma goes on with what
-    /// it was asked.
+    /// Show this paper no more. Its files stay open.
     pub fn close(&self) {
-        self.conversation.close();
         self.viewer.close();
         self.paper.set_quitting(true);
         self.paper.forget_responses();
@@ -107,12 +93,6 @@ impl Session {
                 notice.set(None);
             }
         });
-    }
-
-    /// Show the passage of the main document around a range that was read from
-    /// `revision`, with the caret at its start.
-    pub fn reveal(&self, range: Range<usize>, revision: u64) {
-        self.reveal_in(&self.source, range, revision);
     }
 
     /// Show the source of a stretch of the pages, in whichever file it is. The
@@ -177,25 +157,6 @@ impl Session {
         }
     }
 
-    /// Hand the text selected on the page to the composer. Lemma works on the
-    /// main document, so a passage of another file is not handed over, and it is
-    /// said why.
-    pub fn attach_selection(&self) {
-        let Some((build, span)) = self.viewer.selected() else { return };
-        if let Some(other) = build.files_of(&span).into_iter().find(|file| *file != 0) {
-            let name = self.sources.name(&build.sources[other].path);
-            return self
-                .conversation
-                .refuse(format!("This is in {name}. Lemma works on {} for now.", self.paper.name()));
-        }
-        self.conversation.attach(Passage {
-            file: self.paper.name(),
-            text: build.span_text(&span),
-            range: build.span_source(&span).map(|source| source.range),
-            revision: build.revision,
-        });
-    }
-
     /// The revisions of an open file that two builds were made from.
     fn revisions(&self, from: &Source, to: &Source) -> Option<(Rc<SourceView>, u64, u64)> {
         let source = self.sources.find(&from.path)?;
@@ -228,17 +189,5 @@ impl Session {
         let (source, before, after) = self.revisions(from, to)?;
         let range = source.file.log().translate_between(span.range, before, after).ok()?;
         Some(SourceSpan { file, range })
-    }
-
-    /// Whether something was written to Lemma, or put beside it, and not sent.
-    pub fn has_draft(&self) -> bool {
-        let conversation = &self.conversation;
-        !conversation.draft_text().trim().is_empty() || conversation.attached.with_untracked(Option::is_some)
-    }
-
-    /// Send the draft to Lemma.
-    pub fn send(&self) {
-        self.conversation.send();
-        self.viewer.clear_selection();
     }
 }

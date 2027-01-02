@@ -9,7 +9,7 @@ use floem::prelude::*;
 use floem::views::editor::text::Document;
 
 use super::Shell;
-use crate::conversation::Passage;
+use crate::assistant::thread::Passage;
 use crate::file::OpenFile;
 use crate::link;
 use crate::menu::Act;
@@ -18,6 +18,9 @@ use crate::over::{Over, Question};
 use crate::reader::reference::Reference;
 use crate::source::SourceView;
 use crate::sources::Sources;
+
+/// So long Lemma may go on by itself after the window was closed, in seconds.
+const ALONE: u64 = 900;
 
 /// How what is open goes away.
 #[derive(Clone)]
@@ -116,7 +119,11 @@ impl Shell {
         self.note_places();
         let losses = self.losses();
         if losses.is_empty() {
-            return true;
+            let is_at_work = Effect::untrack(|| self.assistant.is_busy()) && !self.quitting.get_untracked();
+            if is_at_work {
+                self.ask_about_the_rest();
+            }
+            return !is_at_work;
         }
         // Quitting asks by itself, once Lemma has ended.
         if !self.quitting.get_untracked() {
@@ -125,7 +132,29 @@ impl Shell {
         false
     }
 
-    /// End this application and Lemma with it. Closing the window leaves Lemma
+    /// Lemma is at work, and goes on without this window only if that is allowed.
+    fn ask_about_the_rest(self: &Rc<Self>) {
+        come_forward();
+        let text = format!(
+            "Lemma can finish the answer without the window. It keeps to the limits of the question, changes no file \
+             meanwhile, and pauses after {} minutes at the latest. If you pause it, nothing more is used until you go on.",
+            ALONE / 60
+        );
+        let close = |shell: &Rc<Self>| {
+            shell.wind_up();
+            Window::current().close();
+        };
+        let mut question = Question::new("Lemma is still working", text, "Stay")
+            .or("Let it finish", move |shell| {
+                let window = shell.clone();
+                shell.assistant.allow_background(ALONE, move || close(&window));
+            })
+            .also("Pause and close", close);
+        question.is_about_closing = true;
+        self.ask(question);
+    }
+
+    /// End this application and Lemma with it. Closing the window can leave Lemma
     /// to finish what it is doing; this does not.
     pub fn quit(self: &Rc<Self>) {
         if self.quitting.get_untracked() || self.is_held_open() {
@@ -143,7 +172,11 @@ impl Shell {
 
     /// Save everything and go, unless something would be lost that was not `given_up`. Then that is asked about.
     fn go(self: &Rc<Self>, way: Way, given_up: &Losses) {
-        let losses = self.losses();
+        let mut losses = self.losses();
+        if matches!(way, Way::Project(_)) {
+            // What was written to Lemma stays with the project that it is about.
+            losses.message = None;
+        }
         if !losses.are_within(given_up) {
             return self.ask_to_discard(way, losses);
         }
@@ -167,8 +200,8 @@ impl Shell {
     fn end_with_lemma(self: &Rc<Self>, given_up: Losses) {
         let set = |shell: &Self, quitting: bool| {
             shell.quitting.set(quitting);
+            shell.assistant.set_quitting(quitting);
             if let Some(session) = shell.session.get_untracked() {
-                session.conversation.set_quitting(quitting);
                 session.paper.set_quitting(quitting);
             }
         };
@@ -189,7 +222,7 @@ impl Shell {
                 shell.ask_to_discard(Way::Application, losses);
             }
         });
-        link::quit_lemma(self.state.clone(), ended);
+        link::quit_runtime(self.state.clone(), ended);
     }
 
     /// Whether to close changes nothing now, because that is what is asked already, or because files are being written.
@@ -227,9 +260,7 @@ impl Shell {
             let text = card.map(|card| String::from(&card.text.text())).unwrap_or_default();
             (paper, text)
         });
-        let session = self.session.get_untracked().filter(|session| session.has_draft());
-        let message =
-            session.map(|session| (session.conversation.draft_text(), session.conversation.attached.get_untracked()));
+        let message = self.assistant.unsent();
         Losses { files: files.collect(), notes: notes.collect(), message }
     }
 
@@ -291,6 +322,7 @@ impl Shell {
         self.end_stretch();
         self.lean.stop();
         self.retire_servers();
+        self.assistant.leave();
     }
 }
 

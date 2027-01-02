@@ -2,7 +2,7 @@
 
 What works in the prototype, how it was checked, and what has not been tried. For how each part behaves, see [functionality.md](functionality.md).
 
-"Test" means `cargo test` covers it. "Process test" means `cargo test` runs the real `lemma.exe` against a stand-in for the window. "Driven" means it was exercised in the running application on Windows 11, by a script that clicks, drags and types, with the file on disk compared afterwards. "Ordinary build" means the same without the support for scripts built in.
+"Test" means `cargo test` covers it. "Process test" means `cargo test` runs the real `exposition-runtime.exe` with a stand-in for the window and one for Lemma. "Package test" means the same with the Lemma that comes along, without an account or a network; it runs only when it is asked for. "Driven" means it was exercised in the running application on Windows 11, by a script that clicks, drags and types, with the file on disk compared afterwards. "Ordinary build" means the same without the support for scripts built in. Where a question to Lemma was driven, the service behind it was a stand-in on the same computer that answers by rules. No question has been put to OpenAI or Anthropic, and nobody has signed in there.
 
 ## Works
 
@@ -357,15 +357,8 @@ Checked with Lean 4.35.0 and a Mathlib of the same version, in a small project w
 | Save, close and reopen a Lean file with the same text | Driven |
 | Leave the pages where they are while working in Lean, to the pixel | Driven |
 | Work without a paper, with InfoView on the right | Driven |
-| Lemma looks up a goal in the same file or in one that is not open, and nothing else in the window moves | Server test, process test, driven |
-| Wait for a goal that takes Lean 80 seconds, in a file that is in no tab | Driven |
-| Keep one file with the server for Lemma's questions, however many files they go through, and end a server that no file has needed for a minute | Driven |
-| Lemma's answer follows an unsaved edit, also one made while the question waits | Test, driven |
-| Show no goal when the theorem is gone, or when several have its name | Test, driven |
 | Two projects open at once, each with its own server: the goals of one are never shown for the other | Test, driven once |
-| Close the window, or end Lemma, while a question about a goal waits | Process test, driven |
 | End the language server or one of its files while typing: the text is saved, LaTeX goes on, and a retry continues with the current text | Driven |
-| End the language server while a theorem is being searched for: Lemma says why there is no goal | Driven |
 | Refuse a Lean file that is open in another window at once, and open it when it is free | Driven |
 | Missing Lean version, packages missing or not at a readable revision, or no project: say so, start and fetch nothing | Test, driven |
 | End Lean with the window and with **Quit eXposition**, and leave another Lean alone | Driven |
@@ -378,7 +371,6 @@ Checked with Lean 4.35.0 and a Mathlib of the same version, in a small project w
 | List what is unfinished in a file of 1,300 lines while Lean checks, after an edit near its end, without words in comments | Test, driven |
 | Outline, declarations of the project and its packages, uses by file, and the way back | Test, server test, driven |
 | Lean 4.27.0, which writes its references in the older way: suggestions, goals and what is unfinished | Driven in one small file |
-| Ask Lemma for a goal while a goal is pinned and a card is open: none of the three moves another | Driven |
 
 **From a statement to its proof.** Checked with the same small paper in LaTeX and in Typst, two chapters, and a Lean file with two theorems named `pair`. "Ordinary" is the plain build, with keys and clicks sent to it by a script.
 
@@ -402,30 +394,65 @@ Checked with Lean 4.35.0 and a Mathlib of the same version, in a small project w
 | No hop for an answer that was stopped or was there before | Driven. For one that failed, by reading the code |
 | The poses of the mark follow the design's table | Test |
 | Ask for no frames while nothing visible moves: at rest, scrolled away, hidden or minimized. Go on when it is seen again | Test for the mark, driven, by counting frames and waits |
-| Older messages leave no waits behind and cost nothing at rest | Counted with 219 prepared exchanges, and with 40 recorded ones before and after a restart |
+| Older messages leave no waits behind and cost nothing at rest | Counted with 219 prepared exchanges |
 | Keep the reader's place when the window, the pane or the text size changes, and when an answer arrives while they read elsewhere | By hand, driven |
 | Keep the unsent message, the page and the source through all of it | Driven |
-| Progress, Stop, held edits, changes, undo, reconnect, try again and a goal from Lean, inside the bubbles | Driven |
-| Copy text with its mathematics | Test |
+| Progress, Stop, Pause, Go on, changes, undo and redo inside the bubbles | Driven |
+| Show headings, lists, tables, code and mathematics, and what is not understood as it was written | Test, driven |
+| Copy an answer with its mathematics in TeX | Test |
 | Stand still when Windows shows no animations, asked at the start and when the window gets the focus | Driven, both ways, with a stand-in for the answer of Windows. The answer itself was only read while animations were on |
 
 Only in the demonstration, which is not part of a build without debug assertions, such as a release build (checked in the program file): the displayed equation, the code and the figure of the roots of unity. The slider was dragged by hand and moved with keys, the figure was played, paused, enlarged and closed again.
 
-### Lemma as a program of its own
+### Lemma and the paper
+
+| Capability | Checked by |
+|---|---|
+| Ask **Is this correct?** about a theorem in a chapter, in LaTeX and Typst, from the source and from the page: Lemma gets the theorem as it reads now, and is told where its definitions and the notation are | Test, driven |
+| A definition in another tab counts as it is on the screen, saved or not | Test, driven |
+| Follow the passage through edits and into the next questions, and say so when it cannot be followed | Test, driven |
+| A question that only asks changes nothing, whatever is allowed | Test, driven |
+| Change something only in a project that is trusted, after a yes if that is wanted, and not at all if the passage was changed meanwhile | Test, driven |
+| Make each change once, also when the window or Lemma ends in the middle of it | Test, process test, driven |
+| Undo and redo what Lemma changed, and keep what was typed since | Test, driven |
+| Move a theorem to another chapter with its label. Its link to Lean stays with it, and the theorem that now has its number gets none | Test, driven, in LaTeX and Typst |
+| Make, move and delete files, with the Recycle Bin and a question before each deletion, and take all of it back | Test, driven |
+| Put a passage that Lemma took out back in its place, also after the window was closed and another program wrote above it | Test, driven |
+| Put a figure that a program made into the paper, and build it | Driven, in LaTeX and Typst |
+| Keep two windows with files of the same names apart | Process test, driven |
+| Ask without a project: nothing of it is sent, not even names | Test, driven |
+| Search in public without anything of the project, and list the sources | Test, driven with stand-ins for both providers |
+
+### Lemma's accounts, limits and work
+
+| Capability | Checked by |
+|---|---|
+| Sign in with ChatGPT in the browser, cancel, sign out, and switch the way off | Package test for the switch. The rest driven, with a stand-in for OpenAI's sign-in |
+| Save, replace and remove keys. A key is in no record, no log and no argument | Process test, package test, driven |
+| Ask before another account pays for a conversation, and never pay with another by itself | Test, driven |
+| Queue questions, add to the one that is open, pause, go on and stop | Test, driven |
+| Pause at a limit, and go on with more of what was used up | Test for requests, time and cost. Requests also driven |
+| Persist, programs, a helper that works alone and one that looks for errors | Driven |
+| Check a coloring of a graph and a refutation, and refuse wrong ones | Package test. The coloring also driven |
+| Bring a file of yours to programs, with the columns that you choose | Test, driven |
+| Read the goal and Lean's messages of a file that is open in eXposition | Test, driven |
+| Keep a file with the program that made it, save a copy, export it with its sources and look at it again | Package test, driven |
+| List, open and delete conversations | Driven |
+| Show the messages of the earlier demonstration apart, and undo its edits | Test, driven |
+
+### The program between the window and Lemma
 
 | Capability | Checked by |
 |---|---|
 | Open, write, save, typeset and navigate with no Lemma running | Driven |
-| End Lemma after it wrote and before it said so: opening the sample again finds the change, sends nothing and copies nothing | Driven |
-| Crash the window before the request is confirmed: Lemma corrects and compiles once, and the paper opens with one response that can be undone | Driven |
-| Carry out a request once, however often it arrives | Test, process test |
-| Close the window during a request and return to it from the icon | Driven |
-| End Lemma during a request: the window says so, stays usable, and sends nothing by itself | Driven |
-| Recognise an edit that was written but never recorded, and not repeat it | Test, process test |
-| Leave an open paper alone while its window does not answer | Process test |
-| Stop a request before it writes, and say what was saved when it is too late | Process test, driven |
-| Quit while Lemma compiles, and leave no program running | Process test, driven |
-| Keep automated tests out of your own data folder: without a folder of their own, neither the automated window nor Lemma starts | Test, process test, driven |
+| Start only the Lemma that came along and is unchanged | Test, process test, driven |
+| With a changed part that only programs need, go on answering, run none, and say why | Test, driven |
+| Come back while a question goes on without a window: see it at work, and take that leave back | Test, driven |
+| Go back to the version before this one and forth again, with conversations and unsaved text still there | Driven |
+| Give a question to one window, and read only what is saved when that is gone | Process test |
+| End Lemma, or the window, during a question: nothing is sent or changed twice, and the question goes on from its conversation | Process test, package test, driven |
+| Quit, and leave no program running | Process test, package test, driven |
+| Keep automated tests out of your own data folder: without a folder of their own, neither the automated window nor the runtime starts | Test, process test, driven |
 
 ## Speed
 
@@ -444,6 +471,24 @@ Only in the demonstration, which is not part of a build without debug assertions
 Nearly all of the difference is the way to the graphics card. Before, the library that draws started every driver for Vulkan, Direct3D 12 and OpenGL and used one of them. Now eXposition first asks whether OpenGL can do what is needed, and then only that is started. Where it cannot, all is as before. Where both versions are made to use OpenGL, this one takes 11 MB more at rest and 33 MB more after the PDF, for asking the driver first. They take the same time: a letter is on the screen after 6 ms, a turn of the wheel in the 90 pages after 6 ms, the pages after a letter in 100 pages of LaTeX after 0.94 s and in 300 pages of Typst after 0.12 s.
 
 Two PDFs of 90 pages beside each other, both read: a turn of the wheel is on the screen after 6 ms, as with one, 95% within 12 ms instead of 7. The second one takes 170 to 190 MB more, which is why no more than two draw at once.
+
+**With Lemma as a program of its own.** Measured on 1 January 2027 with release builds on the same machine, five starts each in turns with a paper of one page. **Before** is the version whose Lemma was a demonstration. These are the middle values.
+
+| | Before | Now |
+|---|---|---|
+| From the start to the window | 277 ms | 278 ms |
+| To the paper on the screen | 529 ms | 520 ms |
+| To the paper on the screen, the very first time | 1077 ms | 1094 ms |
+| Private memory after 30 seconds of rest | 377 MB | 381 MB |
+| Of the working set, not shared with other programs | 210 MB | 215 MB |
+| Handles and threads | 445 and 18 | 445 and 18 |
+| Processor time in a minute of rest, one run each | 0.50 s | 0.42 s |
+| The window is free again after a letter, the slowest 5 of 100 | 3.7 ms or more | 2.8 ms or more |
+| From a letter to the new page in LaTeX | 0.82 s | 0.82 s |
+| The same in Typst | 40 ms | 43 ms |
+| The programs on the disk | 112 MB | 116 MB, and 49 MB for Lemma |
+
+Lemma does not run in any of these. It is ready 0.1 s after something needs it, with all its 613 files compared. With a stand-in for the provider and a development build, a question leaves after 29 ms and its whole answer is on the screen after 64 ms, 95% within 101. **Stop** ends an answer after 41 ms, and a program that runs for it within 0.35 s. **Pause** lets the step end that is going on. What a real provider needs comes on top.
 
 The figures further down are from earlier versions, most of them from development builds. Their memory includes the other drivers.
 
@@ -603,8 +648,6 @@ Memory of Lean in the same project, whose files import parts of Mathlib:
 
 - Files share most of what they hold, the compiled Mathlib. One more file took about 0.14 GB of free memory.
 - "Reserved" is what Windows counts against its limit, the size of memory and page file together. Here the machine's total rose by 2.1 to 2.6 GB with each file. With a small page file, this limit comes first.
-- Six questions to Lemma about six files that were not open left one file with the server. The memory was free again a minute after the last answer.
-- Lean took 5.6 to 5.7 s to find the goal in a new file, 7.0 s when its server had to start again first, and 2 ms for a second question about the same file.
 
 The window held about 0.4 GB.
 
@@ -638,17 +681,22 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 ## Limitations
 
 **Lemma**
-- What it says is scripted. No model, provider or network is involved. The goals it shows come from Lean.
-- The correction is offered only for the theorem in the sample paper.
-- It looks up the goal before the last step of a proof by tactics, and no other place. It writes no proofs.
-- It finds a theorem by reading the text, not by asking Lean. Names made by macros or attributes are not found.
-- It works on the main document only. A passage of a chapter cannot be sent to it.
-- It needs the window for a goal, because Lean belongs to the window.
-- One request at a time, and one conversation for each paper. A conversation cannot be cleared from the window.
-- What was typed right before a crash is lost: at most what came since the last save, about two seconds. Text that could not be saved is kept as often, and lost to the same extent.
-- If the window hangs without ending, Lemma waits for it. It does not edit the file behind it.
-- Lemma's icon may be hidden behind the **^** arrow of the taskbar. Windows decides that.
-- The connection between the two programs is open to your Windows account only. Another program that runs under your account could use it to send the two scripted prompts, stop a request or quit. It cannot make Lemma run a command or write text of its choice.
+- It was never tried with OpenAI or Anthropic themselves: no real question, sign-in, renewal, bill or refusal. What their models say about a paper, and how well, is not known from here.
+- What a model says can be wrong, also when it sounds certain. A helper is the same model. Only what a checker or Lean accepted was checked, and only as it is stated there.
+- Your question and what Lemma reads for it leave your computer. Conversations on this computer are not encrypted.
+- Which words of a question ask for a change is told from its first words, in English. In doubt it only reads, or asks. The button beside the project decides instead.
+- What a passage depends on is found by reading the text: labels, citations, commands and definitions. What a package or a macro makes up is not found. Lemma can still read the files.
+- It reads and writes texts of the project: LaTeX, Typst, bibliographies, Lean and plain text. It reads no notebook and none of your PDFs, and sees figures only as files.
+- A passage selected in another PDF cannot be sent.
+- It reads goals only from a Lean file that is open while its server runs. It starts none.
+- One conversation works at a time with each provider. Questions in another wait.
+- A conversation keeps its provider and model.
+- The dollars are list prices and an upper estimate, not your bill. A ChatGPT plan has a limit of its own that is not shown.
+- Without a window, files are read as they are saved and nothing is changed.
+- C++, Lean with Mathlib and packages from PyPI have to be fetched first. None of these downloads was tried from eXposition.
+- Which Lemma is used is fixed for each version of eXposition. Another one is refused, also a newer one.
+- Its icon may be hidden behind the **^** arrow of the taskbar. Windows decides that.
+- The connection between the programs is open to your Windows account only. Another program that runs under your account could use it to ask questions that your account pays for, to read conversations, or to quit.
 
 **Lean**
 - Nothing is installed, fetched or built. A file that imports another file of the project sees that one as it was last built with `lake build`, not as it is in the editor.
@@ -667,7 +715,6 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - What a declaration says is compared by its words, with the variables and open namespaces before it. A definition it uses can change without the link noticing. In a `def` or a `structure` every change counts. Where the proof begins cannot always be told, and then every change asks.
 - If a chapter is read by a name that a macro or a loop makes, no link of that paper is certain, and none can be made.
 - Links are kept on this computer and do not travel with the project.
-- Without a paper there is no Lemma, although looking up a goal does not need one: requests, their record and the conversation all belong to a paper.
 - The memory of Lean is not limited, and every file open in a tab adds to it.
 
 **Papers**
@@ -703,7 +750,6 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - If something goes wrong inside a package while the pages are laid out, for example in a CeTZ drawing, Typst does not say which place of the paper used it. The message has no line then.
 - A paper that is long and uses many packages takes much memory: the compiler about 0.9 GB for the thesis named above.
 - Settings such as inputs for `sys.inputs`, another root folder or HTML as the result are not offered.
-- Lemma's demonstration works with the LaTeX sample only.
 
 **Version history**
 - It is on this computer only and is no backup.
@@ -762,7 +808,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Text composed by an input method gets no closing brackets.
 - What is typed into a form that is still open, such as an entry for the bibliography, does not count as unsaved. If nothing else would be lost, the window closes without a question, and the form goes with it.
 - Undo history is lost when the application or the project closes. It also is when an open Lean file is renamed or moved, or when a file gets a name that is not text; you are asked first.
-- Mathematics in Lemma's messages is set in one line, with simple superscripts and subscripts. Fractions and displayed formulas are not supported. The equation in the demonstration is a picture made beforehand.
+- Mathematics in Lemma's messages is set by eXposition itself and not by TeX: fractions, roots, sums, matrices, superscripts and subscripts. What it does not know is shown as TeX. The equation in the demonstration is a picture made beforehand.
 - Mathematics in your own messages is shown as you typed it.
 
 **Security**
@@ -770,7 +816,7 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Lean runs code from the project and its packages with your permissions as soon as a file is opened. Open only projects you trust.
 
 **Interface**
-- Settings are the theme, the text size and whether a paper may be looked up. The theme does not follow Windows.
+- The theme does not follow Windows.
 - The window is drawn with OpenGL where the driver can do that. If your driver shows something wrong, set the variable `WGPU_BACKEND` to `vulkan` before you start eXposition. It then takes more memory.
 - Files are moved with the menu, not by dragging, and one at a time. There is no undo for it, but deleted files can be restored from the Recycle Bin.
 - After a project was moved and found again with **Locate…**, its tabs come back where they were, but which parts of the window are shown, and the place on the pages, start anew.
@@ -784,6 +830,8 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 
 ## Not tested
 
+- Lemma with a real account of OpenAI or Anthropic, and every download for programs and checks.
+- Lemma over hours of use, or with conversations of hundreds of questions.
 - macOS and Linux.
 - Windows set to a display scaling other than 100%. The window was looked at with 125% and 150% set inside the application, which draws the same way, and a change of scaling is tested without a screen. Moving a window between two monitors of different scaling was not tried.
 - Closing the window from the taskbar while it is minimized or behind others and something is not saved. It is told to come to the front with the question, which a test without a screen cannot see.

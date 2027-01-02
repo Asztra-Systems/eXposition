@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::assistant::choices::Choices;
 use crate::kept::Kept;
 use crate::layout::Arrangement;
 use crate::reader::is_same;
@@ -131,6 +132,15 @@ impl Preferences {
 
     pub fn set_lookups(&self, are_allowed: bool) {
         self.set("lookups", are_allowed);
+    }
+
+    /// How questions are asked. What an older version has kept gets what is new since.
+    pub fn lemma(&self) -> Choices {
+        self.part("lemma").unwrap_or_default()
+    }
+
+    pub fn set_lemma(&self, choices: &Choices) {
+        self.set("lemma", choices);
     }
 
     pub fn window(&self) -> Option<WindowPlace> {

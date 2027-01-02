@@ -12,6 +12,7 @@ use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::file::FileDialog;
 use floem::kurbo::{Point, Rect, Size, Vec2};
 use floem::prelude::*;
+use floem::reactive::Trigger;
 use floem::taffy::FlexWrap;
 use floem::ui_events::keyboard::Modifiers;
 use floem::ui_events::pointer::PointerButton;
@@ -80,6 +81,8 @@ pub struct SourceView {
     /// Its new name can make a manuscript of a note.
     pub kind: RwSignal<Kind>,
     editor: RefCell<Option<Editor>>,
+    /// Whoever follows the editor hears here that there is another one.
+    is_shown: Trigger,
     place: Rc<Place>,
     /// What the editor begins with, once there is one.
     start: Cell<Option<Left>>,
@@ -91,12 +94,14 @@ pub struct SourceView {
 
 impl SourceView {
     pub fn new(file: Rc<OpenFile>, kind: Kind) -> Rc<Self> {
-        let (pointed_out, kind) = (Glow::new(file.scope), file.scope.create_rw_signal(kind));
+        let scope = file.scope;
+        let (pointed_out, kind) = (Glow::new(scope), scope.create_rw_signal(kind));
         Rc::new_cyclic(|this| Self {
-            writing: Writing::new(this.clone(), file.scope),
+            writing: Writing::new(this.clone(), scope),
             file,
             kind,
             editor: RefCell::default(),
+            is_shown: scope.create_trigger(),
             place: Rc::default(),
             start: Cell::default(),
             placeholder: RefCell::default(),
@@ -186,6 +191,7 @@ impl SourceView {
 
     /// Follow the caret and what is selected.
     pub fn moves(&self) {
+        self.is_shown.track();
         if let Some(editor) = self.editor() {
             editor.cursor.track();
         }
@@ -657,6 +663,7 @@ fn editor(shell: &Rc<Shell>, source: &Rc<SourceView>, shown: Memo<bool>) -> impl
             .smart_tab(true)
     });
     source.editor.replace(Some(editor.editor().clone()));
+    source.is_shown.notify();
     source.begin(editor.editor());
     let document = file.document();
     source.place.keep(editor.editor().clone(), &document, shown);

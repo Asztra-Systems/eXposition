@@ -96,6 +96,7 @@ impl State {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(crate::lemma::receipts::SCHEMA)?;
         crate::rehearsal::trace_into(&folder);
         Ok(Arc::new(Self {
             folder,

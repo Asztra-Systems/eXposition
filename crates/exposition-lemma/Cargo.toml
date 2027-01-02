@@ -1,17 +1,22 @@
 [package]
 name = "exposition-lemma"
-description = "Lemma's runtime: runs a turn, asks for edits and builds, and outlives the desktop."
+description = "The runtime of eXposition: starts Lemma, passes on what it says, and outlives the desktop."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# Lemma itself is another program, which comes in a folder of its own. Two with one name
+# would be taken for each other.
 [[bin]]
-name = "lemma"
+name = "exposition-runtime"
 path = "src/main.rs"
 
 [dependencies]
 exposition-workspace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+xvc-base.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 png.workspace = true
@@ -20,7 +25,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 exposition-workspace = { workspace = true, features = ["disposable"] }
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

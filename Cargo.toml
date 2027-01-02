@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/exposition-app", "crates/exposition-lemma", "crates/exposition-typst", "crates/exposition-workspace"]
-# The desktop starts Lemma from the folder it is in itself, so both are built. It
+# The desktop starts the runtime from the folder it is in itself, so both are built. It
 # starts the program for Typst from there too, which takes a while to build once:
 # cargo build -p exposition-typst
 default-members = ["crates/exposition-app", "crates/exposition-lemma"]

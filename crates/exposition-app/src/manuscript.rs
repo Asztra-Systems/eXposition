@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,8 +25,9 @@ use crate::widgets::{
     Emphasis, button, chip, file_icon, icon, icon_button, maybe, notice, press_button, spacer, text, with_live_tip,
 };
 
-/// Changed passages of the main document to point out once a build shows them.
+/// Changed passages of a file to point out once a build shows them.
 struct News {
+    path: PathBuf,
     revision: u64,
     ranges: Vec<Range<usize>>,
 }
@@ -64,9 +66,9 @@ impl Viewer {
         self.reader.close();
     }
 
-    /// Point out passages in the next pages that show them.
-    pub fn announce(&self, revision: u64, ranges: Vec<Range<usize>>) {
-        self.news.replace(Some(News { revision, ranges }));
+    /// Point out passages of a file in the next pages that show them.
+    pub fn announce(&self, path: PathBuf, revision: u64, ranges: Vec<Range<usize>>) {
+        self.news.replace(Some(News { path, revision, ranges }));
     }
 
     /// The selected text with the build it was selected in.
@@ -127,7 +129,9 @@ impl Host for Manuscript {
     }
 
     fn selected(&self) {
-        self.0.attach_selection();
+        if let (Some(shell), Some((build, span))) = (self.1.upgrade(), self.0.viewer.selected()) {
+            shell.assistant.select_on_page(&shell, &build, &span);
+        }
     }
 
     /// The first line in view stays where it is on the screen.
@@ -161,12 +165,21 @@ impl Host for Manuscript {
         let Some(shown) = viewer.reader.shown.get_untracked() else { return };
         let Some(build) = shown.document.build() else { return };
         trace("pages shown", &format!("revision {}", build.revision));
-        let news = viewer.news.borrow_mut().take_if(|news| news.revision <= build.revision);
-        if let Some(news) = news {
-            let log = self.0.paper.log();
-            let now = |range| log.translate_between(range, news.revision, build.revision).ok();
+        // The text of that file which these pages were made of, if it has the news.
+        let place = |news: &News| {
+            let source = self.0.sources.find(&news.path)?;
+            let file = build.file_of(&news.path)?;
+            let revision = source.file.revision_of(build.sources[file].hash)?;
+            (news.revision <= revision).then_some((source, file, revision))
+        };
+        let found = viewer.news.borrow().as_ref().and_then(place);
+        if let Some((source, file, revision)) = found
+            && let Some(news) = viewer.news.take()
+        {
+            let log = source.file.log();
+            let now = |range| log.translate_between(range, news.revision, revision).ok();
             let spans = news.ranges.into_iter().filter_map(now);
-            let spans = spans.filter_map(|range| build.span_of_source(&SourceSpan { file: 0, range }));
+            let spans = spans.filter_map(|range| build.span_of_source(&SourceSpan { file, range }));
             viewer.reader.point_out(spans.collect());
         }
     }

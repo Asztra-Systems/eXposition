@@ -1,0 +1,20 @@
+[
+  {
+    "variant": "full",
+    "revision": "6e2da569d4e18bd30f5ae5eb1d3c802b48d75f00",
+    "platform": "x86_64-pc-windows-msvc",
+    "protocol": 1,
+    "state_formats": { "conversations": 7, "evidence": 1 },
+    "manifest": "eeddea994946acecb43307662c1b4df942f4c86345880406f584dad5636ec3a3",
+    "engine": "f6a66675423cc530af0d79274a3f19940875d111d093f3eabf7adca69884c7f5"
+  },
+  {
+    "variant": "key-only",
+    "revision": "6e2da569d4e18bd30f5ae5eb1d3c802b48d75f00",
+    "platform": "x86_64-pc-windows-msvc",
+    "protocol": 1,
+    "state_formats": { "conversations": 7, "evidence": 1 },
+    "manifest": "d1b467ae33c357cd342dff5e5ea538fb1dfb58b86592481f4099dcd41656c31e",
+    "engine": "821ede3ad4f8e2e05181ae72d7fa8cc1a39f6fb4e16aa768f3a0094264e699ac"
+  }
+]

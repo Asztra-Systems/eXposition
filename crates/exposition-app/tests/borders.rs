@@ -52,7 +52,7 @@ fn only_the_desktop_has_an_interface() {
 
 /// Whatever stands behind these messages can then be replaced without the desktop.
 #[test]
-fn only_two_places_of_the_desktop_talk_to_lemma() {
+fn only_these_places_of_the_desktop_talk_to_the_runtime() {
     let mut users: Vec<_> = sources("crates/exposition-app/src")
         .into_iter()
         .filter(|(_, text)| text.contains("wire::") || text.contains("workspace::wire"))
@@ -60,5 +60,19 @@ fn only_two_places_of_the_desktop_talk_to_lemma() {
         .filter(|name| !name.contains("tests"))
         .collect();
     users.sort();
-    assert_eq!(users, ["conversation.rs", "link.rs"]);
+    assert_eq!(users, ["assistant.rs", "assistant/engines.rs", "link.rs"]);
+}
+
+/// Questions are answered by the Lemma that comes along, and by nothing here.
+#[test]
+fn nothing_here_talks_to_a_model_or_is_called_lemma() {
+    for package in ["exposition-app", "exposition-workspace", "exposition-lemma", "exposition-typst"] {
+        let manifest = read(format!("crates/{package}/Cargo.toml"));
+        assert!(!manifest.contains("name = \"lemma\""), "{package}");
+        for (name, text) in sources(&format!("crates/{package}/src")) {
+            for host in ["api.openai.com", "api.anthropic.com", "chatgpt.com", "auth.openai.com"] {
+                assert!(!text.contains(host), "{package}/{name}: {host}");
+            }
+        }
+    }
 }

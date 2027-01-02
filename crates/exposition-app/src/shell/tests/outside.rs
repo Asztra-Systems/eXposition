@@ -4,13 +4,13 @@
 use exposition_workspace::changes::ChangeSet;
 use exposition_workspace::files::ContentHash;
 use exposition_workspace::history::{Author, Happened};
-use exposition_workspace::runs::Run;
+use exposition_workspace::lemma::receipts::{EditedFile, Effect, Group, Receipt, Standing};
 use exposition_workspace::state::PaperId;
 use exposition_workspace::unsaved::{self, Unsaved};
 
 use super::projects::{Desk, desk, patiently};
 use super::*;
-use crate::file::SaveState;
+use crate::file::{Made, SaveState};
 
 const MAIN: &str = "\\documentclass{article}\n\\begin{document}\n\\input{proof}\n\\end{document}\n";
 const PROOF: &str = "Book/proof.tex";
@@ -542,13 +542,34 @@ fn text_that_was_kept_where_a_file_comes_to_is_not_lost() {
 fn an_edit_of_lemmas_that_made_way_for_theirs_is_not_put_on_record_later() {
     let (mut desk, file) = with_proof(FIRST);
     let state = desk.test.shell.state.clone();
-    let run = Run::new(&desk.at(PROOF), "Correct this.".into(), None);
-    assert!(state.accept(&run).unwrap());
+    let made = Made { engine: "exposition/openai".into(), operation: "o1".into(), run: "r1".into() };
+    let text = EditedFile {
+        path: desk.at(PROOF),
+        before: ContentHash::of(FIRST.as_bytes()),
+        after: None,
+        changes: Vec::new(),
+    };
+    let receipt = Receipt {
+        engine: made.engine.clone(),
+        operation: made.operation.clone(),
+        run: made.run.clone(),
+        tool: "edit_document".into(),
+        project: "p1".into(),
+        arguments: String::new(),
+        document: None,
+        revision: None,
+        approval: None,
+        group: Group::default(),
+        standing: Standing::Begun,
+        effect: Some(Effect::Edit(text)),
+        answer: None,
+    };
+    state.begin_receipt(&receipt).unwrap();
     write(&desk, PROOF, "Theirs.\n");
     file.write_in(&[(0..0, "Lemma's. ".into())]);
     let told: Rc<RefCell<Vec<Result<(), String>>>> = Rc::default();
     let hears = told.clone();
-    file.save_edit(&run.id, RwSignal::new(ChangeSet::default()), move |saved| hears.borrow_mut().push(saved));
+    file.save_edit(made.clone(), RwSignal::new(ChangeSet::default()), move |saved| hears.borrow_mut().push(saved));
     desk.until("it asks", |_| is(&file, SaveState::ChangedOnDisk));
     file.resolve_disk_change(true);
     assert!(matches!(told.borrow()[..], [Err(_)]));
@@ -556,7 +577,7 @@ fn an_edit_of_lemmas_that_made_way_for_theirs_is_not_put_on_record_later() {
     desk.test.type_in("Mine. ");
     desk.until("mine is saved", |desk| desk.read(PROOF).unwrap() == "Mine. Theirs.\n");
     desk.until("that is known", |_| is(&file, SaveState::Saved));
-    assert_eq!(state.run(&run.id).unwrap().unwrap().edit, None);
+    assert_eq!(state.receipt(&made.engine, &made.operation).unwrap().unwrap().standing, Standing::Begun);
     let timeline = state.tracked().unwrap();
     timeline.close().unwrap();
     assert!(timeline.versions().unwrap().iter().all(|version| version.runs.is_empty()));

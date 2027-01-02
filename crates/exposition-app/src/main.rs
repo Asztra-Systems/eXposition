@@ -1,22 +1,28 @@
 //! eXposition: a paper, its source, what it refers to, Lean and Lemma in one window.
 
-// Equations and code in an answer have only the demonstration to show them yet.
-#![cfg_attr(not(debug_assertions), allow(dead_code))]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod answer;
 mod arranging;
+mod assistant;
 mod bibliography;
+mod bring;
 mod bubble;
 mod citing;
-mod conversation;
+mod composer;
+mod connect;
 mod demo;
 mod differences;
+mod earlier;
+mod edits;
+mod evidence;
 mod explorer;
 mod file;
 mod finder;
 mod formulas;
 mod frame;
 mod glow;
+mod history;
 mod hover;
 mod infoview;
 mod inspect;
@@ -31,6 +37,7 @@ mod lemma;
 mod link;
 mod locating;
 mod manuscript;
+mod markup;
 mod mascot;
 mod menu;
 mod motion;
@@ -72,6 +79,7 @@ mod wayfinding;
 mod widgets;
 mod window;
 mod writing;
+mod written;
 
 use std::io::Cursor;
 use std::path::PathBuf;

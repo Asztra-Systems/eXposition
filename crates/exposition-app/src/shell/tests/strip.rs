@@ -54,7 +54,8 @@ impl Desk {
     pub(super) fn named(&self) -> Vec<Named> {
         let focus = tree_update(self.test.window.root_id()).focus;
         let named = |(id, node, place): (NodeId, Node, Rect)| {
-            let name = node.label().filter(|_| matches!(node.role(), Role::Button | Role::Tab))?.into();
+            let name =
+                node.label().filter(|_| matches!(node.role(), Role::Button | Role::Tab | Role::CheckBox))?.into();
             Some(Named { name, place, has_keyboard: id == focus })
         };
         self.read_out().into_iter().filter_map(named).collect()

@@ -1,16 +1,17 @@
-//! Lemma's runtime: a process of its own that works on a request and outlives
-//! the window it came from.
+//! The runtime of eXposition: a process of its own that starts Lemma, passes on what
+//! it says, and outlives the window that a question came from.
 //!
-//! The desktop starts it when a request needs it. It ends when the researcher
-//! quits, or a minute after the last window left it with nothing to do.
+//! The desktop starts it when a question or the settings need it. It ends when the
+//! researcher quits, or a minute after the last window left it with nothing to do.
+//! What Lemma is and knows comes in a folder of its own, see [`engine`].
 
 #![windows_subsystem = "windows"]
 
+mod alone;
+mod engine;
 mod runtime;
-mod script;
 #[cfg(windows)]
 mod tray;
-mod turn;
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -41,12 +42,18 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let folder = State::named_folder().ok_or("the desktop starts Lemma and names its folder")?;
+    let folder = State::named_folder().ok_or("the desktop starts this and names its folder")?;
     let state = State::open(&folder)?;
     let started = Instant::now();
     // One runtime at a time.
-    let Some(_running) = Lock::wait(&state.lemma_lock(), || started.elapsed() > PATIENCE)? else { return Ok(()) };
-    // Whatever an earlier runtime left unfinished, nobody works on now.
+    let mut is_told = false;
+    let give_up = || {
+        // One of an earlier version has to go first. What it was at ends like with a quit.
+        is_told = is_told || wire::end_earlier(&state);
+        started.elapsed() > PATIENCE
+    };
+    let Some(_running) = Lock::wait(&state.lemma_lock(), give_up)? else { return Ok(()) };
+    // Whatever one of an earlier version left unfinished, nobody works on now.
     state.end_abandoned_runs()?;
     let listener = wire::listen(&state)?;
     trace("started", "");

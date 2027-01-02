@@ -372,6 +372,22 @@ impl Build {
         found
     }
 
+    /// The same for each of the files that `span` was typeset from.
+    pub fn span_parts(&self, span: &PageSpan) -> Vec<SourceSpan> {
+        let mut parts: Vec<SourceSpan> = Vec::new();
+        for (index, view) in self.pages.iter().enumerate().take(span.end.page + 1).skip(span.start.page) {
+            for one in view.slots(span, index).filter_map(|slot| view.source_of(slot)) {
+                match parts.iter_mut().find(|part| part.file == one.file) {
+                    Some(part) => {
+                        part.range = part.range.start.min(one.range.start)..part.range.end.max(one.range.end);
+                    }
+                    None => parts.push(one),
+                }
+            }
+        }
+        parts
+    }
+
     /// The files that `span` was typeset from.
     pub fn files_of(&self, span: &PageSpan) -> Vec<usize> {
         let mut files = Vec::new();

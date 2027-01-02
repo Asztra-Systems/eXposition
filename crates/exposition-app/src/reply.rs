@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use floem::AnyView;
 use floem::Clipboard;
 use floem::prelude::*;
 use floem_renderer::usvg;
@@ -13,24 +14,31 @@ use crate::widgets::{icon, icon_of, press_button, quiet_scroll, spacer, text, wi
 
 /// How wide the pane of the conversation is, and what follows from it.
 #[derive(Clone, Copy)]
-pub struct Room(RwSignal<f64>);
+pub struct Room {
+    width: RwSignal<f64>,
+    /// How much of the conversation is in view at once.
+    pub height: RwSignal<f64>,
+    /// Whether the newest answer is to stay in view. It is not where somebody reads
+    /// something else.
+    pub follows: RwSignal<bool>,
+}
 
 impl Room {
     pub fn new() -> Self {
-        Self(RwSignal::new(760.0))
+        Self { width: RwSignal::new(760.0), height: RwSignal::new(0.0), follows: RwSignal::new(true) }
     }
 
     /// Whether that is another width than before.
     pub fn set(self, width: f64) -> bool {
-        let is_new = (self.0.get_untracked() - width).abs() > 0.5;
+        let is_new = (self.width.get_untracked() - width).abs() > 0.5;
         if is_new {
-            self.0.set(width);
+            self.width.set(width);
         }
         is_new
     }
 
     pub fn is_narrow(self) -> bool {
-        self.0.get() < 415.0
+        self.width.get() < 415.0
     }
 
     /// Between the pane's edge and a bubble or Lemma's mark.
@@ -40,7 +48,7 @@ impl Room {
 
     /// The most that a bubble of nothing but text takes.
     pub fn text(self, most: f64) -> f64 {
-        (0.82 * self.0.get()).min(most)
+        (0.82 * self.width.get()).min(most)
     }
 
     /// Between the edge of a long answer and what is in it.
@@ -65,18 +73,28 @@ pub struct Equation {
 /// usable picture there is only the source.
 pub fn equation(equation: Equation) -> impl IntoView {
     let has_picture = usvg::Tree::from_str(equation.picture, &usvg::Options::default()).is_ok();
-    let as_source = RwSignal::new(!has_picture);
     let picture = Svg::new(if has_picture { equation.picture } else { "<svg xmlns='http://www.w3.org/2000/svg'/>" })
         .accessible_label(equation.spoken)
         .style(move |s| {
             let scale = theme::chat_scale();
             s.size(equation.size.0 * scale, equation.size.1 * scale).flex_shrink(0.0).color(theme::reply_text())
         });
+    framed(picture.into_any(), equation.spoken.into(), equation.source.into(), has_picture)
+}
+
+/// A formula in the middle of its line with a way to its source, whatever it was set
+/// with.
+pub fn framed(picture: AnyView, spoken: String, source: String, has_picture: bool) -> impl IntoView {
+    let as_source = RwSignal::new(!has_picture);
+    let picture = Stack::new().children(picture).semantics(move |node| {
+        node.set_role(floem::accesskit::Role::Math);
+        node.set_label(spoken.clone());
+    });
     let picture = quiet_scroll(Scroll::new(
         Stack::new().children(picture).style(|s| s.min_width_full().justify_center().items_center()),
     ))
     .style(move |s| s.width_full().min_width(0.0).apply_if(as_source.get(), |s| s.hide()));
-    let source = vec![Span { text: equation.source.into(), look: Look::Code(Ink::Text), level: Level::Line }];
+    let source = vec![Span { text: source, look: Look::Code(Ink::Text), level: Level::Line }];
     let source = quiet_scroll(Scroll::new(prose::code(source, || 12.5 * theme::chat_scale() as f32)))
         .style(move |s| s.max_width_full().min_width(0.0).apply_if(!as_source.get(), |s| s.hide()));
     let toggle = press_button()
@@ -116,7 +134,7 @@ pub fn equation(equation: Equation) -> impl IntoView {
 
 /// Code to read and to copy, with what it printed when it was tried.
 pub struct Code {
-    pub language: &'static str,
+    pub language: String,
     pub spans: Vec<Span>,
     pub output: Option<&'static str>,
 }
@@ -124,6 +142,7 @@ pub struct Code {
 pub fn code(code: Code, room: Room) -> impl IntoView {
     let is_open = RwSignal::new(true);
     let copied = RwSignal::new(false);
+    let (language, known) = (code.language.clone(), code.language.clone());
     let raw: Rc<str> = code.spans.iter().map(|span| span.text.as_str()).collect::<String>().into();
     let fold = press_button()
         .children((
@@ -132,11 +151,11 @@ pub fn code(code: Code, room: Room) -> impl IntoView {
                 15.0,
                 theme::reply_faint,
             ),
-            Label::new(code.language),
+            Label::new(language.clone()),
         ))
         .on_click(move |_| is_open.update(|open| *open = !*open))
         .semantics(move |node| {
-            node.set_label(format!("{} code, {}", code.language, if is_open.get() { "shown" } else { "folded" }));
+            node.set_label(format!("{language} code, {}", if is_open.get() { "shown" } else { "folded" }));
         })
         .style(|s| tool(s).semibold().color(theme::text()));
     let copy = press_button()
@@ -149,7 +168,7 @@ pub fn code(code: Code, room: Room) -> impl IntoView {
             copied.set(true);
             Timer::after(Duration::from_millis(2100), move || copied.set(false));
         })
-        .accessible_label(format!("Copy the {} code", code.language))
+        .accessible_label(format!("Copy the {known} code"))
         .style(tool);
     let size = || 12.5 * theme::chat_scale() as f32;
     let lines = quiet_scroll(Scroll::new(

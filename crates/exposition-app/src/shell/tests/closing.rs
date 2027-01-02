@@ -1,12 +1,13 @@
 //! Closing the window, quitting and leaving a project, and what is never lost by it unasked.
 
+use exposition_workspace::files::ContentHash;
 use exposition_workspace::state::Lock;
 use floem::event::WindowEvent;
 
 use super::outside::kept;
 use super::projects::{Desk, desk, patiently};
 use super::*;
-use crate::conversation::Passage;
+use crate::assistant::thread::{Origin, Passage};
 use crate::file::SaveState;
 use crate::opening::Wanted;
 use crate::over::Question;
@@ -150,15 +151,14 @@ fn what_keeps_unsaved_work_is_what_stands_out() {
     desk.until("it is asked", |desk| desk.asked().is_some());
     assert_eq!(coloured(&desk.asked().unwrap()), ["Stay"]);
     desk.test.press(NamedKey::Escape);
-    // A message that is not sent goes with another main document.
+    // A message that is not sent is about the project, whatever its main document is.
     let mut desk = book();
     desk.test.control("j");
     desk.type_to_lemma("a question");
     desk.test.shell.set_main(&desk.at(CHAPTER));
-    let asked = desk.asked().expect("it is asked");
-    assert_eq!((labels(&asked), coloured(&asked)), (vec!["Stay", "Change the main document"], vec!["Stay"]));
-    desk.discard();
+    assert!(desk.asked().is_none());
     assert!(desk.test.shell.is_main(&desk.at(CHAPTER)));
+    assert_eq!(desk.test.draft(), "a question");
     // To delete is what was asked for, and nothing is lost by it.
     let asked = Question::new("Delete it?", "", "Cancel").or("Delete", |_| {});
     assert_eq!(coloured(&asked), ["Delete"]);
@@ -325,18 +325,24 @@ fn a_message_to_lemma_is_asked_about_like_a_file() {
     assert_eq!(desk.test.draft(), "a question");
 
     // The passage alone counts too.
-    let conversation = desk.test.session().conversation.clone();
-    conversation.set_draft("");
-    let passage = Passage { file: "main.tex".into(), text: "A closed proof.".into(), range: None, revision: 0 };
-    conversation.attach(passage.clone());
+    let thread = desk.test.shell.assistant.thread();
+    thread.set_draft("");
+    let passage = Passage {
+        path: desk.at("Book/main.tex"),
+        file: "main.tex".into(),
+        text: "A closed proof.".into(),
+        range: None,
+        origin: Origin::Page { hash: ContentHash::of(b"") },
+    };
+    thread.attach(passage.clone());
     desk.request_close();
     assert!(desk.asked().expect("it is asked").text.contains("passage"));
     desk.test.press(NamedKey::Escape);
-    assert_eq!(conversation.attached.get_untracked(), Some(passage));
+    assert_eq!(thread.attached.get_untracked(), Some(passage));
 
     let _block = Blocked::new(&desk, CHAPTER);
     file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
-    conversation.set_draft("a question");
+    thread.set_draft("a question");
     desk.request_close();
     let text = desk.asked().expect("it is asked").text.clone();
     assert!(text.contains("closed/proof.tex") && text.contains("your message to Lemma"), "all in one: {text}");
@@ -376,7 +382,8 @@ fn leaving_a_project_asks_once_about_all_of_it() {
     desk.open(&other);
     let asked = desk.asked().expect("it is asked");
     assert_eq!(labels(&asked), ["Stay", "Discard and leave"]);
-    assert!(asked.text.contains("closed/proof.tex") && asked.text.contains("your message to Lemma"), "{}", asked.text);
+    // The message stays with the conversation about this project.
+    assert!(asked.text.contains("closed/proof.tex") && !asked.text.contains("Lemma"), "{}", asked.text);
     desk.test.press(NamedKey::Escape);
     assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(desk.at("Book")));
     assert_eq!(
@@ -395,6 +402,8 @@ fn leaving_a_project_asks_once_about_all_of_it() {
     assert_eq!(desk.test.shell.sources.folder.get_untracked(), Some(other));
     assert!(desk.asked().is_none() && desk.test.draft().is_empty());
     assert_eq!(block.on_disk(), "A closed proof.\n");
+    desk.open(&desk.at("Book"));
+    assert_eq!(desk.test.draft(), "a question");
 }
 
 #[test]

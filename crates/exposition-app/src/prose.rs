@@ -34,6 +34,10 @@ use crate::theme;
 pub enum Look {
     Plain,
     Strong,
+    /// Said with a stress.
+    Slanted,
+    /// Mathematics in bold.
+    Heavy,
     /// A letter that stands for something.
     Letter,
     /// The rest of mathematics.
@@ -105,6 +109,39 @@ pub fn read(marked: &str) -> Vec<Span> {
 /// Letters that are small and low by themselves, which the font has upright only.
 const LOW: [(char, char); 4] = [('ₙ', 'n'), ('ₖ', 'k'), ('ᵢ', 'i'), ('ₘ', 'm')];
 
+/// The same for figures, from 0 to 9.
+const LOW_FIGURES: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+const HIGH_FIGURES: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+
+/// Raised or lowered text that stands in something raised or lowered already.
+pub fn small(text: &str, level: Level) -> String {
+    let (figures, mark) = if level == Level::Raised { (HIGH_FIGURES, '^') } else { (LOW_FIGURES, '_') };
+    let own = |one: char| {
+        let figure = one.to_digit(10).map(|at| figures[at as usize]);
+        figure.or_else(|| LOW.iter().find(|(_, letter)| *letter == one && level == Level::Lowered).map(|(low, _)| *low))
+    };
+    let whole: Option<String> = text.chars().map(own).collect();
+    whole.unwrap_or_else(|| if text.chars().count() == 1 { format!("{mark}{text}") } else { format!("{mark}({text})") })
+}
+
+/// The same with the marks again, as it is copied.
+fn without_small(text: &str) -> String {
+    let mut all = String::new();
+    for one in text.chars() {
+        let figure = |figures: [char; 10]| figures.iter().position(|figure| *figure == one);
+        if let Some((_, letter)) = LOW.iter().find(|(low, _)| *low == one) {
+            all.extend(['_', *letter]);
+        } else if let Some(at) = figure(LOW_FIGURES) {
+            all += &format!("_{at}");
+        } else if let Some(at) = figure(HIGH_FIGURES) {
+            all += &format!("^{at}");
+        } else {
+            all.push(one);
+        }
+    }
+    all
+}
+
 fn read_math(math: &str, spans: &mut Vec<Span>) {
     // This letter reaches back over the space before it.
     if math.starts_with('f') && spans.last().is_some_and(|last| last.text.ends_with(' ')) {
@@ -175,16 +212,18 @@ fn copied(spans: &[Span], range: Range<usize>) -> String {
             Level::Raised => "^",
             Level::Lowered => "_",
         };
-        text += &if level == Level::Line || is_one { part } else { format!("{{{part}}}") };
+        text += &match level {
+            Level::Line => part,
+            _ if is_one => without_small(&part),
+            _ => format!("{{{}}}", without_small(&part)),
+        };
     }
     text.replace('\u{a0}', " ").replace('\u{200a}', "")
 }
 
-/// All of a text as it is copied.
-pub fn copied_text(marked: &str) -> String {
-    let spans = read(marked);
-    let length = spans.iter().map(|span| span.text.len()).sum();
-    copied(&spans, 0..length)
+/// All of these as they are copied.
+pub fn copied_spans(spans: &[Span]) -> String {
+    copied(spans, 0..spans.iter().map(|span| span.text.len()).sum())
 }
 
 /// Text shaped for one theme and size.
@@ -219,6 +258,8 @@ fn shape(spans: Vec<Span>, size: f32, line: f32, color: Color) -> Shaped {
             let look = match span.look {
                 Look::Plain => plain.clone(),
                 Look::Strong => plain.clone().weight(FontWeight::SEMI_BOLD),
+                Look::Slanted => plain.clone().font_style(FontStyle::Italic),
+                Look::Heavy => plain.clone().family(math).font_size(math_size).weight(FontWeight::BOLD),
                 Look::Letter => plain.clone().family(math).font_size(math_size).font_style(FontStyle::Italic),
                 Look::Sign => plain.clone().family(math).font_size(math_size),
                 Look::Code(ink) => plain.clone().family(mono).color(ink.color()),
@@ -259,6 +300,25 @@ pub fn live_prose(
     };
     let wrap = TextOverflow::Wrap { overflow_wrap: OverflowWrap::Anywhere, word_break: WordBreak::Normal };
     Prose::new(shaped, wrap)
+}
+
+/// Text that was read already.
+pub fn spans(spans: Vec<Span>, size: impl Fn() -> f32 + 'static, color: fn() -> Color) -> Prose {
+    let shaped = move || {
+        let size = size();
+        shape(spans.clone(), size, (size * 20.0 / 14.5).round(), color())
+    };
+    let wrap = TextOverflow::Wrap { overflow_wrap: OverflowWrap::Anywhere, word_break: WordBreak::Normal };
+    Prose::new(shaped, wrap)
+}
+
+/// A line of a formula, which is not broken.
+pub fn formula(spans: Vec<Span>, size: impl Fn() -> f32 + 'static, color: fn() -> Color) -> Prose {
+    let shaped = move || {
+        let size = size();
+        shape(spans.clone(), size, (size * 1.5).round(), color())
+    };
+    Prose::new(shaped, TextOverflow::NoWrap(NoWrapOverflow::Clip))
 }
 
 /// Code, of which every line is as long as it is.
@@ -447,8 +507,8 @@ mod tests {
 
     #[test]
     fn a_copy_says_what_was_raised() {
-        assert_eq!(copied_text("take $ω = e^{2πi/n}$ with $n ≥ 2$"), "take ω = e^{2πi/n} with n ≥ 2");
-        assert_eq!(copied_text("so $f(xₙ) → 1$"), "so f(x_n) → 1");
+        assert_eq!(copied_spans(&read("take $ω = e^{2πi/n}$ with $n ≥ 2$")), "take ω = e^{2πi/n} with n ≥ 2");
+        assert_eq!(copied_spans(&read("so $f(xₙ) → 1$")), "so f(x_n) → 1");
         let spans = read("$ω^n = 1$");
         assert_eq!(copied(&spans, 0..2), "ω");
         assert_eq!(copied(&spans, 2..3), "^n");

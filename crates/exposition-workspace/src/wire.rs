@@ -1,12 +1,11 @@
-//! The connection between the desktop and Lemma: a named pipe that only this
+//! The connection between the desktop and its runtime: a named pipe that only this
 //! user can open, with one JSON message to a line.
 //!
-//! The desktop can ask, report an edit it was told to make or a goal it was told
-//! to look up, stop a run and quit. Nothing here runs a command or writes a file
-//! of the sender's choice.
+//! The desktop can have Lemma started, pass on what it says to it, and quit. Nothing
+//! here runs a command or writes a file of the sender's choice. A line for Lemma can
+//! hold a key, so what was sent or read is wiped from memory afterwards.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -19,96 +18,66 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::files::ContentHash;
+use crate::lemma::{Engine, Line, Provider, wipe};
 use crate::os;
-use crate::runs::{Inspection, Plan, Run};
 use crate::state::State;
 
 /// Longer than any paper; a line beyond it is not one of ours.
 const LONGEST_LINE: u64 = 32 << 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum ToLemma {
-    /// Tell me about this paper from now on, and edit it through me.
-    Attach {
-        paper: PathBuf,
-    },
-    Ask(Box<Ask>),
-    /// What became of the edits of a run that this side was given.
-    Applied {
-        run: String,
-        result: Applied,
-    },
-    /// What Lean said about a declaration, or why there is no answer.
-    Inspected {
-        run: String,
-        result: Result<Inspection, String>,
-    },
-    Stop {
-        run: String,
-    },
-    /// This window shows the paper no more. What is not finished goes on without
-    /// it.
+pub enum ToRuntime {
+    /// This window is there, and has this paper open. It can say so again with
+    /// another paper or with none.
+    Here { paper: Option<PathBuf> },
+    /// Have the Lemma of a provider run. `with_plan` says whether the researcher
+    /// has left it on that a ChatGPT plan may pay. A Lemma that was started with
+    /// another answer ends first, once it has nothing to do.
+    Start { provider: Provider, with_plan: bool },
+    /// Say this to it.
+    Say { provider: Provider, line: Line },
+    /// This window goes. What is not finished goes on as far as the researcher has
+    /// allowed it.
     Leave,
     /// Stop working, then end.
     Quit,
 }
 
-/// A request with the text it is about, which is sent once.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Ask {
-    pub run: Run,
-    /// The open document, its revision and its text.
-    pub document: String,
-    pub revision: u64,
-    pub source: String,
-    /// The passage in question, in `source`.
-    pub passage: Option<Range<usize>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Applied {
-    /// In the document and in the file.
-    Saved,
-    /// In the document, but the file could not be written.
-    NotSaved(String),
-    /// This part had changed, so nothing was applied.
-    Withheld(String),
-    /// The researcher stopped the run or is quitting.
-    Declined,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToDesktop {
-    /// The conversation so far. Every later change follows as a `Run`.
-    Attached {
-        process: u32,
-        runs: Vec<Run>,
-    },
-    Run(Box<Run>),
-    /// Put these edits into the open document.
-    Apply {
-        run: String,
-        plan: Plan,
-    },
-    /// Look up the goal at the last step of a proof. This changes nothing, in
-    /// the files or in the window.
-    Inspect {
-        run: String,
-        declaration: String,
-    },
+    /// The answer to `Here`.
+    Here { process: u32, engines: Vec<(Provider, Engine)> },
+    /// How a Lemma stands from now on.
+    Engine { provider: Provider, engine: Engine },
+    /// It has said this.
+    Said { provider: Provider, line: Line },
     /// The researcher quit from the tray.
     Quit,
 }
 
 /// One for each logon session and state folder.
-fn name(state: &State) -> io::Result<Name<'static>> {
+fn name(state: &State, kind: &str) -> io::Result<Name<'static>> {
     let folder = ContentHash::of(state.folder().to_string_lossy().to_lowercase().as_bytes()).to_string();
-    format!("exposition-lemma-{}-{}", os::logon_session(), &folder[..16]).to_ns_name::<GenericNamespaced>()
+    format!("exposition-{kind}-{}-{}", os::logon_session(), &folder[..16]).to_ns_name::<GenericNamespaced>()
+}
+
+/// What a runtime listens on, and what one of an earlier version did.
+const KIND: &str = "runtime";
+const EARLIER: &str = "lemma";
+
+/// Tell a runtime of an earlier version to end, if one is there. It speaks another
+/// language, of which this word is the same.
+pub fn end_earlier(state: &State) -> bool {
+    let connection = Stream::connect(match name(state, EARLIER) {
+        Ok(name) => name,
+        Err(_) => return false,
+    });
+    connection.is_ok_and(|mut stream| stream.write_all(b"\"Quit\"\n").is_ok())
 }
 
 /// Fails when a process already listens.
 pub fn listen(state: &State) -> io::Result<Listener> {
-    let options = ListenerOptions::new().name(name(state)?);
+    let options = ListenerOptions::new().name(name(state, KIND)?);
     #[cfg(windows)]
     let options = {
         use interprocess::os::windows::local_socket::ListenerOptionsExt;
@@ -126,7 +95,7 @@ pub fn accept(listener: &Listener) -> io::Result<(Receiver, Sender)> {
 
 /// Fails at once when nobody listens.
 pub fn connect(state: &State) -> io::Result<(Receiver, Sender)> {
-    Stream::connect(name(state)?).map(split)
+    Stream::connect(name(state, KIND)?).map(split)
 }
 
 fn split(stream: Stream) -> (Receiver, Sender) {
@@ -150,8 +119,10 @@ impl Receiver {
     /// this language.
     pub fn receive<T: DeserializeOwned>(&mut self) -> Option<T> {
         let mut line = Vec::new();
-        (&mut self.0).take(LONGEST_LINE).read_until(b'\n', &mut line).ok()?;
-        serde_json::from_slice(line.strip_suffix(b"\n")?).ok()
+        let read = (&mut self.0).take(LONGEST_LINE).read_until(b'\n', &mut line);
+        let message = read.ok().and_then(|_| serde_json::from_slice(line.strip_suffix(b"\n")?).ok());
+        wipe(line);
+        message
     }
 }
 
@@ -169,7 +140,9 @@ impl Sender {
         let left = waiting.clone();
         thread::spawn(move || {
             for line in lines {
-                if (&*stream).write_all(&line).is_err() {
+                let sent = (&*stream).write_all(&line);
+                wipe(line);
+                if sent.is_err() {
                     break;
                 }
                 left.fetch_sub(1, Ordering::Release);
@@ -210,8 +183,8 @@ mod tests {
             let (mut from, to) = accept(&listener).unwrap();
             // Waiting for a message must not keep one from being sent.
             let waiting = std::thread::spawn(move || {
-                let first = from.receive::<ToLemma>();
-                (first, from.receive::<ToLemma>())
+                let first = from.receive::<ToRuntime>();
+                (first, from.receive::<ToRuntime>())
             });
             std::thread::sleep(std::time::Duration::from_millis(50));
             to.send(&ToDesktop::Quit).unwrap();
@@ -219,7 +192,7 @@ mod tests {
         });
         let (mut from, to) = connect(&state).unwrap();
         assert_eq!(from.receive(), Some(ToDesktop::Quit));
-        let long = ToLemma::Attach { paper: "é\n".repeat(100_000).into() };
+        let long = ToRuntime::Say { provider: Provider::OpenAi, line: Line::new("é\n".repeat(100_000)) };
         to.send(&long).unwrap();
         drop((from, to));
         assert_eq!(server.join().unwrap(), (Some(long), None));

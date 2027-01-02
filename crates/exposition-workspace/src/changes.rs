@@ -91,16 +91,133 @@ impl ChangeLog {
         self.between(from, to).try_fold(range, |range, splices| carry(&range, splices))
     }
 
+    /// Like [`Self::translate`], for something that stays the same while it is worked
+    /// on: what changed within the range belongs to it. Only an edit that reaches over
+    /// its edge, or leaves nothing of it, is an overlap.
+    pub fn follow(&self, range: Range<usize>, from: u64) -> Result<Range<usize>, Overlap> {
+        self.between(from, self.revision()).try_fold(range, |range, splices| {
+            let is_apart = |one: &Splice| one.range.end <= range.start || one.range.start >= range.end;
+            let is_within = |one: &Splice| one.range.start >= range.start && one.range.end <= range.end;
+            if !splices.iter().all(|one| is_apart(one) || is_within(one)) {
+                return Err(Overlap);
+            }
+            let moved = splices.iter().filter(|one| one.range.end <= range.start).map(Splice::growth).sum::<isize>();
+            let grown = splices.iter().filter(|one| !is_apart(one)).map(Splice::growth).sum::<isize>();
+            let now = shifted(range.start, moved)..shifted(range.end, moved + grown);
+            if now.is_empty() { Err(Overlap) } else { Ok(now) }
+        })
+    }
+
     /// Where a position of revision `from` is in the later revision `to`, or
     /// the place its surroundings were replaced at.
     pub fn translate_offset(&self, offset: usize, from: u64, to: u64) -> usize {
         self.between(from, to).fold(offset, |offset, splices| hull(&(offset..offset), splices).start)
     }
 
+    /// What became of the text of revision `from`, as stretches in its own
+    /// coordinates: in order, apart from each other, and without what only moved.
+    /// `is_own` tells of a revision whether the edit that made it is an own one.
+    pub fn since(&self, from: u64, is_own: impl Fn(u64) -> bool) -> Vec<Stretch> {
+        let mut pieces = vec![Piece::Kept(0..usize::MAX / 2)];
+        for (splices, made) in self.between(from, self.revision()).zip(from + 1..) {
+            // From the last to the first, so that the earlier ones stay where they are.
+            for splice in splices.iter().rev() {
+                replace(&mut pieces, splice, is_own(made));
+            }
+        }
+        let (mut stretches, mut reached) = (Vec::new(), 0);
+        let mut new: Option<(usize, bool)> = None;
+        for piece in pieces {
+            match piece {
+                Piece::New { length, own } => {
+                    let (before, all_own) = new.unwrap_or((0, true));
+                    new = Some((before + length, all_own && own));
+                }
+                Piece::Kept(kept) => {
+                    if let Some((length, own)) = new.take() {
+                        stretches.push(Stretch { range: reached..kept.start, length, own });
+                    }
+                    reached = kept.end;
+                }
+            }
+        }
+        stretches
+    }
+
     fn between(&self, from: u64, to: u64) -> impl Iterator<Item = &[Splice]> {
         let to = to.min(self.revision()) as usize;
         self.edits[(from as usize).min(to)..to].iter().map(Vec::as_slice)
     }
+}
+
+/// Part of an earlier text that was replaced since, by any number of edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stretch {
+    pub range: Range<usize>,
+    /// How long what stands there now is.
+    pub length: usize,
+    /// Whether all of it comes from own edits.
+    pub own: bool,
+}
+
+/// A text by where it comes from: kept from the earlier one, or put in since.
+/// What was only deleted leaves something new without a length.
+#[derive(Clone, Debug)]
+enum Piece {
+    Kept(Range<usize>),
+    New { length: usize, own: bool },
+}
+
+impl Piece {
+    fn len(&self) -> usize {
+        match self {
+            Self::Kept(range) => range.len(),
+            Self::New { length, .. } => *length,
+        }
+    }
+}
+
+/// The number of the first piece that begins at `offset`, which is cut there if
+/// it has to be.
+fn cut(pieces: &mut Vec<Piece>, offset: usize) -> usize {
+    let mut start = 0;
+    for index in 0..pieces.len() {
+        if start >= offset {
+            return index;
+        }
+        let length = pieces[index].len();
+        if offset < start + length {
+            let first = offset - start;
+            let rest = match &mut pieces[index] {
+                Piece::Kept(range) => {
+                    let rest = range.start + first..range.end;
+                    range.end = rest.start;
+                    Piece::Kept(rest)
+                }
+                Piece::New { length, own } => {
+                    let rest = Piece::New { length: *length - first, own: *own };
+                    *length = first;
+                    rest
+                }
+            };
+            pieces.insert(index + 1, rest);
+            return index + 1;
+        }
+        start += length;
+    }
+    pieces.len()
+}
+
+/// Put something new in the place of a part of the text. It is own only if
+/// everything new that it takes the place of was, too.
+fn replace(pieces: &mut Vec<Piece>, splice: &Splice, own: bool) {
+    let first = cut(pieces, splice.range.start);
+    let mut last = cut(pieces, splice.range.end);
+    while pieces.get(last).is_some_and(|piece| piece.len() == 0) {
+        last += 1;
+    }
+    let own = own && pieces[first..last].iter().all(|piece| !matches!(piece, Piece::New { own: false, .. }));
+    pieces.splice(first..last, [Piece::New { length: splice.new_len, own }]);
 }
 
 /// `range` after an edit that left it alone.
@@ -234,6 +351,22 @@ pub fn only(text: &str, needle: &str) -> Option<Range<usize>> {
     found.next().is_none().then(|| at..at + needle.len())
 }
 
+/// Where `reading` stands between these two: where it was, or at the only place.
+fn between(text: &str, was: usize, reading: &str, (left, right): (&str, &str)) -> Option<Range<usize>> {
+    let range = was..was + reading.len();
+    if left.is_empty() && reading.is_empty() && right.is_empty() {
+        return text.is_empty().then_some(0..0);
+    }
+    let is_there = text.get(range.clone()) == Some(reading)
+        && text[..range.start].ends_with(left)
+        && text[range.end..].starts_with(right);
+    if is_there {
+        return Some(range);
+    }
+    let start = only(text, &format!("{left}{reading}{right}"))?.start + left.len();
+    Some(start..start + reading.len())
+}
+
 /// What became of an applied change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeState {
@@ -253,7 +386,14 @@ pub struct AppliedChange {
     pub after: String,
     pub range: Range<usize>,
     pub state: ChangeState,
+    /// The text right before and right after it, when it was put on record. Without them
+    /// nobody could say where something was taken out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<(String, String)>,
 }
+
+/// So many bytes of that are kept on each side.
+const NEAR: usize = 48;
 
 /// The changes one response made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -270,7 +410,19 @@ impl ChangeSet {
             after: edit.after.clone(),
             range,
             state: ChangeState::Applied,
+            near: None,
         });
+    }
+
+    /// The changes as they are put on record, with what is around each of them.
+    pub fn noted(&self, text: &(impl TextSource + ?Sized)) -> Vec<AppliedChange> {
+        let is_boundary = |at: &usize| text.slice(*at..*at).is_some();
+        let near = |range: &Range<usize>| {
+            let from = (range.start.saturating_sub(NEAR)..=range.start).find(is_boundary)?;
+            let to = (range.end..=(range.end + NEAR).min(text.len())).rev().find(is_boundary)?;
+            Some((text.slice(from..range.start)?, text.slice(range.end..to)?))
+        };
+        self.changes.iter().map(|one| AppliedChange { near: near(&one.range), ..one.clone() }).collect()
     }
 
     /// Recognise recorded changes in a text that was read anew.
@@ -279,11 +431,19 @@ impl ChangeSet {
             // The longer text first, as it may contain the shorter.
             let mut readings = [(&change.after, ChangeState::Applied), (&change.before, ChangeState::Undone)];
             readings.sort_by_key(|(reading, _)| std::cmp::Reverse(reading.len()));
-            let here = |reading: &String| {
-                let range = change.range.start..change.range.start + reading.len();
-                if text.get(range.clone()) == Some(reading) { Some(range) } else { only(text, reading) }
+            let was = change.range.start;
+            let at = |near: (&str, &str), is_sure: bool| {
+                // Where nothing stands, both sides have to be as they were.
+                let mut readings = readings.iter().filter(|(reading, _)| is_sure || !reading.is_empty());
+                readings.find_map(|(reading, state)| Some((between(text, was, reading, near)?, *state)))
             };
-            let found = readings.into_iter().find_map(|(reading, state)| Some((here(reading)?, state)));
+            let found = change.near.as_ref().and_then(|(left, right)| {
+                at((left, right), true)
+                    .or_else(|| at((left, ""), false).filter(|_| !left.is_empty()))
+                    .or_else(|| at(("", right), false).filter(|_| !right.is_empty()))
+            });
+            // What was taken out is not what says the same somewhere else.
+            let found = found.or_else(|| at(("", ""), false).filter(|_| !change.after.is_empty()));
             (change.range, change.state) = found.unwrap_or_else(|| {
                 let within = |at: usize| (0..=at.min(text.len())).rev().find(|at| text.is_char_boundary(*at));
                 let start = within(change.range.start).unwrap_or(0);
@@ -313,15 +473,29 @@ impl ChangeSet {
     /// The changes that still stand: where each is, and the text that reverses
     /// it. Checked against `text` once more, in document order.
     pub fn remaining(&self, text: &(impl TextSource + ?Sized)) -> Vec<(Range<usize>, String)> {
-        let mut remaining: Vec<(Range<usize>, String)> = self
+        self.turned(text, ChangeState::Applied, |change| (&change.after, &change.before))
+    }
+
+    /// The same for those that were undone, and the text that makes each again.
+    pub fn undone(&self, text: &(impl TextSource + ?Sized)) -> Vec<(Range<usize>, String)> {
+        self.turned(text, ChangeState::Undone, |change| (&change.before, &change.after))
+    }
+
+    fn turned(
+        &self,
+        text: &(impl TextSource + ?Sized),
+        from: ChangeState,
+        texts: impl Fn(&AppliedChange) -> (&String, &String),
+    ) -> Vec<(Range<usize>, String)> {
+        let mut turned: Vec<(Range<usize>, String)> = self
             .changes
             .iter()
-            .filter(|change| change.state == ChangeState::Applied)
-            .filter(|change| text.slice(change.range.clone()).as_ref() == Some(&change.after))
-            .map(|change| (change.range.clone(), change.before.clone()))
+            .filter(|change| change.state == from)
+            .filter(|change| text.slice(change.range.clone()).as_ref() == Some(texts(change).0))
+            .map(|change| (change.range.clone(), texts(change).1.clone()))
             .collect();
-        remaining.sort_by_key(|(range, _)| range.start);
-        remaining
+        turned.sort_by_key(|(range, _)| range.start);
+        turned
     }
 }
 
@@ -372,6 +546,38 @@ fn find_near(text: &(impl TextSource + ?Sized), range: &Range<usize>, needle: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stretches(from: u64, log: &ChangeLog, own: &[u64]) -> Vec<(Range<usize>, usize, bool)> {
+        log.since(from, |made| own.contains(&made)).into_iter().map(|s| (s.range, s.length, s.own)).collect()
+    }
+
+    #[test]
+    fn what_changed_since_a_revision_is_in_its_own_coordinates() {
+        let mut log = ChangeLog::default();
+        assert_eq!(stretches(0, &log, &[]), []);
+        // Two places at once, then text in between, then more in the first place.
+        log.record(vec![Splice::new(10..12, 5), Splice::new(20..20, 3)]);
+        log.record(vec![Splice::new(16..17, 0)]);
+        log.record(vec![Splice::new(12..13, 4)]);
+        assert_eq!(stretches(0, &log, &[1, 3]), [(10..12, 8, true), (13..14, 0, false), (20..20, 3, true)]);
+        assert_eq!(stretches(1, &log, &[3]), [(12..13, 4, true), (16..17, 0, false)]);
+        assert_eq!(stretches(3, &log, &[]), []);
+    }
+
+    #[test]
+    fn what_touches_the_edit_of_somebody_else_is_not_own() {
+        let mut log = ChangeLog::default();
+        log.record(vec![Splice::new(4..8, 6)]);
+        // Lemma replaces part of what the researcher wrote.
+        log.record(vec![Splice::new(5..7, 1)]);
+        assert_eq!(stretches(0, &log, &[2]), [(4..8, 5, false)]);
+        // Everything that was put in is gone again. The place was touched all the same.
+        log.record(vec![Splice::new(4..9, 0)]);
+        assert_eq!(stretches(0, &log, &[2, 3]), [(4..8, 0, false)]);
+        // Side by side they are one change.
+        log.record(vec![Splice::new(4..4, 2)]);
+        assert_eq!(stretches(0, &log, &[4]), [(4..8, 2, false)]);
+    }
 
     /// A document in miniature: a text, its log and the changes that follow it.
     struct Doc {
@@ -455,6 +661,21 @@ mod tests {
         log.record(vec![Splice::new(26..28, 2)]);
         assert_eq!(log.translate(14..24, 2), Err(Overlap));
         assert_eq!(log.translate(14..24, 5), Ok(14..24));
+    }
+
+    #[test]
+    fn what_is_worked_on_is_followed_through_changes_within_it() {
+        let mut log = ChangeLog::default();
+        log.record(vec![Splice::new(2..2, 5), Splice::new(12..14, 6), Splice::new(20..20, 9)]);
+        assert_eq!(log.follow(10..20, 0), Ok(15..29));
+        // All of it is written anew, and then a part of that is taken away.
+        log.record(vec![Splice::new(15..29, 3)]);
+        log.record(vec![Splice::new(16..18, 0)]);
+        assert_eq!(log.follow(10..20, 0), Ok(15..16));
+        log.record(vec![Splice::new(15..16, 0)]);
+        assert_eq!(log.follow(10..20, 0), Err(Overlap));
+        log.record(vec![Splice::new(8..12, 1)]);
+        assert_eq!(log.follow(10..20, 4), Err(Overlap));
     }
 
     #[test]
@@ -566,6 +787,35 @@ mod tests {
         assert_eq!(edited[set.changes()[0].range.clone()], *"on a compact space");
         assert_eq!(set.remaining(edited.as_str()).len(), 1);
         assert_eq!(restored("é").count(Edited), 2);
+    }
+
+    #[test]
+    fn what_was_taken_out_is_put_back_only_where_it_was() {
+        let first = "One ℚ.\n\nGone for good.\n\nTwo.\n\nx + 1\n";
+        let fix = Doc::new(first).propose(&[("Gone for good.\n\n", ""), ("x + 1", "x")]);
+        let (text, set) = fix.apply_to(first, &fix.find(first).unwrap());
+        let noted = set.noted(text.as_str());
+        let back = |text: &str| {
+            let set = ChangeSet::restore(noted.clone(), text);
+            let mut turned = text.to_owned();
+            for (range, before) in set.remaining(text).into_iter().rev() {
+                turned.replace_range(range, &before);
+            }
+            (set.count(Edited), turned)
+        };
+        assert_eq!(back(&text), (0, first.to_owned()));
+        // Something was written above while nobody followed it.
+        let more = "Zero, and x as well.\n\n";
+        assert_eq!(back(&format!("{more}{text}")), (0, format!("{more}{first}")));
+        // Its place is another one by now, so it stays out.
+        let other = text.replace("One ℚ.\n\nTwo.", "One ℚ.\n\nMine.\n\nTwo.");
+        assert_eq!(back(&other), (1, other.replace("\nx\n", "\nx + 1\n")));
+        // The same words somewhere else are not the ones that were taken out.
+        let twice = other.clone() + "Gone for good.\n\n";
+        assert_eq!(ChangeSet::restore(noted.clone(), &twice).count(Undone), 0);
+        // A record of an earlier version has nothing around it.
+        let old: Vec<_> = noted.iter().map(|one| AppliedChange { near: None, ..one.clone() }).collect();
+        assert_eq!(ChangeSet::restore(old, &format!("{more}{text}")).changes()[0].state, Edited);
     }
 
     #[test]

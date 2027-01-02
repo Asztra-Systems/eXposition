@@ -51,6 +51,7 @@ icons! {
     PIN = "pin",
     PLAY = "play",
     SEARCH = "search",
+    SEARCH_CHECK = "search-check",
     SETTINGS = "settings",
     TEXT_SELECT = "text-select",
     TRASH = "trash-2",

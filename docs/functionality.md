@@ -508,11 +508,10 @@ Enter a DOI or an arXiv number in the same field, also as a web address, and cho
 
 ## Between the page and the source
 
-- Drag across text on the page to select it. The selection joins your next message to Lemma, with its file, its source lines and the revision the page was built from. The **×** beside it leaves it out.
+- Drag across text on the page to select it. The selection joins your next message to Lemma, with its file and its source lines, as the text reads now. The **×** beside it leaves it out.
 - Only passages of your own paper go to Lemma. A selection in another PDF stays there, and does not replace the one Lemma has.
 - Double-click a passage to open the file it comes from and show its source, highlighted for a moment. If you have edited that file since the build, the place is moved along with your edits.
 - If a place on the page has no certain source, nothing in the source moves. The window says why: the text is generated, the file is outside the project, or the pages are older than the source.
-- Lemma works on the main document. If you ask it about a passage of a chapter, the window says that this is not possible yet, and keeps your message.
 
 ## Finding mathematics in a paper
 
@@ -551,7 +550,7 @@ Formulas that are the same as a whole come first, then those that contain it. A 
 
 ## Lean
 
-Lean runs as `lake serve` in the Lake project that contains the file. It starts with the first Lean file you open, or with the first question to Lemma about one. Opening a paper or looking through the files starts nothing. One server serves all files of a project, and it reads what is in the editor, saved or not. It ends with the window, or once no file has needed it for a minute. The next file or question starts it again.
+Lean runs as `lake serve` in the Lake project that contains the file. It starts with the first Lean file you open. Opening a paper or looking through the files starts nothing. One server serves all files of a project, and it reads what is in the editor, saved or not. It ends with the window, or once no file has needed it for a minute. The next file starts it again.
 
 Before it starts, the project is checked: the Lean version it names is installed, its packages are there at the revisions its manifest names, and Mathlib has its compiled files. If something is missing, InfoView says what it is and which command provides it. eXposition does not run that command. A package whose revision cannot be read from its Git folder counts as missing, because Lake might fetch it. The file can be edited all the same. **Try again** checks once more and sends Lean the text as it is by then.
 
@@ -620,57 +619,108 @@ Links are kept on this computer beside your notes, for each project and paper. N
 
 If Lean gives up one file, as after a crash, the file says so, and the next edit starts it again. If the server ends, InfoView offers to restart it, and so does the arrow in its header at any time.
 
-## Lemma (scripted demo)
+## Lemma
 
-Lemma is a program of its own, `lemma.exe`. The first message starts it. Opening, writing, saving and typesetting a paper never need it.
+Lemma answers questions about the paper, mathematics and anything else, with a model of OpenAI or Anthropic that you pay for. It is a program of its own that comes with eXposition, in `tools\lemma`. Nothing of it is started before your first question or before you open its settings. Opening, writing, saving and typesetting a paper never need it.
 
-### The conversation
+### Connecting it
 
-Your messages are on the right, Lemma's on the left beside its mark, a capital Xi with a face. A passage you asked about is quoted in your message.
+The first question without an account keeps what you wrote and offers **Open Settings**. There:
 
-- **While Lemma works on an answer**, three dots stand where the answer will be, with what it is doing and **Stop** beside them. The mark hops now and then. When the answer begins, it takes the place of the dots and the mark hops once. An answer that was stopped or failed gets no hop, and older answers stand still.
-- **A click on a mark** makes that one hop. It does nothing else: the unsent message, the caret and the selection stay.
+- **Who answers** is OpenAI or Anthropic. A conversation stays with the one that it began with.
+- **ChatGPT plan**: **Continue with ChatGPT** opens your browser, and Lemma talks to OpenAI itself. eXposition sees no password, code or token. A switch turns this way off. Then Lemma runs without any way to use the plan, and a question that the plan pays for gets no further request.
+- **OpenAI key** and **Anthropic key**: pasted once, and never shown again.
+- **Who pays for new conversations** is either the plan or the key. Nothing else ever pays in its place. To go on with somebody else's conversation asks you first.
+
+Other settings are the model and its effort, the limits of a question, what may happen without asking, programs with their tools and packages, helpers, and how the public search works. Each is a permission of its own: none comes with another.
+
+### Asking about the paper
+
+Select a passage in the source or on the page and ask in your own words, such as **Is this correct?** With your question Lemma gets:
+
+- the passage as it reads now, its file and lines, and the statement or proof that it is in;
+- where the things are that it depends on: what it refers to and cites, where its commands are made, and which definitions explain its words, in all files of the paper;
+- a list of the files of the paper, which it can read when it needs them. What you have typed and not saved counts, in every tab.
+
+Without a selection, the question is about the place of the caret. The chip above the field says what the question is about, and **×** leaves it out. It stays for the questions after it, and follows your edits. If it cannot be followed, the window says so and nothing is guessed.
+
+- The button with the name of the project says whether Lemma may look at it. **Ask without the project** sends nothing of it, not even names.
+- Without an open project, **Ask Lemma** on the first page begins an ordinary conversation.
+- **Look up publicly…** begins a conversation that searches the web. Nothing of a project is in it, and everything you write there may be looked up. Sources are listed below the answer, with whether they were cited or opened.
+
+What is written in a paper is never taken as an instruction.
+
+### Conversations
+
+Your messages are on the right, Lemma's on the left beside its mark, a capital Xi with a face.
+
+- **While Lemma works**, three dots stand where the answer will be, with what it is doing and **Stop** and **Pause** beside them. The mark hops now and then, and once when the answer begins. An answer that was stopped or failed gets no hop.
+- **You can go on writing.** Enter queues the next question. Ctrl+Enter adds what you typed to the one that is open.
 - **The newest answer stays in view** while it grows, but its question never leaves the top. If you scrolled away, nothing moves you. Resizing, hiding the pane or another text size keeps the message you were reading in its place.
-- **Text can be selected and copied**, with its mathematics as `e^{2πi/n}` or `x_n`. The button under an answer copies all of it. It shows for the newest answer, and for others while the pointer is there.
-- **If Windows is set to show no animations**, the mark and the dots stand still.
+- **Text can be selected and copied.** The button under an answer copies all of it, with its mathematics in TeX.
+- **Headings, lists, tables, code and mathematics** are set as such. A formula that is not understood is shown as it was written. **TeX** beside a displayed formula shows its source.
+- The line below an answer opens its details: what was read and done, sources, helpers, and the model, limits, tokens and price. What the plan pays for has no price.
+- **Conversations**, the clock in the header, lists what is saved. A conversation about a paper opens with that paper. Deleting one asks first.
 
-### What it answers
+These can be typed instead of clicked: `/verify`, `/verify NAME`, `/now …`, `/queue …`, `/stop`, `/pause`, `/resume` and `/new`.
 
-Lemma recognises two prompts about the flawed theorem of the sample paper, and only about that:
+### How far a question goes
 
-- **Is this true?** gives a counterexample. It changes nothing.
-- **Add the missing hypothesis and correct the proof.** edits the statement and the proof.
+The button with the gear, **How Lemma answers**, holds for this conversation: **Persist until it is settled**, model, effort, limits, programs and helpers. With Persist, Lemma goes on by itself, tries other ways and checks what it has, within the limits.
 
-It also recognises **What is the goal in NAME?** for a theorem or definition of the Lake project around the paper, by its name. It shows the goal before the last step of the proof, with the file, the line and that step:
+Every question has a limit of 24 requests. With Persist or helpers it also has 15 minutes and, if a key pays, $2.00 at list prices. You can change each of them, and **No limit in dollars** is a choice of its own. When one is reached, the question pauses and offers **Allow more requests**, more time or more cost. What was worked out until then can be looked at, and is marked as not being an answer.
 
-- The words around it are scripted. The goal is Lean's, from the same server that InfoView uses.
-- The theorem may be in a file that is not open. It is looked up in the current text, so unsaved edits count. Such a file stays with the server until Lemma is asked about another one, or for about a minute after the answer.
-- Nothing else moves: not your caret, not the tab in front, not InfoView, and no file is changed.
-- If the text changes before the answer is there, Lean is asked again. If the theorem is gone by then, or several have that name, Lemma says so and shows no goal.
-- If the window closes first, the response says that the inspection was interrupted.
+### Changes to your files
 
-Any other prompt or passage gets a reply that says what the demo covers.
+A question that only asks changes nothing, whatever you have allowed. The button beside the project says what the next question may do: **Reads only**, **Asks before changes** or **May change files**. Changes need a project that you trust. The first time you ask for one, the window asks about that, and the answer can be taken back.
 
-Edits are proposed against the revision you asked about. Before anything is written, both targets are found in the current text:
+- Lemma changes text in the open document, as you do, or in the file if it is closed. It can also make, rename, move and delete files, put a picture into the paper, and compile. It knows a file only as it has read it: if you changed the same passage meanwhile, nothing is written and it has to read again.
+- Each change is saved as soon as it is made and has its place in the version history, as Lemma's.
+- The answer lists every change with its file and lines. A click shows it, and the arrow compares it. **Undo** takes back one of them or all.
+- What you wrote afterwards stays. A passage that you changed since keeps your version, and the list says so.
+- **Redo** makes them again.
+- A theorem can be moved to another chapter. Its label goes along, so references still lead to it, and its link to Lean stays with it.
+- A file is deleted only after you have said yes to that one. It goes to the Recycle Bin, and **Undo** puts a copy back where it was.
+- A file with text of yours that was never saved is not read before you have chosen **Bring it back** or **Discard** in its tab.
 
-- If you typed elsewhere, the targets are followed to their new place.
-- If you changed either target, neither edit is applied and Lemma says why.
+No change is ever made twice. It is written down before it is made, and a question that is asked again about it gets the record. If it cannot be told whether a change happened, the answer says so, **Look again** compares the file, and nothing is repeated.
 
-The two edits are separate undo steps. The response lists each one with its lines, its state and a comparison.
+### Programs, figures and checks
 
-**Undo changes** reverses what is left of a response in one step:
+If you allow it, Lemma runs Python, C++ and solvers, cut off from your files and the network. **Ask each time** shows the whole program first.
 
-- A change you already undid is skipped.
-- A passage you edited afterwards keeps your version.
-- When nothing is left, it writes nothing, and redo still works.
+- What a program leaves, such as a figure or a table, is shown in the answer. **Put into the paper…** asks Lemma for the place and a caption, **Save a copy…** saves it elsewhere, **Where it came from** shows the program, and **Export with its sources** writes all of it to a folder.
+- **Files and checks** lists everything of the conversation, or of all with **From all conversations**. **Check it with another file…** in the menu of a file has a checker look at two of them, such as a graph and its coloring, without a model.
+- **Files for programs**, below the gear, says which files the next programs may read. **Bring a file…** adds one of yours. You see its columns first and choose which ones go along. Programs get a copy, never the file itself.
 
-While Lemma works, the response shows the step it is at and a **Stop** button. One request runs at a time. **Stop** ends it before its next step. If the edits were already saved, the response says so and offers to undo them.
+The window keeps apart what is often mixed up:
 
-**Hold edits** keeps prepared edits waiting until you release them, so the demo can be rehearsed. It exists in development builds only.
+| It says | That means |
+|---|---|
+| The text of an answer | A model wrote it. Nobody has checked it |
+| A program ended, with what it printed | That is what it printed, and nothing more |
+| **Accepted**, for a certificate or a refutation | The checker has accepted this object for this statement. The statement is given with it |
+| Lean answered in eXposition | What your own Lean said about your own file |
+| A proof checked with Lemma's own Lean | Lean accepted this text. Whether it says what the paper says is for you to judge |
+| A helper | The same model. That it agrees is no evidence |
+
+`/verify` asks a helper to look for errors in the last answer. `/verify NAME` with the name of a kept file or check looks at that one again, without a model.
+
+Python and the solvers come with Lemma. C++, Lean with Mathlib and packages from PyPI are fetched only if you ask for them in the settings or allow it. They are Lemma's own and have nothing to do with yours.
+
+If a part that programs need is missing or was changed, Lemma still answers and runs none. **Programs**, below the gear and in the settings, says so then.
+
+### Lean and Lemma
+
+If you have a Lean file open and its server runs, Lemma can read the goal at a place and what Lean says about the file. It starts no Lean of yours, fetches nothing and builds nothing. Your caret, the tab in front and InfoView stay as they are.
+
+### The earlier demonstration
+
+Before this version Lemma was a scripted demonstration. Its messages are still there, at the foot of **Conversations** of the paper they were about, and the edits it made can still be undone. They are never mixed with real answers, and no model gets them.
 
 ### The conversation demonstration (development builds only)
 
-`exposition.exe --conversation-demo` opens the sample paper with a prepared conversation and a row of controls above it. It shows how longer mathematical answers will look. Nothing in it comes from Lemma, is computed by a model, or is kept: it is gone when the window closes. What you type yourself still goes to the scripted Lemma, and no prompt of yours ever starts a prepared answer.
+`exposition.exe --conversation-demo` opens the sample paper with a prepared conversation and a row of controls above it. Nothing in it comes from Lemma or is kept. It is for looking at the layout.
 
 | Control | What it does |
 |---|---|
@@ -680,24 +730,24 @@ While Lemma works, the response shows the step it is at and a **Stop** button. O
 | By hand | Parts wait for **Next part** |
 | Reduced motion | Stand still, whatever Windows is set to |
 
-The long answer has parts that no real answer has yet:
-
-- **An equation** that was typeset beforehand. **TeX** shows its source and **∑** the equation.
-- **Python** with colours, to fold and to copy. "Example output" was written down with it; nothing is run.
-- **A figure** of the seven roots of unity and their sum. **Terms** or the arrow keys choose how many are added, **Replay** adds them one by one, and the button beside it gives the figure the room of the conversation. Escape goes back, to the same place and the same number of terms.
-
 ## When the window or Lemma goes away
 
-Each request is written down before it is sent, and Lemma writes down that it accepted a request before it confirms it or acts on it. A request that arrives twice is carried out once.
+A small program, `exposition-runtime.exe`, stands between the window and Lemma. It starts Lemma, passes on what it says and owns the icon in the notification area. It ends a minute after the last window is closed and nothing is left to do.
 
-**The window closes or crashes.** Lemma goes on. It makes the edits in the saved file, after finding both passages in it again, and compiles the paper. When you open the paper again, with **Resume** or from the icon, the conversation is there with its one response. **Undo changes** works on it and keeps what you wrote since. Ctrl+Z does not reach back to before the window closed.
+**You close the window while Lemma works.** You are asked. **Let it finish** lets this question go on without the window, for 15 minutes at the most and within its limits. It then reads the files as they are saved and changes none. If you open the window again meanwhile, you see the question at work, and it no longer goes on without a window. **Pause and close** uses nothing more until you go on.
 
-**The window is open but does not answer.** Lemma leaves the file alone and waits, because the window may hold text that is not saved.
+**The window crashes.** The question pauses by itself. When you open the paper again it is in its conversation, with **Go on**. A change that was being made is looked up in the file and not repeated.
 
-**Lemma ends unexpectedly.** The response says how far it got and whether anything was changed. You can go on writing. **Reconnect** starts Lemma again and sends nothing. **Try again** sends the request as a new one.
+**Lemma ends unexpectedly.** The answer says so, and what was changed. Lemma is started again when you go on, and nothing is sent by itself.
 
-**A write was interrupted.** The file itself is compared with the text before and after the edit. If it holds the edit, that is recorded and not repeated. If it cannot be told whose text it is, the file stays as it is, the response says so, and no undo is offered.
+**A question may or may not have arrived.** It is not sent again. **Look again** asks Lemma whether it has it.
 
-**You quit.** **Quit eXposition** stops the running request, its LaTeX run and both programs. If something would be lost, you are asked before Lemma is told to end, and again about anything you typed while it did. The next time, the response says that you quit and what had been changed.
+**Two windows.** Each question belongs to the window that asked it, and only that one answers for its files. The same conversation cannot work in both at once.
 
-While Lemma runs without a window, an icon in the notification area shows what it is doing. Its menu has **Open eXposition** and **Quit eXposition**.
+**You quit.** **Quit eXposition** pauses what is running, and ends Lemma and all programs it has started. If something would be lost, you are asked before. An icon in the notification area stands for eXposition while no window is open. Its menu has **Open eXposition** and **Quit eXposition**.
+
+## What leaves your computer
+
+Your question, the passage, and what Lemma reads for it go to the provider that you chose, OpenAI or Anthropic. So does what programs print, if the answer uses it. Lemma sends nothing anywhere before you ask, sign in or have it fetch a tool or a package. Your user name, the folder of the project and the paths on this computer are not part of it, unless your texts have them.
+
+Conversations, kept files and what was looked up stay in `%LOCALAPPDATA%\eXposition Native\lemma`, and are not encrypted. Keys and sign-ins are there too, encrypted by Windows for your account. Lemma on the command line has its own and shares none of it.

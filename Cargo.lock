@@ -1050,10 +1050,12 @@ version = "0.1.0"
 dependencies = [
  "exposition-workspace",
  "png 0.18.1",
+ "serde",
  "serde_json",
  "tempfile",
  "tray-icon",
  "windows-sys 0.61.2",
+ "xvc-base",
 ]
 
 [[package]]

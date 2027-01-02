@@ -18,7 +18,6 @@ use floem::prelude::*;
 use crate::demo;
 use crate::file::{OpenError, OpenFile, Report, SaveState, Saving};
 use crate::manuscript;
-use crate::over::Question;
 use crate::panes::OpenDocument;
 use crate::projects::{Project, Tab};
 use crate::reader::is_same;
@@ -339,16 +338,8 @@ impl Shell {
     /// Build the paper from this source from now on.
     pub fn begin(self: &Rc<Self>, source: &Rc<SourceView>) {
         let (state, sources) = (self.state.clone(), self.sources.clone());
-        let session = Session::open(state, source.clone(), sources, self.panes, self.desk.clone(), &self.lean);
+        let session = Session::open(state, source.clone(), sources, self.panes, self.desk.clone());
         manuscript::follow(self, &session);
-        // The paper has a scope of its own, which can outlive the window.
-        let (shell, asked) = (Rc::downgrade(self), session.conversation.quit_asked);
-        session.paper.scope.create_effect(move |before: Option<()>| {
-            asked.track();
-            if let (Some(()), Some(shell)) = (before, shell.upgrade()) {
-                Effect::untrack(|| shell.quit());
-            }
-        });
         self.vanished.set(None);
         self.candidates.set(Vec::new());
         self.session.set(Some(session));
@@ -364,20 +355,18 @@ impl Shell {
         if is_same(&session.paper.path(), path) {
             return self.panes.show(Some(session.source.file.number));
         }
-        if session.conversation.busy.get_untracked() {
+        if self.is_lemma_at_work() {
             let name = &session.paper.name();
             let reason = format!("Lemma is working on {name}. Choose another main document when it is done.");
             return self.trouble.set(Some(reason));
         }
-        if !session.has_draft() {
-            return self.change_main(path);
-        }
-        let question = Question::about_loss(
-            "Leave the message to Lemma unsent?",
-            format!("Lemma works on the main document. What you wrote about {} is not kept.", session.paper.name()),
-        );
-        let path = path.to_path_buf();
-        self.ask(question.or("Change the main document", move |shell| shell.change_main(&path)));
+        // The conversation is about the project, and what was written there stays.
+        self.change_main(path);
+    }
+
+    /// Whether Lemma works on the project that is open.
+    pub fn is_lemma_at_work(&self) -> bool {
+        self.sources.folder.with_untracked(|root| root.as_ref().is_some_and(|root| self.assistant.is_busy_with(root)))
     }
 
     fn change_main(self: &Rc<Self>, path: &Path) {
@@ -484,9 +473,7 @@ impl Shell {
             Report::OtherLineEnds => {
                 let session = self.session.get_untracked();
                 let is_main = session.as_ref().is_some_and(|session| Rc::ptr_eq(&session.source.file, file));
-                if let Some(session) = session.as_ref().filter(|_| is_main)
-                    && session.conversation.busy.get_untracked()
-                {
+                if is_main && self.is_lemma_at_work() {
                     let reason = "It can be read again when Lemma is done.";
                     self.trouble.set(Some(format!("The lines of {name} end otherwise on disk now. {reason}")));
                     return false;

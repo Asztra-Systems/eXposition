@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use floem::kurbo::Size;
 use floem::prelude::*;
-use floem::reactive::ReadSignal;
+use floem::reactive::{ReadSignal, Trigger};
 use xvc_core::{Dock, Group, GroupKey, Layout, Rules, Target};
 
 use crate::file::OpenFile;
@@ -122,6 +122,8 @@ pub struct Panes {
     pub revealed: RwSignal<bool>,
     /// Settings lie over the tabs.
     pub settings: RwSignal<bool>,
+    /// What Settings say about Lemma is to be in view.
+    pub to_lemma_settings: Trigger,
     /// The tabs, and which of them are in front. Tabs come and go only here. The pointer can move them.
     pub dock: Dock,
     /// The number of the main document. It can become another one of those that are open.
@@ -169,6 +171,7 @@ impl Panes {
             layout: scope.create_rw_signal(Arrangement::default()),
             revealed: scope.create_rw_signal(false),
             settings: scope.create_rw_signal(false),
+            to_lemma_settings: scope.create_trigger(),
             dock,
             main,
             asked: scope.create_rw_signal(0),
@@ -463,8 +466,8 @@ impl Panes {
         self.layout.with(|layout| layout.expanded) && !self.revealed.get() && !self.settings.get()
     }
 
-    /// Whether the tabs have their place. Without a paper there would be nothing else.
+    /// Whether the tabs have their place.
     pub fn tabs_show(&self) -> bool {
-        self.main.with(Option::is_none) || !self.is_lemma_expanded()
+        !self.is_lemma_expanded()
     }
 }
