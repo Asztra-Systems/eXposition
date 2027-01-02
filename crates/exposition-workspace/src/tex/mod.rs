@@ -13,6 +13,7 @@ pub mod pdf;
 pub mod statement;
 pub mod synctex;
 pub mod syntax;
+pub mod text;
 pub mod toolchain;
 
 pub use engine::{Build, CancelFlag, Diagnostic, Effort, Engine, Job, Outcome, Place, Source, Taken, Typesetter};

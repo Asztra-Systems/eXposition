@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use exposition_workspace::fence;
 use exposition_workspace::files::ContentHash;
 use exposition_workspace::lemma::receipts::{Group, Receipt, Standing, Turn, arguments_hash, namespace};
-use exposition_workspace::lemma::{Engine, Gone, Line, Provider, Ready};
+use exposition_workspace::lemma::{Engine, Gone, Lane, Line, Provider, Ready};
 use exposition_workspace::state::{Lock, State};
 use exposition_workspace::wire::{self, Sender, ToDesktop, ToRuntime};
 use serde_json::{Value, json};
@@ -134,6 +134,7 @@ impl Bench {
             asked: "look".into(),
             context: None,
             is_public: false,
+            given: Vec::new(),
             sent: 0,
         };
         self.state.add_turn(&turn).unwrap();
@@ -169,7 +170,7 @@ impl Window {
     fn say(&mut self, line: Value) {
         let mut line = line;
         line["v"] = json!(1);
-        self.send(ToRuntime::Say { provider: Provider::OpenAi, line: Line::new(line.to_string()) });
+        self.send(ToRuntime::Say { lane: Provider::OpenAi.into(), line: Line::new(line.to_string()) });
     }
 
     fn engine(&mut self) -> Engine {
@@ -181,7 +182,7 @@ impl Window {
     }
 
     fn ready(&mut self, with_plan: bool) -> Ready {
-        self.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan });
+        self.send(ToRuntime::Start { lane: Provider::OpenAi.into(), with_plan });
         loop {
             match self.engine() {
                 Engine::Starting => {}
@@ -242,7 +243,7 @@ fn a_plan_that_is_switched_off_ends_at_once_and_stays_off() {
     let first = window.ready(true);
     window.say(json!({ "op": "start", "id": "s1", "prompt": "wait" }));
     let run = window.event("accepted")["run"].clone();
-    window.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan: false });
+    window.send(ToRuntime::Start { lane: Provider::OpenAi.into(), with_plan: false });
     wait_for("the plan to end", || (!bench.heard_of("disable_chatgpt").is_empty()).then_some(()));
     // The question is not cut off for that.
     assert_eq!(bench.heard_of("begun").len(), 1);
@@ -265,7 +266,7 @@ fn anything_but_the_lemma_that_came_along_is_not_started() {
     let mut window = bench.window();
     let good = fs::read(&program).unwrap();
     fs::write(&program, [good.as_slice(), b"!"].concat()).unwrap();
-    let start = ToRuntime::Start { provider: Provider::OpenAi, with_plan: false };
+    let start = ToRuntime::Start { lane: Provider::OpenAi.into(), with_plan: false };
     window.send(start.clone());
     assert_eq!(window.engine(), Engine::Starting);
     assert!(matches!(window.engine(), Engine::Gone(Gone::Unfit(_))));
@@ -291,7 +292,7 @@ fn a_lemma_that_cannot_do_what_it_takes_is_ended() {
         (json!({ "capabilities": ["durable"] }), None),
     ] {
         fs::write(&ready, said.to_string()).unwrap();
-        window.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan: false });
+        window.send(ToRuntime::Start { lane: Provider::OpenAi.into(), with_plan: false });
         assert_eq!(window.engine(), Engine::Starting);
         match (window.engine(), gone) {
             (Engine::Gone(Gone::NotDurable(code)), Some(gone)) => assert_eq!(code, gone),
@@ -480,4 +481,26 @@ fn is_running(process: u32) -> bool {
     let list =
         Command::new("tasklist").args(["/FI", &format!("PID eq {process}"), "/NH", "/FO", "CSV"]).output().unwrap();
     String::from_utf8_lossy(&list.stdout).contains(&format!("\"{process}\""))
+}
+
+#[test]
+fn a_process_beside_the_first_rests_but_not_while_it_waits_for_a_yes() {
+    let bench = Bench::new();
+    let mut window = bench.window();
+    let lane = Lane { provider: Provider::OpenAi, seat: 1 };
+    window.send(ToRuntime::Start { lane, with_plan: true });
+    while !matches!(window.engine(), Engine::Ready(_)) {}
+    let say = |window: &mut Window, line: Value| {
+        window.send(ToRuntime::Say { lane, line: Line::new(line.to_string()) });
+    };
+    say(&mut window, json!({ "v": 1, "op": "start", "id": "one", "prompt": "may I" }));
+    window.event("paused");
+    // Only this process knows what it was about to do.
+    let until = Instant::now() + Duration::from_secs(7);
+    while let Ok(heard) = window.from.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        assert!(!matches!(heard, ToDesktop::Engine { .. }), "{heard:?}");
+    }
+    say(&mut window, json!({ "v": 1, "op": "stop", "id": "two", "run": "run-one" }));
+    window.event("finished");
+    assert!(matches!(window.engine(), Engine::Away));
 }

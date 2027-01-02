@@ -361,7 +361,7 @@ print‹n›(abs‹n›(s) < 1e-12‹d›)";
     let mut spans = Vec::new();
     let mut add = |text: &str, ink| {
         if !text.is_empty() {
-            spans.push(Span { text: text.into(), look: Look::Code(ink), level: Level::Line });
+            spans.push(Span { text: text.into(), look: Look::Code(ink), level: Level::Line, to: None });
         }
     };
     let mut parts = LINES.split('‹');

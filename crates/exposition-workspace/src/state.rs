@@ -267,6 +267,14 @@ impl State {
         Ok(value.optional()?)
     }
 
+    /// What all the notes say whose names begin like this.
+    pub fn notes(&self, prefix: &str) -> Result<Vec<String>, StateError> {
+        let db = self.db();
+        let mut all = db.prepare("SELECT value FROM notes WHERE substr(name, 1, length(?1)) = ?1")?;
+        let values = all.query_map([prefix], |row| row.get(0))?;
+        Ok(values.collect::<Result<_, _>>()?)
+    }
+
     pub fn set_note(&self, name: &str, value: &str) -> Result<(), StateError> {
         self.db().execute("INSERT OR REPLACE INTO notes (name, value) VALUES (?1, ?2)", params![name, value])?;
         Ok(())

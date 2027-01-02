@@ -12,21 +12,33 @@ use crate::layout::{self, Columns, FILES, Placement};
 use crate::paper::{BuildState, Paper};
 use crate::shell::{Region, Shell};
 use crate::tabs::Tabs;
+use crate::talks::Talks;
 use crate::theme::{self, StyleExt};
 use crate::widgets::{icon, icon_button, icon_of, notice, press_button, spacer, text, with_live_tip};
-use crate::{explorer, frame, history, infoview, lemma, manuscript, menu, motion, over, past_view, settings, start};
+use crate::{
+    drag, explorer, frame, history, infoview, lemma, manuscript, menu, motion, over, past_view, settings, start,
+};
 
 pub fn view(shell: Rc<Shell>) -> impl IntoView {
     shell.say_what_was_damaged();
     let (closing, keys, focused, unclaimed) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
     let (pressed, gained, lost, left) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
+    let (come, gone, dropping, up) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
     let (size, dock) = (shell.lean.window, shell.panes.dock);
-    let tabs = Tabs::new(&shell);
+    let (tabs, talks) = (Tabs::new(&shell), Talks::new(&shell));
     let window = Stack::vertical()
-        .children((frame::title_bar(&shell), body(&shell, tabs), status_bar(&shell)))
+        .children((frame::title_bar(&shell), body(&shell, tabs, talks), status_bar(&shell)))
         // Laid out against the window itself, which a wrapper of no size would prevent.
         .children(xvc_core::resize_edges(shell.frame.is_maximized))
-        .children((held_tab(tabs), menu::view(&shell), frame::stage(&shell.frame), over::view(&shell)))
+        .children((
+            held_tab(tabs),
+            held_tab(talks),
+            drag::held(&shell),
+            menu::view(&shell),
+            frame::stage(&shell.frame),
+            over::view(&shell),
+        ))
+        .children(drag::landing(&shell))
         .on_event_cont(listener::WindowCloseRequested, move |cx, _| {
             if closing.may_close() {
                 closing.wind_up();
@@ -56,7 +68,22 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             focused.look_again();
             motion::follow_system();
         })
-        .on_event_cont(listener::WindowLostFocus, move |_, _| left.keyboard.forget_presses())
+        .on_event_cont(listener::WindowLostFocus, move |_, _| {
+            left.keyboard.forget_presses();
+            // Files from another program come while that one is in use.
+            left.cancel_drag_of(false);
+        })
+        .on_event_cont(listener::FileDragEnter, move |_, entered| come.receive(entered.paths.clone(), entered.position))
+        .on_event_cont(listener::FileDragLeave, move |_, _| gone.cancel_drag_of(true))
+        .on_event_cont(listener::FileDragDrop, move |_, dropped| dropping.take_in(dropped.position))
+        .on_event_with_config(
+            listener::KeyUp,
+            EventCallbackConfig { phases: Phases::CAPTURE_AND_TARGET },
+            move |_, released| {
+                up.drag_with(&released.event, false);
+                EventPropagation::Continue
+            },
+        )
         // On the way down, since Floem's editor keeps every key it is given.
         .on_event_with_config(
             listener::KeyDown,
@@ -116,7 +143,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     frame::follow(window, shell.frame.clone())
 }
 
-fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
+fn body(shell: &Rc<Shell>, tabs: Tabs, talks: Talks) -> impl IntoView + use<> {
     let explorer = {
         let (shown, sized) = (shell.clone(), shell.clone());
         let edge = edge(shell, Region::Files);
@@ -173,7 +200,7 @@ fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
     };
     let (size, begins, begun) = (shell.arrangement.body, shell.clone(), shell.clone());
     let project = Stack::horizontal()
-        .children((explorer, work(shell, tabs), columns, pages))
+        .children((explorer, work(shell, tabs, talks), columns, pages))
         .style(move |s| s.size_full().padding_horiz(theme::GAP).apply_if(begins.is_start(), |s| s.hide()));
     let start = Stack::new()
         .children(start::view(shell))
@@ -190,7 +217,7 @@ fn body(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
 }
 
 /// The tabs, InfoView and Lemma.
-fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
+fn work(shell: &Rc<Shell>, tabs: Tabs, talks: Talks) -> impl IntoView + use<> {
     let source = {
         let (shown, in_settings) = (shell.clone(), shell.panes.settings);
         let message = {
@@ -285,7 +312,7 @@ fn work(shell: &Rc<Shell>, tabs: Tabs) -> impl IntoView + use<> {
     let lemma = {
         let shell = shell.clone();
         let edge = edge(&shell, Region::Lemma);
-        region(&shell, Region::Lemma, lemma::view(&shell)).style(move |s| {
+        region(&shell, Region::Lemma, lemma::view(&shell, talks)).style(move |s| {
             let s = s.sheet(theme::conversation()).border_color(edge()).width_full();
             let s = s.apply_if(!shell.lemma_shows(), |s| s.hide());
             if shell.tabs_show() {

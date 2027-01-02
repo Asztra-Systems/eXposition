@@ -17,13 +17,16 @@ use serde_json::Value;
 
 use crate::answer::leave_words;
 use crate::assistant::Assistant;
-use crate::assistant::choices::{self, Choices, Dollars, Leave, Pays, Web};
+use crate::assistant::choices::{self, Choices, Dollars, Downloads, Leave, Pays, Web};
 use crate::composer::capital;
 use crate::menu::{Menu, opening};
+use crate::over::Question;
 use crate::restoring::checkbox;
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
-use crate::widgets::{Emphasis, button, icon, icon_button, press_button, segment, segment_row, spacer, text};
+use crate::widgets::{
+    Emphasis, button, icon, press_button, segment, segment_row, spacer, text, with_live_tip, with_tip,
+};
 
 /// Longer than any key there is.
 const LONGEST_KEY: usize = 1000;
@@ -89,9 +92,15 @@ fn about(words: impl Into<String>) -> Label {
     })
 }
 
+/// Nothing, if there is nothing to say.
+fn maybe_about(words: String) -> Label {
+    let is_empty = words.is_empty();
+    about(words).style(move |s| s.apply_if(is_empty, |s| s.hide()))
+}
+
 fn heading(name: &'static str, words: impl Into<String>) -> Stack {
     Stack::vertical()
-        .children((Label::new(name).style(|s| s.semibold().font_size(13.0)), about(words)))
+        .children((Label::new(name).style(|s| s.semibold().font_size(13.0)), maybe_about(words.into())))
         .style(|s| s.gap(3.0).min_width(0.0))
 }
 
@@ -742,34 +751,43 @@ pub fn limits(choices: RwSignal<Choices>) -> impl IntoView + use<> {
     });
     let dollars =
         marked(input(typed, choices::DOLLARS, "Most dollars for a question", 96.0), is_wrong, "Such as 2.00".into());
-    let (without, _) = checkbox(
-        without,
-        "No limit in dollars",
-        "A question with Persist or helpers then only ends at the other limits.",
-    );
+    let by_plan = Memo::new(move |_| choices.with(|one| one.pays() == Pays::Chatgpt));
+    let only_key = move |view: AnyView| {
+        Stack::new()
+            .children(view)
+            .style(move |s| s.width_full().min_width(0.0).apply_if(by_plan.get(), |s| s.hide()))
+            .into_any()
+    };
+    let help = "A question with Persist or helpers then only ends at the other limits";
+    let without = only_key(with_tip(checkbox(without, "No limit in dollars", "").0, help).into_any());
+    // What holds if a field is empty depends on who pays.
+    let usual = move |signal: RwSignal<Option<u64>>, plan: &'static str, key: &'static str, name, range| {
+        Stack::new()
+            .keyed_children(
+                move || [by_plan.get()],
+                |one| *one,
+                move |is_plan| number(signal, if is_plan { plan } else { key }, name, range).into_any(),
+            )
+            .into_any()
+    };
     group(
         "Limits of a question",
-        format!(
-            "Empty, it is {} requests for every question, and with Persist or helpers {} minutes and ${} as well. A ChatGPT \
-             plan has no limit in dollars.",
-            choices::REQUESTS,
-            choices::SECONDS / 60,
-            choices::DOLLARS
-        ),
+        "",
         vec![
-            row(
+            setting(
                 "Requests",
-                "How often the model may be asked.",
-                number(requests, "24", "Most requests for a question", (1, 1000)),
+                "How often the model may be asked for one question",
+                usual(requests, "No limit", "24", "Most requests for a question", (1, 1000)),
             )
             .into_any(),
-            row(
+            setting(
                 "Minutes",
-                "Time goes on while a question waits for you.",
-                number(minutes, "15", "Most minutes for a question", (1, 1440)),
+                "With Persist or helpers a question ends after this time even if nothing is given here. Time goes on while it \
+                 waits for you",
+                usual(minutes, "60 min", "15 min", "Most minutes for a question", (1, 1440)),
             )
             .into_any(),
-            row("Dollars", "At list prices, as the most that it can cost.", dollars).into_any(),
+            only_key(setting("Dollars", "At list prices, as the most that a question can cost", dollars).into_any()),
             without,
         ],
     )
@@ -841,41 +859,57 @@ fn documents(shell: &Rc<Shell>) -> impl IntoView + use<> {
     )
 }
 
+/// A setting by its name alone. What it means comes up with the pointer, and a screen
+/// reader says it.
+fn setting(name: &'static str, help: &'static str, control: impl IntoView + 'static) -> Stack {
+    let label = Label::new(name)
+        .style(|s| s.medium().font_size(13.0))
+        .semantics(move |node| node.set_description(help.to_owned()));
+    Stack::horizontal()
+        .children((with_tip(label, help), spacer(), control))
+        .style(|s| s.width_full().min_width(0.0).min_height(32.0).gap(16.0).items_center())
+}
+
 fn programs(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
     let assistant = shell.assistant.clone();
     let choices = assistant.choices;
-    let leave = leaves(
-        choices,
-        |one| one.programs.leave,
-        |one, now| one.programs.leave = now,
-        ["Off", "Ask each time", "Run them"],
-    );
-    let flag = |get: fn(&Choices) -> bool, set: fn(&mut Choices, bool), name, words| {
-        checkbox(linked(choices, get, set), name, words).0
+    let leave = leaves(choices, |one| one.programs.leave, |one, now| one.programs.leave = now, ["Off", "Ask", "Auto"]);
+    let flag = |get: fn(&Choices) -> bool, set: fn(&mut Choices, bool), name, help: &'static str| {
+        with_tip(checkbox(linked(choices, get, set), name, "").0, help).into_any()
     };
     let keep = flag(
         |one| one.programs.keep,
         |one, now| one.programs.keep = now,
-        "Let programs leave files",
-        "Such as a figure or a table. They stay with Lemma until you remove them.",
+        "Save results",
+        "Figures and tables of a program stay with Lemma until you remove them",
     );
     let large = flag(
         |one| one.programs.keep_large,
         |one, now| one.programs.keep_large = now,
-        "Also large files",
-        "Without this a file may have 16 MB.",
-    );
-    let acquire = flag(
-        |one| one.programs.acquire,
-        |one, now| one.programs.acquire = now,
-        "Let programs get the packages they need",
-        "From PyPI, before the program runs. The program itself never gets to the network.",
+        "Allow large results",
+        "Without this a file may have 16 MB",
     );
     let lean = flag(
         |one| one.programs.lean,
         |one, now| one.programs.lean = now,
-        "Check proofs with Lemma's own Lean",
-        "Only if it is installed below. Your Lean and your projects are never used for that.",
+        "Lean verification",
+        "Check proofs with Lemma's own Lean, if it is installed. Yours is never used for that",
+    );
+    let words = |now: Downloads| match now {
+        Downloads::Ask => "Ask when needed",
+        Downloads::Common => "Automatic for common tools",
+        Downloads::Never => "Never download",
+    };
+    let downloads = picker(
+        shell,
+        "Automatic dependencies",
+        move || words(choices.with(|one| one.programs.downloads)).into(),
+        move || {
+            let chosen = choices.with_untracked(|one| one.programs.downloads);
+            [Downloads::Ask, Downloads::Common, Downloads::Never].into_iter().fold(Menu::default(), |menu, one| {
+                menu.choice(words(one), "", chosen == one, move |_| choices.update(|all| all.programs.downloads = one))
+            })
+        },
     );
     let seconds = linked(
         choices,
@@ -887,8 +921,10 @@ fn programs(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<
     let services = assistant.clone();
     let memory = picker(
         shell,
-        "Memory for a program",
-        move || choices.with(|one| one.programs.memory_gb.map_or_else(|| "Usual".into(), |one| format!("{one} GB"))),
+        "Memory limit",
+        move || {
+            choices.with(|one| one.programs.memory_gb.map_or_else(|| "Automatic".into(), |one| format!("{one} GB")))
+        },
         move || {
             let chosen = choices.with_untracked(|one| one.programs.memory_gb);
             let set = |most: Option<u64>| move |_: &Rc<Shell>| choices.update(|one| one.programs.memory_gb = most);
@@ -896,7 +932,7 @@ fn programs(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<
                 let sizes = said.as_ref()?["computation"]["memory_gb"].as_array()?;
                 Some(sizes.iter().filter_map(Value::as_u64).collect::<Vec<_>>())
             });
-            let mut menu = Menu::default().choice("Usual", "", chosen.is_none(), set(None));
+            let mut menu = Menu::default().choice("Automatic", "", chosen.is_none(), set(None));
             for one in sizes.unwrap_or_default() {
                 menu = menu.choice(format!("{one} GB"), "", chosen == Some(one), set(Some(one)));
             }
@@ -911,40 +947,56 @@ fn programs(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<
             s.apply_if(why.get().is_none(), |s| s.hide())
         })
         .into_any();
-    group(
-        "Programs",
-        "Lemma can work something out with a small program. It runs cut off from your files and from the network, whatever is \
-         chosen here.",
-        vec![
-            Stack::horizontal().children((leave, spacer())).style(|s| s.width_full()).into_any(),
+    Stack::vertical()
+        .children((
+            setting(
+                "Computation",
+                "Lemma can work something out with a small program, cut off from your files and the network",
+                leave,
+            )
+            .into_any(),
             no_programs,
             keep,
             large,
-            acquire,
             lean,
-            row(
-                "Minutes",
-                "How long one program may run.",
-                number(seconds, "5", "Most minutes for a program", (1, 1440)),
+            setting(
+                "Automatic dependencies",
+                "What may be downloaded for a program. Common tools are NumPy, SciPy, SymPy, mpmath, Matplotlib and \
+                 pandas, up to 150 MB for a question and 1 GB in all. Everything else always asks",
+                downloads,
             )
             .into_any(),
-            row("Memory", "How much one program may use.", memory).into_any(),
-            tools(shell, provider).into_any(),
-        ],
-    )
+            setting(
+                "Maximum runtime",
+                "Minutes for one program. It never outlasts its question",
+                number(seconds, "30 min", "Most minutes for a program", (1, 1440)),
+            )
+            .into_any(),
+            setting("Memory limit", "How much one program may use", memory).into_any(),
+            environments(shell, provider).into_any(),
+        ))
+        .style(|s| s.width_full().min_width(0.0).gap(8.0))
 }
 
 /// What programs can use, and what can still be got for them.
-fn tools(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
+fn environments(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
     let assistant = shell.assistant.clone();
     let (is_open, doing, wanted) = (RwSignal::new(false), Doing::new(), RwSignal::new(String::new()));
+    let last: RwSignal<Option<(&'static str, Value)>> = RwSignal::new(None);
+    let act: Act = {
+        let assistant = assistant.clone();
+        Rc::new(move |op, fields| {
+            last.set(Some((op, fields.clone())));
+            assistant.change_tools(provider.get_untracked(), op, fields, doing.begin());
+        })
+    };
     let (looker, checker) = (assistant.clone(), assistant.clone());
     let said = RwSignal::new(None::<&'static str>);
     let head = Stack::horizontal()
         .children((
             button(
-                None,
-                move || if is_open.get() { "Hide tools and packages" } else { "Show tools and packages" }.into(),
+                Some(icon::SETTINGS),
+                move || if is_open.get() { "Close environments" } else { "Manage environments" }.into(),
                 Emphasis::Plain,
                 || true,
                 move || {
@@ -961,6 +1013,7 @@ fn tools(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
                 move || !doing.is_busy.get(),
                 move || {
                     let done = doing.begin();
+                    last.set(None);
                     said.set(Some("Checking…"));
                     checker.change_tools(
                         provider.get_untracked(),
@@ -979,21 +1032,29 @@ fn tools(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
             ),
         ))
         .style(|s| s.gap(8.0).items_center());
-    let (list, progress) = (shell.clone(), assistant.clone());
+    let (list, progress, adding) = (shell.clone(), assistant.clone(), act.clone());
+    let doer = act.clone();
     let rows = Stack::vertical()
         .children(move || {
-            let provider = provider.get();
             if !is_open.get() {
                 return Vec::new();
             }
-            let Some(said) = list.assistant.known(provider).tools.get() else {
+            let Some(said) = list.assistant.known(provider.get()).tools.get() else {
                 return vec![about("Looking…").into_any()];
             };
-            let tools = said["tools"].as_array().cloned().unwrap_or_default();
-            let packages = said["packages"].as_array().cloned().unwrap_or_default();
-            let tools = tools.iter().map(|one| tool(&list, provider, one, doing).into_any());
-            let packages = packages.iter().map(|one| package(&list, provider, one, doing).into_any());
-            tools.chain(packages).collect()
+            let of = |name: &str| said[name].as_array().cloned().unwrap_or_default();
+            let (tools, packages) = (of("tools"), of("packages"));
+            let used: u64 = tools
+                .iter()
+                .chain(&packages)
+                .filter(|one| stands(one) != Stands::Absent)
+                .filter_map(|one| one["bytes"].as_u64())
+                .sum();
+            let words =
+                format!("{} used. All projects share what is here.", exposition_workspace::lemma::said::bytes(used));
+            let tools = tools.iter().map(|one| component(&list, one, false, doing, &doer).into_any());
+            let packages = packages.iter().map(|one| component(&list, one, true, doing, &doer).into_any());
+            std::iter::once(about(words).into_any()).chain(tools).chain(packages).collect()
         })
         .style(move |s| s.width_full().min_width(0.0).gap(4.0).apply_if(!is_open.get(), |s| s.hide()));
     let add = move || {
@@ -1001,8 +1062,7 @@ fn tools(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
             wanted.get_untracked().split([' ', ',']).filter(|one| !one.is_empty()).map(Into::into).collect();
         if !names.is_empty() {
             wanted.set(String::new());
-            let fields = serde_json::json!({ "packages": names });
-            assistant.change_tools(provider.get_untracked(), "add_tool", fields, doing.begin());
+            adding("add_tool", serde_json::json!({ "packages": names }));
         }
     };
     let more = Stack::horizontal()
@@ -1010,7 +1070,7 @@ fn tools(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
             input(wanted, "networkx", "Packages from PyPI", 220.0),
             button(
                 Some(icon::PLUS),
-                || "Add from PyPI".into(),
+                || "Install from PyPI".into(),
                 Emphasis::Plain,
                 move || !doing.is_busy.get() && !wanted.with(|one| one.trim().is_empty()),
                 add,
@@ -1034,64 +1094,147 @@ fn tools(shell: &Rc<Shell>, provider: Memo<Provider>) -> impl IntoView + use<> {
             ),
         ))
         .style(move |s| s.gap(8.0).items_center().apply_if(!doing.is_busy.get(), |s| s.hide()));
-    Stack::vertical().children((head, rows, more, busy, doing.view())).style(|s| s.width_full().min_width(0.0).gap(8.0))
-}
-
-fn tool(shell: &Rc<Shell>, provider: Provider, one: &Value, doing: Doing) -> impl IntoView + use<> {
-    let word = |key: &str| one[key].as_str().unwrap_or_default().to_owned();
-    let (name, state) = (word("name"), word("state"));
-    let title = if word("title").is_empty() { name.clone() } else { word("title") };
-    let size = one["bytes"].as_u64().or(one["downloads"].as_u64()).map(exposition_workspace::lemma::said::bytes);
-    let comes = one["comes_when_needed"].as_bool() == Some(true);
-    let stands = match state.as_str() {
-        "ready" => "Installed",
-        "old" => "An older version is installed",
-        "damaged" => "Damaged. Get it again",
-        "unfinished" => "Not complete",
-        _ if comes => "Comes when it is needed",
-        _ => "Not installed",
-    };
-    let words = [Some(stands.to_owned()), size, Some(word("from")), Some(word("terms"))];
-    let words = words.into_iter().flatten().filter(|one| !one.is_empty()).collect::<Vec<_>>().join(" · ");
-    let is_there = state == "ready";
-    let assistant = shell.assistant.clone();
-    let act = button(
-        None,
-        move || if is_there { "Remove" } else { "Get it" }.into(),
-        Emphasis::Quiet,
-        move || !doing.is_busy.get(),
+    let can_retry = move || !doing.is_busy.get() && doing.trouble.with(Option::is_some) && last.with(Option::is_some);
+    let retry = button(
+        Some(icon::REFRESH),
+        || "Retry".into(),
+        Emphasis::Plain,
+        || true,
         move || {
-            let (op, fields) = match is_there {
-                true => ("remove_tool", serde_json::json!({ "name": name })),
-                false => ("add_tool", serde_json::json!({ "names": [name] })),
-            };
-            assistant.change_tools(provider, op, fields, doing.begin());
+            if let Some((op, fields)) = last.get_untracked() {
+                act(op, fields);
+            }
         },
     );
-    piece(title, words, act)
+    let trouble = Stack::horizontal()
+        .children((doing.view(), Stack::new().children(retry).style(move |s| s.apply_if(!can_retry(), |s| s.hide()))))
+        .style(|s| s.width_full().min_width(0.0).gap(10.0).items_center());
+    Stack::vertical().children((head, rows, more, busy, trouble)).style(|s| s.width_full().min_width(0.0).gap(8.0))
 }
 
-fn package(shell: &Rc<Shell>, provider: Provider, one: &Value, doing: Doing) -> impl IntoView + use<> {
-    let name = one["name"].as_str().unwrap_or_default().to_owned();
-    let words =
-        [one["version"].as_str().map(Into::into), one["bytes"].as_u64().map(exposition_workspace::lemma::said::bytes)];
-    let words = words.into_iter().flatten().collect::<Vec<String>>().join(" · ");
-    let (assistant, gone) = (shell.assistant.clone(), name.clone());
-    let remove = icon_button(icon::TRASH, "Remove this package", move || {
-        if !doing.is_busy.get_untracked() {
-            let fields = serde_json::json!({ "package": gone });
-            assistant.change_tools(provider, "remove_tool", fields, doing.begin());
+/// Has Lemma get or remove something.
+type Act = Rc<dyn Fn(&'static str, Value)>;
+
+/// How something stands that programs can use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    Ready,
+    Broken,
+    Absent,
+}
+
+fn stands(one: &Value) -> Stands {
+    match one["state"].as_str() {
+        Some("ready") => Stands::Ready,
+        Some("old" | "damaged" | "unfinished") => Stands::Broken,
+        Some(_) => Stands::Absent,
+        None if one["installed"] == false => Stands::Absent,
+        None => Stands::Ready,
+    }
+}
+
+/// What to know before something large is fetched. `None` for what is small.
+fn is_it_worth_it(one: &Value) -> Option<String> {
+    const LARGE: u64 = 50 * 1024 * 1024;
+    let size = |key: &str| one[key].as_u64().map(exposition_workspace::lemma::said::bytes);
+    let name = one["name"].as_str().unwrap_or_default();
+    let (down, disk) = (size("downloads"), size("unpacked"));
+    if !["cpp", "lean", "mathlib"].contains(&name) && one["downloads"].as_u64().is_none_or(|size| size < LARGE) {
+        return None;
+    }
+    let from = one["from"].as_str().map(|from| format!(" from {from}")).unwrap_or_default();
+    let first = match (down, disk) {
+        (Some(down), Some(disk)) => format!("About {down} to download{from}, and {disk} on the disk."),
+        (Some(down), None) => format!("About {down} to download{from}. It takes more on the disk."),
+        _ => "This is large, and how large is not known beforehand.".into(),
+    };
+    let needs = if name == "mathlib" { " It needs Lean, so install that first." } else { "" };
+    Some(format!("{first}{needs} All projects share it. You can cancel at any time and remove it later."))
+}
+
+/// A tool or a package, with what can be done about it.
+fn component(shell: &Rc<Shell>, one: &Value, is_package: bool, doing: Doing, act: &Act) -> impl IntoView + use<> {
+    let word = |key: &str| one[key].as_str().unwrap_or_default().to_owned();
+    let (name, now) = (word("name"), stands(one));
+    let title = if word("title").is_empty() { name.clone() } else { word("title") };
+    let size = |key: &str| one[key].as_u64().map(exposition_workspace::lemma::said::bytes);
+    let in_use = one["in_use"] == true;
+    let state = match one["state"].as_str().unwrap_or_default() {
+        "old" => "An older version is installed",
+        "damaged" => "Damaged",
+        "unfinished" => "Not complete",
+        _ if now == Stands::Ready && in_use => "Installed, in use right now",
+        _ if now == Stands::Ready => "Installed",
+        _ => "Not installed",
+    };
+    let size = match now {
+        Stands::Absent => size("downloads").or(size("bytes")).map(|size| format!("about {size} to download")),
+        _ => size("bytes"),
+    };
+    let words = [Some(state.to_owned()), Some(word("version")), size, Some(word("from"))];
+    let words = words.into_iter().flatten().filter(|one| !one.is_empty()).collect::<Vec<_>>().join(" · ");
+    let fields = |is_repair: bool| {
+        let list = serde_json::json!([name]);
+        let mut fields =
+            if is_package { serde_json::json!({ "packages": list }) } else { serde_json::json!({ "names": list }) };
+        if is_repair {
+            fields["repair"] = true.into();
         }
-    });
-    piece(name, words, remove)
+        fields
+    };
+    let free = move || !doing.is_busy.get();
+    let way = |label: &'static str, is_repair: bool| {
+        let (act, fields, shell) = (act.clone(), fields(is_repair), shell.clone());
+        let warning = (!is_repair).then(|| is_it_worth_it(one)).flatten();
+        let title = title.clone();
+        let press = move || {
+            let (act, fields) = (act.clone(), fields.clone());
+            match &warning {
+                None => act("add_tool", fields),
+                Some(warning) => shell.ask(
+                    Question::new(format!("Install {title}?"), warning.clone(), "Cancel")
+                        .or("Install", move |_: &Rc<Shell>| act("add_tool", fields.clone())),
+                ),
+            }
+        };
+        button(None, move || label.into(), Emphasis::Quiet, free, press).into_any()
+    };
+    let mut ways = match now {
+        Stands::Absent => vec![way("Install", false)],
+        Stands::Broken => vec![way("Repair", true)],
+        Stands::Ready => vec![way("Repair", true)],
+    };
+    if now != Stands::Absent {
+        let (shell, act, title) = (shell.clone(), act.clone(), title.clone());
+        let gone =
+            if is_package { serde_json::json!({ "package": name }) } else { serde_json::json!({ "name": name }) };
+        let remove = button(
+            None,
+            || "Remove".into(),
+            Emphasis::Quiet,
+            move || free() && !in_use,
+            move || {
+                let (act, gone) = (act.clone(), gone.clone());
+                let text = "All projects share it, so it is gone for all of them. It can be installed again. Your files, \
+                            results and conversations stay.";
+                shell.ask(
+                    Question::new(format!("Remove {title}?"), text, "Cancel")
+                        .or("Remove", move |_: &Rc<Shell>| act("remove_tool", gone.clone())),
+                );
+            },
+        );
+        ways.push(remove.into_any());
+    }
+    let terms = word("terms");
+    piece(title, words, terms, Stack::horizontal().children(ways).style(|s| s.flex_shrink(0.0).gap(4.0)))
 }
 
-fn piece(name: String, words: String, act: impl IntoView + 'static) -> impl IntoView {
+fn piece(name: String, words: String, terms: String, act: impl IntoView + 'static) -> impl IntoView {
     Stack::horizontal()
         .children((
             Stack::vertical()
                 .children((
-                    Label::new(name).style(|s| s.medium().font_size(13.0)),
+                    with_live_tip(Label::new(name).style(|s| s.medium().font_size(13.0)), move || terms.clone()),
                     Label::new(words).style(|s| s.color(theme::muted()).font_size(12.0).min_width(0.0).wrapped()),
                 ))
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0).gap(1.0)),
@@ -1101,13 +1244,8 @@ fn piece(name: String, words: String, act: impl IntoView + 'static) -> impl Into
 }
 
 fn helpers(assistant: &Rc<Assistant>) -> impl IntoView + use<> {
-    let leave = leaves(
-        assistant.choices,
-        |one| one.helpers,
-        |one, now| one.helpers = now,
-        ["Off", "Ask each time", "Use them"],
-    );
-    row(
+    let leave = leaves(assistant.choices, |one| one.helpers, |one, now| one.helpers = now, ["Off", "Ask", "Auto"]);
+    setting(
         "Helpers",
         "Somebody else with the same model and the same account looks at a part, works the question out alone or looks for \
          errors. That shares the limits of the question. Agreement is no proof.",
@@ -1145,6 +1283,18 @@ fn kept() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_things_are_fetched_only_after_their_size_was_said() {
+        let asks = |one: Value| is_it_worth_it(&one);
+        let mathlib = serde_json::json!({ "name": "mathlib", "downloads": 482_608_812_u64, "unpacked": 6_492_508_408_u64,
+            "from": "cache.mathlib.org" });
+        let said = asks(mathlib).expect("a question");
+        assert!(said.contains("460.3 MB to download from cache.mathlib.org, and 6.0 GB on the disk"), "{said}");
+        assert!(asks(serde_json::json!({ "name": "lean" })).is_some_and(|said| said.contains("not known")));
+        assert!(asks(serde_json::json!({ "name": "torch", "downloads": 130_000_000 })).is_some());
+        assert_eq!(asks(serde_json::json!({ "name": "numpy", "downloads": 13_000_000 })), None);
+    }
 
     #[test]
     fn a_key_is_wiped_and_never_moves_while_it_is_typed() {

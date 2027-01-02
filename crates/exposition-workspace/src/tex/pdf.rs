@@ -191,7 +191,17 @@ impl PdfDocument {
         self.extract(index, true)
     }
 
+    /// The glyphs of a page, and whether anything else is drawn on it. A page with something on
+    /// it and no text is a scan, or its letters are only shapes.
+    pub fn read_page(&self, index: usize) -> Result<(Vec<PageGlyph>, bool), PdfError> {
+        self.collect(index, false).map(|found| (found.glyphs, found.is_marked))
+    }
+
     fn extract(&self, index: usize, rules: bool) -> Result<Vec<PageGlyph>, PdfError> {
+        self.collect(index, rules).map(|found| found.glyphs)
+    }
+
+    fn collect(&self, index: usize, rules: bool) -> Result<GlyphCollector, PdfError> {
         let page = self.pdf.pages().get(index).ok_or(PdfError::NoSuchPage(index))?;
         let cache = InterpreterCache::new();
         let (w, h) = page.render_dimensions();
@@ -202,16 +212,43 @@ impl PdfDocument {
             self.pdf.xref(),
             InterpreterSettings { warning_sink: Arc::new(|_| {}), ..InterpreterSettings::default() },
         );
-        let mut collector = GlyphCollector { glyphs: Vec::new(), rules };
+        let mut collector = GlyphCollector { glyphs: Vec::new(), rules, is_marked: false };
         interpret_page(page, &mut context, &mut collector);
-        Ok(collector.glyphs)
+        Ok(collector)
     }
+}
+
+/// Text outside the pages is UTF-16 or UTF-8 with a mark, or an 8-bit encoding
+/// of its own that is mostly Latin-1.
+pub fn decoded(bytes: &[u8]) -> String {
+    const SIGNS: [char; 31] = [
+        '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{192}', '\u{2044}', '\u{2039}',
+        '\u{203a}', '\u{2212}', '\u{2030}', '\u{201e}', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '\u{201a}',
+        '\u{2122}', '\u{fb01}', '\u{fb02}', '\u{141}', '\u{152}', '\u{160}', '\u{178}', '\u{17d}', '\u{131}',
+        '\u{142}', '\u{153}', '\u{161}', '\u{17e}',
+    ];
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = match bytes {
+        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => bytes
+            .iter()
+            .map(|byte| SIGNS.get(usize::from(*byte).wrapping_sub(0x80)).copied().unwrap_or(char::from(*byte)))
+            .collect(),
+    };
+    text.chars().filter(|c| !c.is_control()).collect()
 }
 
 struct GlyphCollector {
     glyphs: Vec<PageGlyph>,
     /// Also record small rules (see [`RULE_FONT`]).
     rules: bool,
+    /// A picture or a shape was drawn.
+    is_marked: bool,
 }
 
 impl GlyphCollector {
@@ -307,6 +344,7 @@ impl GlyphCollector {
 
 impl<'a> Device<'a> for GlyphCollector {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        self.is_marked = true;
         if !self.rules {
             return;
         }
@@ -323,7 +361,57 @@ impl<'a> Device<'a> for GlyphCollector {
             self.push(props.transform * glyph.transform(), glyph);
         }
     }
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {
+        self.is_marked = true;
+    }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
+}
+
+/// A PDF from its objects, the first of which is the catalog. For tests.
+#[cfg(any(test, feature = "disposable"))]
+pub fn pdf_from(objects: &[&str]) -> Vec<u8> {
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut places = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        places.push(bytes.len());
+        // One byte for each character, so that every value can be written.
+        bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).chars().map(|c| c as u8));
+    }
+    let table = bytes.len();
+    bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for place in places {
+        bytes.extend(format!("{place:010} 00000 n \n").bytes());
+    }
+    let size = objects.len() + 1;
+    bytes.extend(format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").bytes());
+    bytes
+}
+
+/// A PDF with these lines on its pages. A page without lines is a grey field, as of a scan.
+/// What is in the catalog besides its pages comes first. For tests.
+#[cfg(any(test, feature = "disposable"))]
+pub fn pdf_of(catalog: &str, pages: &[&[&str]]) -> Vec<u8> {
+    let first = 4;
+    let kids: Vec<String> = (0..pages.len()).map(|at| format!("{} 0 R", first + 2 * at)).collect();
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for (at, lines) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 3 0 R >> >> /Contents {} 0 R >>",
+            first + 2 * at + 1
+        ));
+        let drawn = match lines {
+            [] => "0.5 g 100 100 300 300 re f".to_owned(),
+            lines => {
+                let lines: Vec<String> = lines.iter().map(|line| format!("({line}) Tj T*")).collect();
+                format!("BT /F 11 Tf 14 TL 72 700 Td {} ET", lines.join(" "))
+            }
+        };
+        objects.push(format!("<< /Length {} >>\nstream\n{drawn}\nendstream", drawn.len()));
+    }
+    pdf_from(&objects.iter().map(String::as_str).collect::<Vec<_>>())
 }

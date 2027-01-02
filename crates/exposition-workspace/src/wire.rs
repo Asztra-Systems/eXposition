@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::files::ContentHash;
-use crate::lemma::{Engine, Line, Provider, wipe};
+use crate::lemma::{Engine, Lane, Line, wipe};
 use crate::os;
 use crate::state::State;
 
@@ -30,12 +30,12 @@ pub enum ToRuntime {
     /// This window is there, and has this paper open. It can say so again with
     /// another paper or with none.
     Here { paper: Option<PathBuf> },
-    /// Have the Lemma of a provider run. `with_plan` says whether the researcher
+    /// Have a Lemma run. `with_plan` says whether the researcher
     /// has left it on that a ChatGPT plan may pay. A Lemma that was started with
     /// another answer ends first, once it has nothing to do.
-    Start { provider: Provider, with_plan: bool },
+    Start { lane: Lane, with_plan: bool },
     /// Say this to it.
-    Say { provider: Provider, line: Line },
+    Say { lane: Lane, line: Line },
     /// This window goes. What is not finished goes on as far as the researcher has
     /// allowed it.
     Leave,
@@ -46,11 +46,11 @@ pub enum ToRuntime {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToDesktop {
     /// The answer to `Here`.
-    Here { process: u32, engines: Vec<(Provider, Engine)> },
+    Here { process: u32, engines: Vec<(Lane, Engine)> },
     /// How a Lemma stands from now on.
-    Engine { provider: Provider, engine: Engine },
+    Engine { lane: Lane, engine: Engine },
     /// It has said this.
-    Said { provider: Provider, line: Line },
+    Said { lane: Lane, line: Line },
     /// The researcher quit from the tray.
     Quit,
 }
@@ -62,17 +62,17 @@ fn name(state: &State, kind: &str) -> io::Result<Name<'static>> {
 }
 
 /// What a runtime listens on, and what one of an earlier version did.
-const KIND: &str = "runtime";
-const EARLIER: &str = "lemma";
+const KIND: &str = "runtime-2";
+const EARLIER: [&str; 2] = ["runtime", "lemma"];
 
 /// Tell a runtime of an earlier version to end, if one is there. It speaks another
 /// language, of which this word is the same.
 pub fn end_earlier(state: &State) -> bool {
-    let connection = Stream::connect(match name(state, EARLIER) {
-        Ok(name) => name,
-        Err(_) => return false,
-    });
-    connection.is_ok_and(|mut stream| stream.write_all(b"\"Quit\"\n").is_ok())
+    let end = |kind| {
+        let connection = name(state, kind).and_then(Stream::connect);
+        connection.is_ok_and(|mut stream| stream.write_all(b"\"Quit\"\n").is_ok())
+    };
+    EARLIER.into_iter().filter(|kind| end(kind)).count() > 0
 }
 
 /// Fails when a process already listens.
@@ -171,6 +171,7 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lemma::Provider;
 
     #[test]
     fn both_sides_can_talk_at_once_and_notice_when_the_other_leaves() {
@@ -192,7 +193,7 @@ mod tests {
         });
         let (mut from, to) = connect(&state).unwrap();
         assert_eq!(from.receive(), Some(ToDesktop::Quit));
-        let long = ToRuntime::Say { provider: Provider::OpenAi, line: Line::new("é\n".repeat(100_000)) };
+        let long = ToRuntime::Say { lane: Provider::OpenAi.into(), line: Line::new("é\n".repeat(100_000)) };
         to.send(&long).unwrap();
         drop((from, to));
         assert_eq!(server.join().unwrap(), (Some(long), None));

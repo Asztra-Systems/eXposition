@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use exposition_workspace::project::{self, Entry, Kind};
 use floem::ViewId;
@@ -24,8 +25,10 @@ const ROW: f64 = 30.0;
 #[derive(Clone)]
 pub enum Purpose {
     Open,
-    /// Where this goes.
-    MoveTo(PathBuf),
+    /// Where these go.
+    MoveTo(Arc<[PathBuf]>),
+    /// Where a copy of these goes.
+    CopyTo(Arc<[PathBuf]>),
     Main,
 }
 
@@ -101,12 +104,16 @@ impl Shell {
                 Purpose::Open => {
                     entries.filter(|entry| !matches!(entry.kind, Kind::Folder | Kind::Link | Kind::Other)).collect()
                 }
-                Purpose::MoveTo(path) => {
+                Purpose::MoveTo(paths) | Purpose::CopyTo(paths) => {
                     let top = Entry { name: String::new(), path: root.clone(), kind: Kind::Folder };
                     let folders = std::iter::once(top).chain(entries.filter(Entry::is_folder));
                     // Not where it is, nor into itself.
-                    let is_here = |folder: &Entry| path.parent() == Some(&folder.path);
-                    folders.filter(|folder| !is_here(folder) && !project::is_within(path, &folder.path)).collect()
+                    let is_here = |folder: &Entry| {
+                        matches!(&purpose, Purpose::MoveTo(_))
+                            && paths.iter().all(|path| path.parent() == Some(&folder.path))
+                    };
+                    let is_inside = |folder: &Entry| paths.iter().any(|path| project::is_within(path, &folder.path));
+                    folders.filter(|folder| !is_here(folder) && !is_inside(folder)).collect()
                 }
                 Purpose::Main => {
                     let files: Vec<Entry> = entries.filter(|entry| project::can_be_main(&entry.path)).collect();
@@ -146,10 +153,8 @@ impl Palette {
         shell.close_over();
         match &self.purpose {
             Purpose::Open => shell.open_entry(&found.path, found.kind),
-            Purpose::MoveTo(path) => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                shell.relocate(path, &found.path, &name);
-            }
+            Purpose::MoveTo(paths) => shell.move_into(paths.to_vec(), &found.path),
+            Purpose::CopyTo(paths) => shell.copy_into(paths.to_vec(), &found.path),
             Purpose::Main => shell.set_main(&found.path),
         }
     }
@@ -158,9 +163,10 @@ impl Palette {
 pub fn view(shell: &Rc<Shell>, palette: &Rc<Palette>) -> impl IntoView + use<> {
     let (hint, empty) = match &palette.purpose {
         Purpose::Open => ("Find a file by name or path".to_owned(), "No file is called that."),
-        Purpose::MoveTo(path) => {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            (format!("Move {name} to…"), "No folder is called that. Create it in the file list first.")
+        Purpose::MoveTo(paths) | Purpose::CopyTo(paths) => {
+            let act = if matches!(&palette.purpose, Purpose::CopyTo(_)) { "Copy" } else { "Move" };
+            let what = crate::drag::name_of(paths);
+            (format!("{act} {what} to…"), "No folder is called that. Create it in the file list first.")
         }
         Purpose::Main => ("Choose the main document".to_owned(), "There is no LaTeX or Typst document here."),
     };

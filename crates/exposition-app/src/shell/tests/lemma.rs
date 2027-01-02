@@ -3,7 +3,9 @@
 
 use exposition_workspace::lemma::bundle::Variant;
 use exposition_workspace::lemma::receipts::namespace;
-use exposition_workspace::lemma::{Engine, Line, Provider, Ready};
+use exposition_workspace::lemma::said::Part;
+use exposition_workspace::lemma::{Engine, Lane, Line, Provider, Ready};
+use exposition_workspace::tex::PageSpan;
 use exposition_workspace::wire::{ToDesktop, ToRuntime};
 use serde_json::{Value, json};
 
@@ -12,7 +14,8 @@ use super::typesetting::answer;
 use super::*;
 use crate::assistant::choices::{Dollars, Leave};
 use crate::assistant::engines::Fault;
-use crate::assistant::thread::{Asked, Notice};
+use crate::assistant::materials::{Material, Stand};
+use crate::assistant::thread::{Asked, Notice, Thread};
 use crate::link::News;
 
 const MAIN: &str =
@@ -88,7 +91,7 @@ impl Played {
     }
 
     fn says(&mut self, line: Value) {
-        self.hear(ToDesktop::Said { provider: Provider::OpenAi, line: Line::new(line.to_string()) });
+        self.hear(ToDesktop::Said { lane: Provider::OpenAi.into(), line: Line::new(line.to_string()) });
     }
 
     /// Lemma runs, and a key can pay.
@@ -106,7 +109,7 @@ impl Played {
             with_plan: true,
             damaged,
         };
-        self.hear(ToDesktop::Engine { provider: Provider::OpenAi, engine: Engine::Ready(ready) });
+        self.hear(ToDesktop::Engine { lane: Provider::OpenAi.into(), engine: Engine::Ready(ready) });
         for asked in self.lines("accounts") {
             self.says(json!({ "event": "accounts", "id": asked["id"], "methods": ["api_key", "chatgpt"],
                 "accounts": { "api_key": { "state": "ready", "payer": "p1" }, "chatgpt": { "state": "signed_out" } } }));
@@ -116,7 +119,7 @@ impl Played {
     fn ask(&mut self, words: &str) {
         let assistant = self.desk.test.shell.assistant.clone();
         assistant.thread().set_draft(words);
-        Effect::untrack(|| assistant.send());
+        Effect::untrack(|| assistant.send_in(&assistant.thread()));
         self.desk.test.settle();
         // The sources are read on a thread.
         for _ in 0..40 {
@@ -319,7 +322,7 @@ fn what_follows_waits_and_what_is_added_now_does_not() {
 
     let assistant = played.desk.test.shell.assistant.clone();
     assistant.thread().set_draft("Only the first one.");
-    Effect::untrack(|| assistant.send_now());
+    Effect::untrack(|| assistant.send_now(&assistant.thread()));
     played.desk.test.settle();
     let added = played.last("steer");
     assert_eq!(added["run"], "r1", "{added}");
@@ -341,8 +344,7 @@ fn a_question_goes_out_once_lemma_is_free_unless_it_is_another_by_then() {
     played.is_ready();
     played.until_said("start");
     let busy = |played: &mut Played| {
-        let start = played.last("start");
-        played.says(json!({ "event": "error", "id": start["id"], "code": "busy" }));
+        played.all_are_busy();
         assert!(matches!(played.notice(), Some(Notice::Waiting(_))));
     };
     busy(&mut played);
@@ -352,11 +354,13 @@ fn a_question_goes_out_once_lemma_is_free_unless_it_is_another_by_then() {
         std::thread::sleep(Duration::from_millis(5));
         played.desk.test.settle();
     }
-    assert_eq!(played.lines("start").len(), 2);
+    let again = played.said_to(0, "start").len();
+    assert_eq!(again, 2, "the first one is asked again");
     busy(&mut played);
+    let before = played.lines("start").len();
     played.desk.test.shell.assistant.thread().set_draft("Which assum");
     played.says(json!({ "event": "free" }));
-    assert_eq!(played.lines("start").len(), 2, "nobody sends half a question");
+    assert_eq!(played.lines("start").len(), before, "nobody sends half a question");
     assert!(matches!(played.notice(), Some(Notice::Trouble(_))));
     assert_eq!(played.draft(), "Which assum");
 }
@@ -382,7 +386,13 @@ fn what_is_looked_up_in_public_has_nothing_of_the_project() {
     played.select(THEOREM);
     let assistant = played.desk.test.shell.assistant.clone();
     Effect::untrack(|| assistant.begin(false, true));
-    let start = played.asks_first("Is the extreme value theorem about compact spaces?");
+    // A key that pays has a limit in dollars, and a search cannot keep to one. Somebody has to say so.
+    played.ask("Is the extreme value theorem about compact spaces?");
+    played.is_ready();
+    assert!(played.lines("start").is_empty());
+    assert_eq!(played.notice(), Some(Notice::Uncapped));
+    Effect::untrack(|| assistant.search_without_cap(&assistant.thread()));
+    let start = played.begun("r1");
     assert_eq!(start["web"], "cached", "{start}");
     for absent in ["workspace", "selection", "expects"] {
         assert!(start.get(absent).is_none_or(Value::is_null), "{absent}: {start}");
@@ -411,7 +421,7 @@ fn a_question_that_nobody_confirmed_is_not_asked_twice() {
     let first = played.last("start");
     // Lemma is gone before it has said a word, and another one comes.
     let gone = ToDesktop::Engine {
-        provider: Provider::OpenAi,
+        lane: Provider::OpenAi.into(),
         engine: Engine::Gone(exposition_workspace::lemma::Gone::Ended),
     };
     played.hear(gone);
@@ -435,7 +445,7 @@ fn a_refused_question_keeps_everything_it_was_given() {
     played.ask("Repair it once more.");
     let start = played.last("start");
     assert_eq!(start["workspace"]["permission"], "ask");
-    played.says(json!({ "event": "error", "id": start["id"], "code": "busy" }));
+    played.all_are_busy();
     let thread = assistant.thread();
     assert_eq!(thread.leave.get_untracked(), Some(Leave::Ask));
     assert!(thread.attached.get_untracked().or(thread.subject.get_untracked()).is_some());
@@ -447,9 +457,8 @@ fn a_refused_question_goes_before_the_one_that_was_begun_since() {
     played.asks_first("Is this correct?");
     played.ends("r1");
     played.ask("What is a space?");
-    let start = played.last("start");
     played.desk.test.shell.assistant.thread().set_draft("And a metric?");
-    played.says(json!({ "event": "error", "id": start["id"], "code": "busy" }));
+    played.all_are_busy();
     assert_eq!(played.draft(), "What is a space?\nAnd a metric?");
 }
 
@@ -507,47 +516,48 @@ fn enter_that_is_held_asks_once() {
     assert!(prompt.starts_with("Is this correct?"), "{prompt}");
 }
 
+/// Cards are there, and their files were looked at.
+fn cards(played: &mut Played, count: usize) -> Vec<Rc<Material>> {
+    for _ in 0..500 {
+        let all = played.desk.test.shell.assistant.thread().materials.get_untracked();
+        if all.len() == count && all.iter().all(|one| one.stand.with_untracked(|stand| *stand != Stand::Reading)) {
+            played.desk.test.settle();
+            return all;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        played.desk.test.settle();
+    }
+    panic!("no {count} cards");
+}
+
+fn attach(played: &mut Played, name: &str) -> bool {
+    let (shell, path) = (played.desk.test.shell.clone(), played.desk.at(name));
+    let is_in = Effect::untrack(|| shell.assistant.attach_paths(&shell.assistant.thread(), &[path]));
+    played.desk.test.settle();
+    is_in
+}
+
 #[test]
-fn a_file_goes_to_lemma_with_the_chosen_columns_and_is_read_only_where_it_is_ticked() {
+fn a_table_goes_to_programs_with_the_chosen_columns_and_only_if_that_is_turned_on() {
     let mut played = Played::new();
     played.desk.make(&[("Book/squares.csv", "who,n,square\nPRIVATE,1,1\nPRIVATE,2,4\n")]);
     played.desk.test.control("e");
-    let (shell, path) = (played.desk.test.shell.clone(), played.desk.at("Book/squares.csv"));
-    let panel = Effect::untrack(|| crate::bring::files(&shell, &shell.assistant.thread()));
+    let shell = played.desk.test.shell.clone();
+    let thread = shell.assistant.thread();
+    assert!(attach(&mut played, "Book/squares.csv"));
+    let card = cards(&mut played, 1).remove(0);
+    assert_eq!(Effect::untrack(|| card.seen()).unwrap().parts, ["who", "n", "square"]);
+    // To attach it gives it to no program.
+    assert!(card.in_chat.get_untracked() && !Effect::untrack(|| card.has_programs()));
+    card.in_chat.set(false);
+    card.chosen.set(vec![1, 2]);
+    Effect::untrack(|| shell.assistant.use_in_programs(&thread, &card, true));
     played.is_ready();
+    played.until_said("evidence");
     let nothing = |played: &mut Played| {
         let asked = played.last("evidence");
         played.says(json!({ "event": "evidence", "id": asked["id"], "files": [], "checks": [], "programs": [] }));
     };
-    nothing(&mut played);
-    Effect::untrack(|| panel.stage(&path));
-    for _ in 0..500 {
-        if played.desk.place_of("Keep a copy").is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-        played.desk.test.settle();
-    }
-    let click = |played: &mut Played, name: &str| {
-        let place = played.desk.place_of(name).unwrap_or_else(|| panic!("no {name}"));
-        played.desk.click(place.center());
-    };
-    // Without a column there is nothing to keep.
-    click(&mut played, "Keep a copy");
-    assert!(played.desk.place_of("Keep a copy").is_some() && played.lines("import").is_empty());
-    for name in ["n", "square", "Keep a copy"] {
-        click(&mut played, name);
-    }
-    // What becomes of the file now makes no difference.
-    std::fs::write(&path, "changed").unwrap();
-    let asked = played.lines("evidence").len();
-    for _ in 0..500 {
-        if played.lines("evidence").len() > asked.min(1) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-        played.desk.test.settle();
-    }
     nothing(&mut played);
     let taken = "n,square\n1,1\n2,4\n";
     for try_ in 0..2 {
@@ -570,32 +580,246 @@ fn a_file_goes_to_lemma_with_the_chosen_columns_and_is_read_only_where_it_is_tic
     let file = json!({ "item": "art-1", "name": "squares.csv", "bytes": 17, "sha256": "0", "state": "present", "brought": true });
     played.says(json!({ "event": "ack", "id": keep["id"], "state": "started" }));
     played.says(json!({ "event": "done", "chore": keep["id"], "op": "keep", "result": file }));
-    let listed = played.last("evidence");
-    played.says(json!({ "event": "evidence", "id": listed["id"], "files": [file] }));
+    assert!(Effect::untrack(|| card.has_programs()));
 
     played.ask("What is the largest square?");
     let start = played.begun("r1");
     assert_eq!(start["computation"]["inputs"], json!(["art-1"]), "{start}");
     let prompt = start["prompt"].as_str().unwrap();
-    assert!(
-        prompt.contains("- art-1: \"squares.csv\", 17 bytes, a table with the columns \"n\", \"square\""),
-        "{prompt}"
-    );
+    let told = "- art-1: \"squares.csv\", 17 bytes, a table with the columns \"n\", \"square\"";
+    assert!(prompt.contains(told), "{prompt}");
     assert!(!start.to_string().contains("PRIVATE") && !prompt.contains("who"), "{prompt}");
+    assert!(!prompt.contains("read_pages"), "it is not for the conversation: {prompt}");
     assert_eq!(exposition_workspace::lemma::context::asked(prompt), "What is the largest square?");
 
-    // Without the tick, what is going on may not read it any more, and neither may the next one.
-    Effect::untrack(|| crate::bring::files(&shell, &shell.assistant.thread()));
-    let listed = played.last("evidence");
-    played.says(json!({ "event": "evidence", "id": listed["id"], "files": [file] }));
-    click(&mut played, "squares.csv");
+    // The next question has it too, until it is taken away. That counts at once.
+    assert!(card.is_sent.get_untracked());
+    Effect::untrack(|| shell.assistant.remove_material(&thread, &card));
     assert_eq!(played.last("set_computation")["computation"]["inputs"], Value::Null);
     played.ends("r1");
     played.ask("And the smallest?");
     assert_eq!(played.last("start")["computation"]["inputs"], Value::Null);
-    // A conversation in public is never offered one.
+    // A conversation in public is never given one.
     let public = shell.assistant.begin(false, true);
-    assert!(Effect::untrack(|| public.choices.get_untracked().programs.inputs.is_empty()));
+    assert!(!attach(&mut played, "Book/squares.csv"));
+    assert!(
+        public.materials.get_untracked().is_empty()
+            && matches!(public.notice.get_untracked(), Some(Notice::Trouble(_)))
+    );
+}
+
+/// What Lemma can do that reads papers.
+fn reads_papers(played: &mut Played) {
+    let mut capabilities: Vec<String> = CAPABILITIES.map(str::to_owned).into();
+    capabilities.push("papers".into());
+    played.is_ready_with(capabilities, Vec::new());
+}
+
+const PROBLEM: &str = "Open problem. Does every such space have a countable base?";
+
+fn paper(pages: &[&[&str]]) -> Vec<u8> {
+    exposition_workspace::tex::pdf::pdf_of("", pages)
+}
+
+/// From a question to a page of a PDF that nobody opened or attached, and back to that page.
+#[test]
+fn a_question_finds_the_paper_in_the_project_and_the_answer_leads_to_its_page() {
+    let mut played = Played::new();
+    let at = |played: &Played, name: &str| played.desk.at(name);
+    for folder in ["Book/reading/old", "Elsewhere"] {
+        fs::create_dir_all(at(&played, folder)).unwrap();
+    }
+    let real = paper(&[&["On bases", "An introduction."], &["Some lemmas."], &["Concluding remarks.", PROBLEM]]);
+    fs::write(at(&played, "Book/reading/bases.pdf"), &real).unwrap();
+    fs::write(at(&played, "Book/reading/old/bases.pdf"), paper(&[&["On bases", "A draft without problems."]])).unwrap();
+    fs::write(at(&played, "Elsewhere/secret.pdf"), paper(&[&["PRIVATE-MARKER open problem countable base"]])).unwrap();
+
+    played.ask("Find the open problem in the paper in this project.");
+    reads_papers(&mut played);
+    let start = played.begun("r1");
+    assert_eq!(start["workspace"]["permission"], "read_only", "{start}");
+    let listed = played.wants("r1", "q1", "list_papers", json!({}));
+    let papers = listed["result"]["papers"].as_array().unwrap().clone();
+    let names: Vec<&str> = papers.iter().filter_map(|one| one["name"].as_str()).collect();
+    assert!(names.contains(&"reading/bases.pdf") && names.contains(&"reading/old/bases.pdf"), "{listed}");
+    let found = played.wants("r1", "q2", "search_papers", json!({ "query": "open problem" }));
+    let [one] = found["result"]["matches"].as_array().unwrap().as_slice() else { panic!("{found}") };
+    assert_eq!((&one["name"], &one["page"]), (&json!("reading/bases.pdf"), &json!(3)), "{found}");
+    let wanted = json!({ "document": one["document"], "revision": one["revision"], "first": 3, "last": 3 });
+    let read = played.wants("r1", "q3", "read_pages", wanted);
+    assert!(read["result"]["pages"][0]["text"].as_str().unwrap().contains(PROBLEM), "{read}");
+    let all = format!("{listed}{found}{read}{start}");
+    assert!(!all.contains("PRIVATE-MARKER") && !all.contains("secret") && !all.contains("Elsewhere"), "{all}");
+
+    let (document, revision) = (one["document"].as_str().unwrap().to_owned(), one["revision"].clone());
+    let about = json!({ "document": document, "name": "reading/bases.pdf", "revision": revision, "pages": [3] });
+    played.goes_on("r1", json!({ "event": "tool", "tool": "read_pages", "outcome": "completed", "about": about }));
+    let answer = format!("It asks whether [bases.pdf · p. 3](page:{document}/3 \"{PROBLEM}\").");
+    played.goes_on("r1", json!({ "event": "text", "delta": answer }));
+    played.goes_on("r1", json!({ "event": "finished", "reason": "answered", "requests": 1 }));
+    let said = played.asked().said.get_untracked();
+    assert!(
+        said.parts.iter().any(|part| matches!(part, Part::Did(did) if did.words == "Read p. 3 of reading/bases.pdf."))
+    );
+
+    // The row below the answer leads there, as the words in it do.
+    played.desk.test.control("e");
+    let names = || played.desk.named().into_iter().map(|one| one.name).collect::<Vec<_>>();
+    let place = played
+        .desk
+        .place_of("Open bases.pdf · p. 3")
+        .unwrap_or_else(|| panic!("{:?} {:?} {:?}", names(), said.answer(), crate::markup::pages(&said.answer())));
+    played.desk.click(place.center());
+    let path = played.desk.at("Book/reading/bases.pdf");
+    let at_page = |desk: &Desk, page: usize| {
+        let paper = Effect::untrack(|| desk.test.shell.reference()).filter(|one| one.path == path);
+        paper.is_some_and(|paper| Effect::untrack(|| paper.reader.page_shown()) == page)
+    };
+    played.desk.until("the third page is there", |desk| at_page(desk, 2));
+    let opened = Effect::untrack(|| played.desk.test.shell.reference()).unwrap();
+    played.desk.until("the words are pointed out", |_| Effect::untrack(|| opened.reader.is_pointing()));
+
+    // Another file takes its place. Lemma cannot read on in it unawares, and the link says it.
+    fs::write(&path, paper(&[&["Another paper"], &["Nothing"], &["A third page without it."], &["More"]])).unwrap();
+    let wanted = json!({ "document": document, "revision": revision, "first": 2, "last": 2 });
+    let stale = played.wants("r1", "q4", "read_pages", wanted);
+    assert_eq!(stale["code"], "outdated", "{stale}");
+    let asked = played.asked();
+    let link = crate::markup::pages(&said.answer()).remove(0).1;
+    let assistant = played.desk.test.shell.assistant.clone();
+    Effect::untrack(|| assistant.follow_page(&asked, &link));
+    played.desk.until("it is said that the file was replaced", |desk| {
+        desk.test
+            .shell
+            .note
+            .get_untracked()
+            .is_some_and(|note| note.contains("was replaced since this answer. Page 3 is shown as it is now"))
+    });
+}
+
+#[test]
+fn a_paper_without_a_project_is_read_alone() {
+    let mut played = Played::new();
+    fs::create_dir_all(played.desk.at("Papers")).unwrap();
+    fs::write(played.desk.at("Papers/alone.pdf"), paper(&[&["One"], &["The constant is seven."]])).unwrap();
+    fs::write(played.desk.at("Papers/neighbour.pdf"), paper(&[&["PRIVATE-NEIGHBOUR constant"]])).unwrap();
+    let assistant = played.desk.test.shell.assistant.clone();
+    Effect::untrack(|| assistant.begin(false, false));
+    assert!(attach(&mut played, "Papers/alone.pdf"));
+    cards(&mut played, 1);
+    played.ask("What is the constant?");
+    reads_papers(&mut played);
+    let start = played.begun("r1");
+    let project = start["workspace"]["project"].clone();
+    assert_eq!(start["workspace"]["permission"], "read_only", "{start}");
+    assert!(start["prompt"].as_str().unwrap().contains("\"alone.pdf\", a PDF with 2 pages"), "{start}");
+    assert!(!start.to_string().contains("Papers"), "no path: {start}");
+    let wants = |played: &mut Played, operation: &str, tool: &str, arguments: Value| {
+        played.says(json!({ "event": "request", "run": "r1", "operation": operation, "tool": tool, "project": project,
+            "arguments": arguments, "group": { "id": "g1", "index": 0, "count": 1 } }));
+        played.until_answered(operation)
+    };
+    let found = wants(&mut played, "q1", "search_papers", json!({ "query": "constant" }));
+    let matches = found["result"]["matches"].as_array().unwrap();
+    assert_eq!((matches.len(), &matches[0]["page"]), (1, &json!(2)), "{found}");
+    assert!(!found.to_string().contains("NEIGHBOUR"), "{found}");
+    let listed = wants(&mut played, "q2", "list_documents", json!({}));
+    assert!(!listed.to_string().contains("neighbour") && !listed.to_string().contains("main.tex"), "{listed}");
+}
+
+#[test]
+fn a_long_paste_is_a_card_that_keeps_every_letter() {
+    let mut played = Played::new();
+    let (shell, thread) = (played.desk.test.shell.clone(), played.desk.test.shell.assistant.thread());
+    let paste = |text: &str| Effect::untrack(|| crate::materials::paste_text(&shell, &thread, text));
+    assert!(!paste("x ∈ X") && !paste(&"x".repeat(3_000)) && !paste(&"x\n".repeat(50)), "a short one is typed");
+    let proof = format!("Beweis.\r\n\t∀ε>0 ∃δ>0:  |f(x)−f(y)|<ε  \r\n{}∎", "Zeile $x_1\\le y$\r\n".repeat(60));
+    assert!(paste(&proof));
+    let card = cards(&mut played, 1).remove(0);
+    assert_eq!(card.name.get_untracked(), "Pasted text.txt");
+    assert_eq!(shell.assistant.text_of(&card).unwrap(), proof);
+    assert!(!card.path.get_untracked().starts_with(played.desk.at("Book")), "nothing is put into the project");
+
+    // It is edited, given another name, taken away and brought back.
+    let edited = proof.replace("∎", "□");
+    Effect::untrack(|| shell.assistant.edit_pasted(&thread, &card, &edited)).unwrap();
+    card.name.set("Beweis.txt".into());
+    cards(&mut played, 1);
+    Effect::untrack(|| shell.assistant.remove_material(&thread, &card));
+    assert!(thread.materials.get_untracked().is_empty());
+    Effect::untrack(|| shell.assistant.put_material_back(&thread));
+    played.ask("Is this right?");
+    reads_papers(&mut played);
+    let start = played.begun("r1");
+    let prompt = start["prompt"].as_str().unwrap();
+    assert!(prompt.contains("\"Beweis.txt\"") && !prompt.contains("Zeile"), "{prompt}");
+    let given = played.asked().turn.borrow().as_ref().unwrap().given.clone();
+    let wanted = json!({ "document": given[0].document, "first": 1, "last": 8 });
+    let read = played.wants("r1", "q1", "read_pages", wanted);
+    let pages = read["result"]["pages"].as_array().unwrap();
+    let text: String = pages.iter().filter_map(|page| page["text"].as_str()).collect();
+    assert_eq!(text, edited, "every letter is there");
+
+    // As plain text it is in the message, and there is no card.
+    let again = Effect::untrack(|| shell.assistant.begin(true, false));
+    Effect::untrack(|| crate::materials::paste_text(&shell, &again, &proof));
+    let card = cards(&mut played, 1).remove(0);
+    Effect::untrack(|| shell.assistant.put_into_message(&again, &card));
+    assert!(again.materials.get_untracked().is_empty());
+    // A message ends its lines as every text that is written here.
+    let draft = String::from(&floem::views::editor::text::Document::text(&*again.draft));
+    assert_eq!(draft, proof.replace("\r\n", "\n"));
+}
+
+#[test]
+fn a_file_that_has_changed_since_is_not_sent_unawares() {
+    let mut played = Played::new();
+    played.desk.make(&[("Book/notes.txt", "first")]);
+    assert!(attach(&mut played, "Book/notes.txt"));
+    let card = cards(&mut played, 1).remove(0);
+    fs::write(played.desk.at("Book/notes.txt"), "second, and longer").unwrap();
+    played.ask("What does it say?");
+    reads_papers(&mut played);
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(5));
+        played.desk.test.settle();
+    }
+    assert!(played.lines("start").is_empty());
+    assert!(
+        matches!(played.notice(), Some(Notice::Trouble(words)) if words.contains("has changed since you chose it"))
+    );
+    assert_eq!(played.draft(), "What does it say?");
+    cards(&mut played, 1);
+    assert!(Effect::untrack(|| card.is_other()));
+    Effect::untrack(|| {
+        played.desk.test.shell.assistant.take_as_it_is(&played.desk.test.shell.assistant.thread(), &card)
+    });
+    played.ask("What does it say?");
+    assert!(played.begun("r1")["prompt"].as_str().unwrap().contains("notes.txt"));
+}
+
+#[test]
+fn an_open_document_goes_along_as_it_is_on_the_screen() {
+    let mut played = Played::new();
+    played.open("Book/parts/spaces.tex");
+    played.desk.test.focus(Region::Tabs);
+    played.select("a metric space");
+    let before = played.desk.read("Book/parts/spaces.tex").unwrap();
+    let source = Effect::untrack(|| played.desk.test.shell.front_source()).unwrap();
+    played.desk.test.window.type_text("a compact metric space");
+    let path = played.desk.at("Book/parts/spaces.tex");
+    let (shell, thread) = (played.desk.test.shell.clone(), played.desk.test.shell.assistant.thread());
+    let was_unsaved = !source.file.is_saved();
+    Effect::untrack(|| shell.assistant.attach_paths(&thread, std::slice::from_ref(&path)));
+    let card = cards(&mut played, 1).remove(0);
+    assert!(shell.assistant.text_of(&card).unwrap().contains("a compact metric space"));
+    if was_unsaved {
+        assert_eq!(card.from.as_deref(), Some(path.as_path()));
+        assert!(before.contains("a metric space"));
+    }
+    // A folder is no file, and nothing of it is taken.
+    assert!(!attach(&mut played, "Book/parts"));
+    assert_eq!(thread.materials.get_untracked().len(), 1);
 }
 
 #[test]
@@ -670,9 +894,9 @@ fn another_lemma_gets_no_answer_that_was_meant_for_the_last_one() {
     let assistant = played.desk.test.shell.assistant.clone();
     Effect::untrack(|| {
         assistant
-            .hear(News::Message(ToDesktop::Said { provider: Provider::OpenAi, line: Line::new(list.to_string()) }));
+            .hear(News::Message(ToDesktop::Said { lane: Provider::OpenAi.into(), line: Line::new(list.to_string()) }));
         assistant.hear(News::Message(ToDesktop::Engine {
-            provider: Provider::OpenAi,
+            lane: Provider::OpenAi.into(),
             engine: Engine::Gone(exposition_workspace::lemma::Gone::Ended),
         }));
     });
@@ -700,7 +924,7 @@ fn a_damaged_part_costs_the_programs_and_it_is_said_why() {
     assert!(!assistant.explain(&refused, Provider::OpenAi).contains("Install eXposition again"));
 
     let gone = Engine::Gone(exposition_workspace::lemma::Gone::Ended);
-    played.hear(ToDesktop::Engine { provider: Provider::OpenAi, engine: gone });
+    played.hear(ToDesktop::Engine { lane: Provider::OpenAi.into(), engine: gone });
     assert_eq!(no_programs(), None, "nothing is known of one that is not there");
     let left = CAPABILITIES.into_iter().filter(|one| !matches!(*one, "computation" | "evidence" | "tools"));
     played.is_ready_with(left.map(str::to_owned).collect(), vec!["sat/cadical.exe".into()]);
@@ -725,7 +949,7 @@ fn whoever_comes_back_sees_what_is_still_at_work() {
         Effect::untrack(|| assistant.begin(true, false));
         assistant.threads.update(|all| all.retain(|one| one.conversation.get_untracked().is_none()));
         let gone = Engine::Gone(exposition_workspace::lemma::Gone::Ended);
-        played.hear(ToDesktop::Engine { provider: Provider::OpenAi, engine: gone });
+        played.hear(ToDesktop::Engine { lane: Provider::OpenAi.into(), engine: gone });
         played.said.borrow_mut().clear();
         played.is_ready();
         let asked = played.last("status");
@@ -808,4 +1032,466 @@ fn files_are_taken_back_one_after_the_other_and_a_changed_one_is_not_deleted_aga
     asked.trouble.set(None);
     Effect::untrack(|| assistant.turn(&asked, &change, false));
     until(&mut played, "it is gone again", &|played| !is_there(played, "Book/parts/spaces.tex"));
+}
+
+/// What Lemma says from another of its processes.
+impl Played {
+    fn says_at(&mut self, seat: u8, line: Value) {
+        let lane = Lane { provider: Provider::OpenAi, seat };
+        self.hear(ToDesktop::Said { lane, line: Line::new(line.to_string()) });
+    }
+
+    fn is_ready_at(&mut self, seat: u8) {
+        let ready = Ready {
+            session: 10 + u64::from(seat),
+            process: 10 + u32::from(seat),
+            variant: Variant::Full,
+            revision: "test".into(),
+            capabilities: CAPABILITIES.map(str::to_owned).into(),
+            with_plan: true,
+            damaged: Vec::new(),
+        };
+        self.hear(ToDesktop::Engine { lane: Lane { provider: Provider::OpenAi, seat }, engine: Engine::Ready(ready) });
+    }
+
+    /// Every process is at the question of another window.
+    fn all_are_busy(&mut self) {
+        for seat in 0..exposition_workspace::lemma::SEATS {
+            if seat > 0 {
+                self.is_ready_at(seat);
+            }
+            let start = self.said_to(seat, "start").pop().expect("each is asked");
+            self.says_at(seat, json!({ "event": "error", "id": start["id"], "code": "busy" }));
+        }
+    }
+
+    /// The commands of this kind that went to a process, with the conversation of each.
+    fn said_to(&self, seat: u8, op: &str) -> Vec<Value> {
+        let read = |one: &ToRuntime| match one {
+            ToRuntime::Say { line, lane } if lane.seat == seat => serde_json::from_str::<Value>(line.text()).ok(),
+            _ => None,
+        };
+        self.said.borrow().iter().filter_map(read).filter(|line| line["op"] == op).collect()
+    }
+}
+
+#[test]
+fn two_conversations_are_answered_at_once_and_each_is_stopped_alone() {
+    let mut played = Played::new();
+    played.desk.test.control("e");
+    played.asks_first("The first question.");
+    let assistant = played.desk.test.shell.assistant.clone();
+    let left = assistant.thread();
+    played.desk.test.shell.split_lemma(xvc_core::Side::Right);
+    played.desk.test.settle();
+    let right = assistant.thread();
+    assert!(!Rc::ptr_eq(&left, &right), "another one is used now");
+    assert_eq!(assistant.in_window().len(), 2, "both are in view");
+
+    played.ask("The second question.");
+    played.is_ready_at(1);
+    let start = played.said_to(1, "start").pop().expect("another process was asked");
+    assert!(start["prompt"].as_str().unwrap().starts_with("The second question."));
+    assert_eq!(played.said_to(0, "start").len(), 1, "the first one was left alone");
+    played.says_at(1, json!({ "event": "accepted", "id": start["id"], "run": "r2", "conversation": "c2", "seq": 1 }));
+    played.says_at(1, json!({ "event": "text", "run": "r2", "seq": 2, "delta": "Right." }));
+    played.goes_on("r1", json!({ "event": "text", "delta": "Left." }));
+    let answer = |thread: &Rc<Thread>| thread.asked.get_untracked()[0].now.borrow().answer();
+    assert_eq!((answer(&left), answer(&right)), ("Left.".into(), "Right.".into()));
+
+    // What one of them wants is answered to the process that asked.
+    let asked = right.asked.get_untracked()[0].clone();
+    Effect::untrack(|| assistant.stop(&asked));
+    played.desk.test.settle();
+    assert_eq!(played.said_to(1, "stop")[0]["run"], "r2");
+    assert!(played.said_to(0, "stop").is_empty() && Effect::untrack(|| left.is_busy()));
+
+    // What is selected goes to the one that is used, and closing one leaves the other alone.
+    played.desk.test.shell.assistant.turn_to(&left);
+    played.desk.test.settle();
+    assert!(Rc::ptr_eq(&assistant.thread(), &left));
+    assistant.put_away(right.number);
+    played.desk.test.settle();
+    assert_eq!(assistant.in_window().len(), 1);
+    assert!(Effect::untrack(|| left.is_busy()));
+}
+
+#[test]
+fn a_third_question_waits_only_where_all_processes_are_at_work() {
+    let mut played = Played::new();
+    played.asks_first("The first question.");
+    let assistant = played.desk.test.shell.assistant.clone();
+    for seat in 1..exposition_workspace::lemma::SEATS {
+        Effect::untrack(|| assistant.begin(true, false));
+        played.ask(&format!("Question {seat}."));
+        played.is_ready_at(seat);
+        let start = played.said_to(seat, "start").pop().expect("a process of its own");
+        let (run, conversation) = (format!("s{seat}"), format!("d{seat}"));
+        played.says_at(
+            seat,
+            json!({ "event": "accepted", "id": start["id"], "run": run, "conversation": conversation, "seq": 1 }),
+        );
+    }
+    Effect::untrack(|| assistant.begin(true, false));
+    played.ask("The last question.");
+    let asked = played.said_to(0, "start").pop().unwrap();
+    assert!(asked["prompt"].as_str().unwrap().starts_with("The last question."));
+}
+
+#[test]
+fn what_is_written_and_where_it_is_comes_back_without_asking_anything() {
+    let mut played = Played::new();
+    played.desk.test.control("e");
+    let shell = played.desk.test.shell.clone();
+    shell.assistant.thread().set_draft("The left draft.\n  Two lines.");
+    shell.split_lemma(xvc_core::Side::Right);
+    played.desk.test.settle();
+    shell.assistant.thread().set_draft("The right draft.");
+    let table = played.desk.at("table.csv");
+    std::fs::write(&table, "a,b\n1,2\n").unwrap();
+    let right = shell.assistant.thread();
+    shell.assistant.attach_paths(&right, &[table]);
+    played.desk.until("it is looked into", |_| {
+        right.materials.with_untracked(|all| all.iter().any(|one| one.seen().is_some()))
+    });
+    drop((shell, right));
+
+    let mut desk = played.desk.again();
+    let assistant = desk.test.shell.assistant.clone();
+    let said = assistant.engines.link.play();
+    desk.open(&desk.at("Book"));
+    let shown = assistant.in_window();
+    let drafts: Vec<String> = shown.iter().map(|one| one.draft_text()).collect();
+    assert_eq!(drafts.len(), 2, "{drafts:?}");
+    assert!(drafts.contains(&"The right draft.".into()));
+    let with_card = shown.iter().find(|one| one.draft_text() == "The right draft.").unwrap();
+    assert_eq!(with_card.materials.with_untracked(|all| all[0].name.get_untracked()), "table.csv");
+    assert!(said.borrow().is_empty(), "nobody was asked");
+
+    // Another project has its own, and this one comes back.
+    let other = desk.book("Other");
+    desk.open(&other);
+    desk.until("the other one is open", |_| assistant.in_window().len() == 1);
+    assert_eq!(assistant.thread().draft_text(), "");
+    desk.open(&desk.at("Book"));
+    desk.until("both are back", |_| assistant.in_window().len() == 2);
+}
+
+fn to_set_up() -> Value {
+    json!({
+        "event": "approval_required", "approval": "a1", "kind": "acquisition", "who": "model",
+        "purpose": { "language": "Python" },
+        "plan": { "components": [
+            { "kind": "package", "name": "matplotlib", "version": null, "from": "pypi.org", "familiar": true },
+            { "kind": "package", "name": "numpy", "version": null, "from": "pypi.org", "familiar": true },
+        ], "download_bytes": 30_000_000, "disk_bytes": 120_000_000, "most_download": 60_000_000, "most_disk": 240_000_000 },
+        "amendments": 0,
+        "operations": [{ "tool": "run_python", "arguments": { "code": "import matplotlib", "outputs": ["plot.png"] } }],
+    })
+}
+
+#[test]
+fn what_a_figure_needs_is_asked_about_once_and_the_question_goes_on() {
+    let mut played = Played::new();
+    played.ask("Plot this.");
+    let more = ["unlimited_requests", "papers", "acquisition"].map(str::to_owned);
+    played.is_ready_with(CAPABILITIES.map(str::to_owned).into_iter().chain(more).collect(), Vec::new());
+    let start = played.begun("r1");
+    assert_eq!(start["computation"]["acquire"], "ask");
+    assert_eq!((&start["limits"]["requests"], &start["limits"]["dollars"]), (&json!(24), &json!("2.00")));
+    played.goes_on("r1", to_set_up());
+    played.goes_on("r1", json!({ "event": "paused", "code": "approval_required", "requests": 1 }));
+    let asked = played.desk.test.shell.assistant.thread().asked.get_untracked()[0].clone();
+    let wants = asked.now.borrow().approval.clone().expect("it is asked about");
+    assert_eq!(wants.asks(), "Set up plotting to create this figure?");
+    assert_eq!(wants.plan().download_bytes, Some(30_000_000));
+
+    let assistant = played.desk.test.shell.assistant.clone();
+    Effect::untrack(|| assistant.answer(&asked, &wants, true));
+    played.desk.test.settle();
+    let yes = played.last("approve");
+    assert_eq!((&yes["approval"], &yes["computation"]["acquire"]), (&json!("a1"), &json!("ask")));
+    played.says(json!({ "event": "ack", "id": yes["id"], "run": "r1", "state": "active" }));
+    played.goes_on("r1", json!({ "event": "resumed" }));
+    played.goes_on("r1", json!({ "event": "progress", "step": "downloading", "name": "numpy", "done": 1, "all": 2 }));
+    assert!(asked.now.borrow().is_getting);
+    // To give up the download is not to give up the question.
+    Effect::untrack(|| assistant.stop_download(&asked));
+    played.desk.test.settle();
+    assert_eq!(played.last("set_computation")["computation"]["acquire"], false);
+    assert!(played.lines("stop").is_empty());
+    assert_eq!((played.lines("start").len(), played.lines("approve").len()), (1, 1), "nothing is asked twice");
+}
+
+#[test]
+fn what_waited_for_a_yes_when_lemma_ended_can_be_gone_on_with() {
+    let mut played = Played::new();
+    played.ask("Plot this.");
+    let more = ["acquisition"].map(str::to_owned);
+    played.is_ready_with(CAPABILITIES.map(str::to_owned).into_iter().chain(more).collect(), Vec::new());
+    played.begun("r1");
+    played.goes_on("r1", to_set_up());
+    played.goes_on("r1", json!({ "event": "paused", "code": "approval_required", "requests": 1 }));
+    let assistant = played.desk.test.shell.assistant.clone();
+    let asked = assistant.thread().asked.get_untracked()[0].clone();
+    let wants = asked.now.borrow().approval.clone().unwrap();
+    Effect::untrack(|| assistant.answer(&asked, &wants, true));
+    played.desk.test.settle();
+    let yes = played.last("approve");
+    played.says(json!({ "event": "error", "id": yes["id"], "code": "approval_outdated" }));
+    let status = played.last("status");
+    let seq = asked.now.borrow().seq;
+    for (named, is_open) in [(json!("a1"), true), (Value::Null, false)] {
+        if !is_open {
+            Effect::untrack(|| assistant.catch_up(&asked));
+        }
+        let status = if is_open { status.clone() } else { played.last("status") };
+        played.says(json!({ "event": "run", "id": status["id"], "run": "r1", "conversation": "c1", "state": "paused",
+            "code": "approval_required", "seq": seq, "approval": named }));
+        assert_eq!(asked.now.borrow().approval.is_some(), is_open);
+        assert_eq!(crate::assistant::can_resume(&asked.now.borrow()), !is_open);
+    }
+    Effect::untrack(|| assistant.resume(&asked, None));
+    played.desk.test.settle();
+    assert_eq!(played.lines("resume").len(), 1);
+}
+
+#[test]
+fn a_plan_has_no_count_of_requests_and_an_older_lemma_keeps_its_own() {
+    for (has_it, expected) in [(true, json!("unlimited")), (false, Value::Null)] {
+        let mut played = Played::new();
+        let assistant = played.desk.test.shell.assistant.clone();
+        assistant.choices.update(|one| (one.pays, one.persist) = (crate::assistant::choices::Pays::Chatgpt, true));
+        played.ask("Is this right?");
+        let more = has_it.then(|| "unlimited_requests".to_owned());
+        played.is_ready_with(CAPABILITIES.map(str::to_owned).into_iter().chain(more).collect(), Vec::new());
+        for asked in played.lines("accounts") {
+            played.says(json!({ "event": "accounts", "id": asked["id"], "methods": ["api_key", "chatgpt"],
+                "accounts": { "api_key": { "state": "none" }, "chatgpt": { "state": "ready", "payer": "p2" } } }));
+        }
+        assistant.look_at_accounts(Provider::OpenAi);
+        played.desk.test.settle();
+        let asked = played.last("accounts");
+        played.says(json!({ "event": "accounts", "id": asked["id"], "methods": ["api_key", "chatgpt"],
+            "accounts": { "api_key": { "state": "none" }, "chatgpt": { "state": "ready", "payer": "p2" } } }));
+        if played.lines("start").is_empty() {
+            played.ask("Is this right?");
+        }
+        played.until_said("start");
+        let limits = played.last("start")["limits"].clone();
+        assert_eq!((&limits["requests"], &limits["seconds"]), (&expected, &json!(3600)), "{limits}");
+        assert_eq!(limits["dollars"], Value::Null);
+    }
+}
+
+/// Select a whole page of the PDF in front, as the pointer would.
+fn select_page(desk: &mut Desk, page: usize) {
+    let shell = desk.test.shell.clone();
+    let paper = Effect::untrack(|| shell.reference()).expect("a PDF in front");
+    desk.until("it is read", |_| paper.reader.shown.with_untracked(Option::is_some));
+    let document = paper.reader.shown.with_untracked(|shown| shown.as_ref().unwrap().document.clone());
+    document.load(page);
+    let end = document.passing(page, |glyphs| glyphs.len());
+    let point = |slot| exposition_workspace::tex::PagePoint { page, slot };
+    paper.reader.selection.set(Some(PageSpan { start: point(0), end: point(end) }));
+    shell.assistant.select_in_paper(&paper);
+    desk.test.settle();
+}
+
+#[test]
+fn what_is_selected_in_a_pdf_goes_along_with_its_page_and_never_from_another_version() {
+    let mut played = Played::new();
+    let path = played.desk.at("Book/bases.pdf");
+    fs::write(&path, paper(&[&["On bases"], &["Every such space is small."]])).unwrap();
+    played.desk.open(&path);
+    select_page(&mut played.desk, 1);
+    let thread = played.desk.test.shell.assistant.thread();
+    let passage = thread.attached.get_untracked().expect("it is what the question is about");
+    assert_eq!(passage.text.trim(), "Every such space is small.");
+    let place = played.desk.test.shell.assistant.place(&played.desk.test.shell, &passage);
+    assert_eq!(place, "bases.pdf · p. 2");
+
+    played.ask("Why?");
+    reads_papers(&mut played);
+    played.until_said("start");
+    let start = played.begun("r1");
+    let prompt = start["prompt"].as_str().unwrap();
+    assert!(prompt.contains("on page 2") && prompt.contains("Every such space is small."), "{prompt}");
+    assert!(!prompt.contains("typesetting made this text"), "{prompt}");
+    let asked = played.asked();
+    assert_eq!(asked.quote.as_ref().unwrap().place, "bases.pdf · p. 2");
+    let given = asked.turn.borrow().as_ref().unwrap().given.clone();
+    assert_eq!((given.len(), given[0].path.clone()), (1, path.clone()));
+    assert!(thread.attached.get_untracked().is_none(), "the next question is not about that by itself");
+    played.ends("r1");
+
+    // The file is another one by the time it is sent. Nothing goes out in its name.
+    thread.attach(passage);
+    fs::write(&path, paper(&[&["Another paper"], &["With other words on that page."]])).unwrap();
+    let before = played.lines("start").len();
+    played.ask("And now?");
+    played.desk.until("it is refused", |_| matches!(thread.notice.get_untracked(), Some(Notice::Trouble(_))));
+    assert_eq!((played.lines("start").len(), played.draft()), (before, "And now?".into()));
+}
+
+#[test]
+fn a_pdf_by_itself_goes_along_where_it_can_be_seen_and_taken_away() {
+    let mut desk = desk();
+    fs::create_dir_all(desk.at("Papers")).unwrap();
+    fs::write(desk.at("Papers/alone.pdf"), paper(&[&["One"], &["The constant is seven."]])).unwrap();
+    fs::write(desk.at("Papers/neighbour.pdf"), paper(&[&["PRIVATE-NEIGHBOUR"]])).unwrap();
+    desk.open(&desk.at("Papers/alone.pdf"));
+    let shell = desk.test.shell.clone();
+    let thread = shell.assistant.thread();
+    assert!(shell.assistant.project.get_untracked().is_none());
+    let names =
+        || thread.materials.with_untracked(|all| all.iter().map(|one| one.name.get_untracked()).collect::<Vec<_>>());
+    desk.until("it is there", |_| names() == ["alone.pdf"]);
+    assert!(!thread.has_words(), "nobody has written anything");
+    let card = thread.materials.get_untracked()[0].clone();
+    Effect::untrack(|| shell.assistant.remove_material(&thread, &card));
+    desk.test.settle();
+    assert!(names().is_empty(), "taken away it stays away");
+}
+
+/// Programs have this of a card.
+fn for_programs(card: &Rc<Material>, item: &str) {
+    card.inputs.set(vec![crate::assistant::choices::Input {
+        item: item.into(),
+        name: format!("{item}.txt"),
+        bytes: 5,
+        columns: Vec::new(),
+    }]);
+}
+
+#[test]
+fn programs_get_what_a_file_says_now_or_nothing() {
+    let mut played = Played::new();
+    played.desk.make(&[("Book/notes.txt", "first")]);
+    assert!(attach(&mut played, "Book/notes.txt"));
+    let (assistant, thread) = (played.desk.test.shell.assistant.clone(), played.desk.test.shell.assistant.thread());
+    let card = cards(&mut played, 1).remove(0);
+    for_programs(&card, "old");
+    fs::write(played.desk.at("Book/notes.txt"), "second, and longer").unwrap();
+    Effect::untrack(|| assistant.look_into(&card));
+    cards(&mut played, 1);
+    assert!(Effect::untrack(|| card.is_other()));
+    // The old copy is gone at once, and another one is on its way.
+    Effect::untrack(|| assistant.take_as_it_is(&thread, &card));
+    assert!(Effect::untrack(|| !card.has_programs() && card.is_on_its_way()));
+    assert!(thread.choices.with_untracked(|one| one.programs.inputs.is_empty()));
+    played.ask("What does it say?");
+    reads_papers(&mut played);
+    assert!(matches!(played.notice(), Some(Notice::Trouble(words)) if words.contains("still on its way")));
+
+    // The same counts for a text that is edited and for a file that is attached once more.
+    Effect::untrack(|| assistant.use_in_programs(&thread, &card, false));
+    assert!(!Effect::untrack(|| card.is_for_programs()));
+    for_programs(&card, "old");
+    assert!(attach(&mut played, "Book/notes.txt"));
+    assert!(Effect::untrack(|| !card.has_programs()));
+    Effect::untrack(|| assistant.use_in_programs(&thread, &card, false));
+    for_programs(&card, "old");
+    Effect::untrack(|| assistant.edit_pasted(&thread, &card, "third")).unwrap();
+    assert!(Effect::untrack(|| !card.has_programs()));
+}
+
+#[test]
+fn a_question_at_work_gets_no_file_that_was_added_for_the_next_one() {
+    let mut played = Played::new();
+    played.desk.make(&[("Book/one.txt", "1"), ("Book/two.txt", "2"), ("Book/three.txt", "3")]);
+    let (assistant, thread) = (played.desk.test.shell.assistant.clone(), played.desk.test.shell.assistant.thread());
+    assert!(attach(&mut played, "Book/one.txt") && attach(&mut played, "Book/two.txt"));
+    let all = cards(&mut played, 2);
+    for (card, item) in all.iter().zip(["one", "two"]) {
+        card.in_chat.set(false);
+        for_programs(card, item);
+    }
+    Effect::untrack(|| assistant.tell_programs(&thread));
+    let start = played.asks_first("What is their sum?");
+    assert_eq!(start["computation"]["inputs"], json!(["one", "two"]), "{start}");
+
+    assert!(attach(&mut played, "Book/three.txt"));
+    let third = cards(&mut played, 3).pop().unwrap();
+    for_programs(&third, "three");
+    Effect::untrack(|| assistant.tell_programs(&thread));
+    assert!(played.lines("set_computation").is_empty(), "more is for the next question");
+    let asked = played.asked();
+    Effect::untrack(|| assistant.stop_download(&asked));
+    assert_eq!(played.last("set_computation")["computation"]["inputs"], json!(["one", "two"]));
+    Effect::untrack(|| assistant.remove_material(&thread, &third));
+    assert_eq!(played.lines("set_computation").len(), 1, "it never had that one");
+    Effect::untrack(|| assistant.remove_material(&thread, &all[0]));
+    assert_eq!(played.last("set_computation")["computation"]["inputs"], json!(["two"]));
+}
+
+#[test]
+fn a_question_that_waits_goes_on_wherever_there_is_room() {
+    for (kind, seat) in [("computation", 0), ("", 1)] {
+        let mut played = Played::new();
+        played.asks_first("The first question.");
+        let (assistant, first) = (played.desk.test.shell.assistant.clone(), played.asked());
+        // One waits for a yes that only the process can take which asked. The other has used up
+        // what it was given.
+        let code = if kind.is_empty() { "max_requests" } else { "approval_required" };
+        if !kind.is_empty() {
+            let wants = json!({ "event": "approval_required", "approval": "a1", "kind": kind, "who": "model",
+                "amendments": 0, "operations": [{ "tool": "run_python", "arguments": { "code": "1" } }] });
+            played.goes_on("r1", wants);
+        }
+        played.goes_on("r1", json!({ "event": "paused", "code": code, "requests": 1 }));
+        Effect::untrack(|| assistant.begin(true, false));
+        played.ask("The second question.");
+        played.is_ready_at(1);
+        let taken = u8::from(!kind.is_empty());
+        let start = played.said_to(taken, "start").pop().expect("there is room");
+        let accepted = json!({ "event": "accepted", "id": start["id"], "run": "r2", "conversation": "c2", "seq": 1 });
+        played.says_at(taken, accepted);
+        let wants = first.now.borrow().approval.clone();
+        match &wants {
+            Some(wants) => Effect::untrack(|| assistant.answer(&first, wants, true)),
+            None => Effect::untrack(|| assistant.resume(&first, None)),
+        }
+        played.desk.test.settle();
+        let op = if wants.is_some() { "approve" } else { "resume" };
+        assert_eq!(played.said_to(seat, op).len(), 1, "{op} goes to {seat}");
+    }
+}
+
+#[test]
+fn a_question_that_is_refused_in_another_project_is_a_draft_there() {
+    let mut played = Played::new();
+    played.ask("A question with many words.");
+    played.is_ready();
+    let start = played.last("start");
+    let (other, book) = (played.desk.book("Other"), played.desk.at("Book"));
+    played.desk.open(&other);
+    played.says(json!({ "event": "error", "id": start["id"], "code": "rate_limited" }));
+    assert!(played.desk.test.shell.assistant.keep());
+    let mut desk = played.desk.again();
+    desk.open(&book);
+    assert_eq!(desk.test.shell.assistant.thread().draft_text(), "A question with many words.");
+}
+
+#[test]
+fn a_paper_that_came_along_is_known_as_such_after_another_provider_and_another_start() {
+    let mut played = Played::new();
+    let assistant = played.desk.test.shell.assistant.clone();
+    assert!(attach(&mut played, "Book/main.tex"));
+    let card = cards(&mut played, 1).remove(0);
+    let thread = assistant.thread();
+    thread.offered.replace(Some(card.path.get_untracked()));
+    let choices = assistant.choices.get_untracked();
+    let provider = Provider::Anthropic;
+    assistant.choices.set(crate::assistant::choices::Choices { provider, ..choices });
+    played.desk.test.settle();
+    let next = assistant.thread();
+    assert!(!Rc::ptr_eq(&thread, &next) && next.is_offered(&card), "another provider, the same paper");
+    next.set_draft("What is in it?");
+    assert!(assistant.keep());
+    let book = played.desk.at("Book");
+    let mut desk = played.desk.again();
+    desk.open(&book);
+    let thread = desk.test.shell.assistant.thread();
+    assert!(thread.materials.with_untracked(|all| all.len() == 1 && thread.is_offered(&all[0])));
 }

@@ -24,6 +24,7 @@ use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use xvc_core::Side;
 
 use crate::assistant::Assistant;
+use crate::drag::Dragging;
 use crate::explorer::Tree;
 use crate::file::OpenFile;
 use crate::finder::Finder;
@@ -110,6 +111,7 @@ pub struct Shell {
 
     pub tree: Rc<Tree>,
     pub tree_area: Cell<Option<ViewId>>,
+    pub dragging: Dragging,
     /// Something is on its way to the Recycle Bin.
     pub is_deleting: Cell<bool>,
     pub over: RwSignal<Option<Over>>,
@@ -157,6 +159,7 @@ impl Shell {
             desk,
             tree: Tree::new(scope, sources.folder),
             tree_area: Cell::default(),
+            dragging: Dragging::new(scope),
             is_deleting: Cell::default(),
             over: scope.create_rw_signal(None),
             stops_over: Stops::default(),
@@ -202,6 +205,7 @@ impl Shell {
     fn join_lemma(self: &Rc<Self>) {
         self.assistant.join(self);
         self.assistant.follow_selection(self);
+        self.assistant.follow_paper(self);
         let (shell, folder) = (Rc::downgrade(self), self.sources.folder);
         self.scope.create_effect(move |_| {
             let folder = folder.get();
@@ -348,6 +352,13 @@ impl Shell {
         }
     }
 
+    /// Have the pages of the paper in sight.
+    pub fn show_pages(self: &Rc<Self>) {
+        if !Effect::untrack(|| self.pages_show()) {
+            self.toggle_pages();
+        }
+    }
+
     /// Show Lemma below the tabs, or hide the conversation wherever it is. It needs no
     /// paper.
     pub fn toggle_dock(self: &Rc<Self>) {
@@ -396,6 +407,7 @@ impl Shell {
             self.panes.revealed.set(false);
             self.panes.layout.set(layout);
             self.panes.dock.reset(|_| false);
+            self.reset_talks();
         });
         self.keep_keyboard();
     }
@@ -790,12 +802,17 @@ impl Shell {
 
     /// Act on a key of the whole window. Returns whether it was one.
     pub fn shortcut(self: &Rc<Self>, focused: Option<ViewId>, pressed: &KeyboardEvent) -> bool {
-        // No other key means anything while a tab is held.
-        if Effect::untrack(|| self.panes.dock.held()).is_some() {
-            if pressed.key == Key::Named(NamedKey::Escape) {
-                self.panes.dock.cancel();
-            }
+        // No other key means anything while files or a tab are held.
+        if self.drag_with(pressed, true) {
             return true;
+        }
+        for dock in [self.panes.dock, self.assistant.dock] {
+            if Effect::untrack(|| dock.held()).is_some() {
+                if pressed.key == Key::Named(NamedKey::Escape) {
+                    dock.cancel();
+                }
+                return true;
+            }
         }
         if let Some(over) = self.over.get_untracked() {
             return self.over_key(&over, focused, pressed);
@@ -858,7 +875,9 @@ impl Shell {
             NamedKey::Tab
                 if modifiers == Modifiers::CONTROL || modifiers == Modifiers::CONTROL.union(Modifiers::SHIFT) =>
             {
-                self.go_to_tab(self.panes.dock.next(!modifiers.shift()));
+                if !self.step_talks(|dock| dock.next(!modifiers.shift())) {
+                    self.go_to_tab(self.panes.dock.next(!modifiers.shift()));
+                }
             }
             NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown
                 if modifiers == Modifiers::CONTROL.union(Modifiers::ALT) =>
@@ -869,7 +888,9 @@ impl Shell {
                     NamedKey::ArrowUp => Side::Above,
                     _ => Side::Below,
                 };
-                self.go_to_tab(self.panes.dock.beside(side));
+                if !self.step_talks(|dock| dock.beside(side)) {
+                    self.go_to_tab(self.panes.dock.beside(side));
+                }
             }
             NamedKey::F5 if modifiers.is_empty() => {
                 self.close_menu();

@@ -249,24 +249,7 @@ pub mod tests {
     use super::super::text::Phrase;
     use super::*;
 
-    /// A PDF from its objects, the first of which is the catalog.
-    pub fn pdf_from(objects: &[&str]) -> Vec<u8> {
-        let mut bytes = b"%PDF-1.7\n".to_vec();
-        let mut places = Vec::new();
-        for (index, object) in objects.iter().enumerate() {
-            places.push(bytes.len());
-            // One byte for each character, so that every value can be written.
-            bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).chars().map(|c| c as u8));
-        }
-        let table = bytes.len();
-        bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
-        for place in places {
-            bytes.extend(format!("{place:010} 00000 n \n").bytes());
-        }
-        let size = objects.len() + 1;
-        bytes.extend(format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").bytes());
-        bytes
-    }
+    pub use exposition_workspace::tex::pdf::pdf_from;
 
     fn content(text: &str) -> String {
         format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len())

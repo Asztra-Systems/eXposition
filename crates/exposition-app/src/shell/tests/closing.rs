@@ -314,38 +314,30 @@ fn a_click_beside_the_choices_takes_nothing_from_the_keyboard() {
 }
 
 #[test]
-fn a_message_to_lemma_is_asked_about_like_a_file() {
+fn a_message_to_lemma_is_there_again_the_next_time() {
     let mut desk = book();
     desk.test.control("j");
     desk.type_to_lemma("a question");
-    desk.request_close();
-    let asked = desk.asked().expect("it is asked");
-    assert!(asked.text.contains("your message to Lemma"), "{}", asked.text);
-    desk.test.press(NamedKey::Escape);
-    assert_eq!(desk.test.draft(), "a question");
-
-    // The passage alone counts too.
-    let thread = desk.test.shell.assistant.thread();
-    thread.set_draft("");
     let passage = Passage {
         path: desk.at("Book/main.tex"),
         file: "main.tex".into(),
-        text: "A closed proof.".into(),
+        text: "Of pages".into(),
         range: None,
         origin: Origin::Page { hash: ContentHash::of(b"") },
     };
-    thread.attach(passage.clone());
-    desk.request_close();
-    assert!(desk.asked().expect("it is asked").text.contains("passage"));
-    desk.test.press(NamedKey::Escape);
-    assert_eq!(thread.attached.get_untracked(), Some(passage));
+    desk.test.shell.assistant.thread().attach(passage);
+    let mut desk = desk.again();
+    desk.open(&desk.at("Book"));
+    let thread = desk.test.shell.assistant.thread();
+    assert_eq!(thread.draft_text(), "a question");
+    assert_eq!(thread.attached.get_untracked().expect("what it was about").text, "Of pages");
 
+    desk.open(&desk.at("Book/closed/proof.tex"));
     let _block = Blocked::new(&desk, CHAPTER);
     file(&desk, CHAPTER).write_in(&[(0..0, "Mine. ".into())]);
-    thread.set_draft("a question");
     desk.request_close();
     let text = desk.asked().expect("it is asked").text.clone();
-    assert!(text.contains("closed/proof.tex") && text.contains("your message to Lemma"), "all in one: {text}");
+    assert!(text.contains("closed/proof.tex") && !text.contains("Lemma"), "only about the file: {text}");
     desk.discard();
     assert!(desk.is_closed());
 }
@@ -521,14 +513,7 @@ fn quitting_asks_before_lemma_is_told_and_again_about_what_was_typed_since() {
     desk.test.control("j");
     desk.type_to_lemma("a question");
     desk.quit();
-    let asked = desk.asked().expect("it is asked");
-    assert_eq!(labels(&asked), ["Stay", "Discard and quit"]);
-    assert!(!shell.quitting.get_untracked(), "Lemma was not told yet");
-    desk.test.press(NamedKey::Escape);
-    assert!(!shell.quitting.get_untracked());
-
-    desk.quit();
-    desk.discard();
+    assert!(desk.asked().is_none(), "what is written to Lemma is not lost");
     assert!(shell.quitting.get_untracked() && !desk.is_closed());
     desk.type_to_lemma(", and more");
     let _block = Blocked::new(&desk, CHAPTER);

@@ -269,7 +269,8 @@ pub fn title_bar(shell: &Rc<Shell>) -> impl IntoView + use<> {
                     move || lemma_on.lemma_shows(),
                     move || lemma.toggle_dock(),
                 ))
-                .style(move |s| s.apply_if(!papers.has_paper(), |s| s.hide())),
+                // A paper by somebody else can be asked about as well.
+                .style(move |s| s.apply_if(papers.is_start(), |s| s.hide())),
             Stack::new()
                 .children(toggle_button(
                     icon::PANEL_RIGHT,

@@ -72,13 +72,18 @@ fn part(one: Placed, room: Room) -> AnyView {
     };
     let inset = move |s: floem::style::Style| s.margin_horiz(room.inset()).margin_top(above);
     match one.block {
-        Block::Text(spans) => prose::spans(spans, theme::chat_size, theme::reply_text).style(inset).into_any(),
+        Block::Text(spans) => {
+            prose::spans(spans, theme::chat_size, theme::reply_text).on_page(room.on_page()).style(inset).into_any()
+        }
         Block::Heading(spans) => {
             let spans = spans.into_iter().map(|span| match span.look {
                 Look::Plain | Look::Slanted => Span { look: Look::Strong, ..span },
                 _ => span,
             });
-            prose::spans(spans.collect(), || theme::chat_size() + 1.0, theme::reply_text).style(inset).into_any()
+            prose::spans(spans.collect(), || theme::chat_size() + 1.0, theme::reply_text)
+                .on_page(room.on_page())
+                .style(inset)
+                .into_any()
         }
         Block::Item { depth, mark, text } => Stack::horizontal()
             .children((
@@ -90,16 +95,17 @@ fn part(one: Placed, room: Room) -> AnyView {
                         .color(theme::reply_faint())
                 }),
                 prose::spans(text, theme::chat_size, theme::reply_text)
+                    .on_page(room.on_page())
                     .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0)),
             ))
             .style(move |s| inset(s).gap(4.0).items_start().padding_left(16.0 * depth as f64))
             .into_any(),
         Block::Quote(spans) => Stack::vertical()
-            .children(prose::spans(spans, theme::chat_size, theme::reply_faint))
+            .children(prose::spans(spans, theme::chat_size, theme::reply_faint).on_page(room.on_page()))
             .style(move |s| inset(s).padding_left(10.0).border_left(2.0).border_color(theme::reply_line()))
             .into_any(),
         Block::Code { language, text } => {
-            let spans = vec![Span { text, look: Look::Code(Ink::Text), level: Level::Line }];
+            let spans = vec![Span { text, look: Look::Code(Ink::Text), level: Level::Line, to: None }];
             let code = code(Code { language: named(&language), spans, output: None }, room);
             Stack::vertical().children(code).style(move |s| s.width_full().min_width(0.0).margin_top(above)).into_any()
         }
@@ -111,7 +117,9 @@ fn part(one: Placed, room: Room) -> AnyView {
                 .style(move |s| s.width_full().min_width(0.0).padding_horiz(room.inset()).margin_top(above - 4.0))
                 .into_any()
         }
-        Block::Table(rows) => Stack::new().children(table(rows)).style(move |s| inset(s).min_width(0.0)).into_any(),
+        Block::Table(rows) => {
+            Stack::new().children(table(rows, room)).style(move |s| inset(s).min_width(0.0)).into_any()
+        }
         Block::Rule => Empty::new().style(move |s| inset(s).height(1.0).background(theme::reply_line())).into_any(),
     }
 }
@@ -134,7 +142,7 @@ fn named(language: &str) -> String {
 }
 
 /// Columns beside each other. A table that is wider than the answer is scrolled.
-fn table(rows: Vec<Vec<Vec<Span>>>) -> impl IntoView {
+fn table(rows: Vec<Vec<Vec<Span>>>, room: Room) -> impl IntoView {
     let count = rows.iter().map(Vec::len).max().unwrap_or(0);
     let columns = (0..count).map(|column| {
         let cells = rows.iter().enumerate().map(|(row, cells)| {
@@ -144,9 +152,9 @@ fn table(rows: Vec<Vec<Vec<Span>>>) -> impl IntoView {
                     Look::Plain => Span { look: Look::Strong, ..span },
                     _ => span,
                 }),
-                _ => return cell(spans, false),
+                _ => return cell(spans, false, room),
             };
-            cell(spans.collect(), true)
+            cell(spans.collect(), true, room)
         });
         Stack::vertical().children(cells.collect::<Vec<_>>()).style(|s| s.flex_shrink(0.0)).into_any()
     });
@@ -154,9 +162,9 @@ fn table(rows: Vec<Vec<Vec<Span>>>) -> impl IntoView {
         .style(|s| s.max_width_full().min_width(0.0))
 }
 
-fn cell(spans: Vec<Span>, is_head: bool) -> AnyView {
+fn cell(spans: Vec<Span>, is_head: bool, room: Room) -> AnyView {
     Stack::horizontal()
-        .children(prose::formula(spans, || theme::chat_size() - 1.0, theme::reply_text))
+        .children(prose::formula(spans, || theme::chat_size() - 1.0, theme::reply_text).on_page(room.on_page()))
         .style(move |s| {
             s.height(29.0 * theme::chat_scale())
                 .width_full()
@@ -180,7 +188,7 @@ fn line(pieces: &[Piece], scale: f32) -> Stack {
 }
 
 fn sign(sign: String, scale: f32) -> AnyView {
-    let spans = vec![Span { text: sign, look: Look::Sign, level: Level::Line }];
+    let spans = vec![Span { text: sign, look: Look::Sign, level: Level::Line, to: None }];
     prose::formula(spans, move || theme::chat_size() * 1.12 * scale, theme::reply_text).into_any()
 }
 

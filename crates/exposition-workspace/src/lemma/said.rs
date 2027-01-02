@@ -26,6 +26,8 @@ pub struct Exchange {
     pub settings: Option<Settings>,
     /// What is going on right now. It is on no record.
     pub progress: Option<String>,
+    /// That is a download, which can be given up without the question.
+    pub is_getting: bool,
     pub approval: Option<Approval>,
     pub work: Work,
     /// What the host has worked out for it, such as builds.
@@ -80,6 +82,8 @@ pub struct Did {
     pub is_trouble: bool,
     /// The change, whose receipt says more.
     pub operation: Option<String>,
+    /// The state of the file that was read.
+    pub revision: Option<String>,
 }
 
 /// What it was.
@@ -112,6 +116,29 @@ pub enum Wants {
     Documents,
     Computation,
     Delegation,
+    /// Something has to be downloaded first.
+    Acquisition,
+}
+
+/// What a program needs and is not here.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub components: Vec<Component>,
+    pub download_bytes: Option<u64>,
+    pub disk_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Component {
+    /// `package`, `library` or `compiler`.
+    pub kind: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub from: String,
+    /// Lemma knows the name as one that many use.
+    pub familiar: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -171,10 +198,36 @@ pub struct Settings {
     pub delegation: Option<String>,
 }
 
+/// How often a model may be asked for one question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Count {
+    Most(u64),
+    Without(Unlimited),
+}
+
+/// The word for no count at all. Lemma knows it if it has `unlimited_requests`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unlimited {
+    #[serde(rename = "unlimited")]
+    Unlimited,
+}
+
+impl Count {
+    pub const UNLIMITED: Self = Self::Without(Unlimited::Unlimited);
+
+    pub fn said(self) -> String {
+        match self {
+            Self::Most(count) => format!("{count} requests"),
+            Self::Without(_) => "no limit on requests".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Limits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requests: Option<u64>,
+    pub requests: Option<Count>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +285,17 @@ impl Exchange {
     /// Whether Lemma is at it.
     pub fn is_active(&self) -> bool {
         matches!(self.stands, Stands::Active | Stands::Sent)
+    }
+
+    /// Whether it waits for a yes that only the process which asked can take. Lemma puts a
+    /// change of documents on record, but not what a program or a helper was about to do.
+    pub fn is_bound(&self) -> bool {
+        self.wants_answer() && self.approval.as_ref().is_some_and(|one| one.kind != Wants::Documents)
+    }
+
+    /// Whether it goes on only once the researcher has said yes or no.
+    pub fn wants_answer(&self) -> bool {
+        matches!(self.stands, Stands::Paused(_)) && self.approval.is_some()
     }
 
     /// The answer so far: what the last attempt has said.
@@ -323,10 +387,11 @@ impl Exchange {
                     event["changed"].as_array().into_iter().flatten().filter_map(|one| Some(one.as_str()?.to_owned())),
                 );
                 self.progress = progress(event).or(self.progress.take());
+                self.is_getting = matches!(text(event, "step"), "choosing" | "downloading" | "unpacking");
                 None
             }
             "paused" | "finished" => {
-                self.progress = None;
+                (self.progress, self.is_getting) = (None, false);
                 self.work = serde_json::from_value(event.clone()).unwrap_or_default();
                 let end = End::of(event);
                 let waits = end.code == "approval_required";
@@ -336,7 +401,7 @@ impl Exchange {
                 None
             }
             "resumed" => {
-                (self.stands, self.approval) = (Stands::Active, None);
+                (self.stands, self.approval, self.is_getting) = (Stands::Active, None, false);
                 self.changed.clear();
                 None
             }
@@ -353,6 +418,11 @@ impl Exchange {
                     self.conversation = conversation;
                 }
                 self.stand_as(text(event, "state"), event);
+                let waits = (text(event, "event"), text(event, "state"), text(event, "code"));
+                if waits == ("run", "paused", "approval_required") {
+                    // What was asked is worth nothing for a Lemma that was started since, and then it is not named.
+                    self.approval.take_if(|own| maybe(event, "approval").as_ref() != Some(&own.name));
+                }
                 None
             }
             _ => return Took::Nothing,
@@ -446,7 +516,7 @@ impl End {
 impl Did {
     fn new(kind: Deed, words: impl Into<String>) -> Self {
         let words = words.into();
-        Self { kind, words, document: None, item: None, url: None, is_trouble: false, operation: None }
+        Self { kind, words, document: None, item: None, url: None, is_trouble: false, operation: None, revision: None }
     }
 
     fn note(words: String) -> Self {
@@ -537,6 +607,27 @@ fn tool(event: &Value) -> Option<Did> {
             };
             Did::new(Deed::Read, words)
         }
+        "list_papers" | "search_papers" | "read_pages" | "view_page" => {
+            let paper = maybe(about, "name");
+            let words = match (name, is_done, paper) {
+                ("list_papers", true, _) => "Looked at which papers there are.".into(),
+                ("list_papers", false, _) => "Could not see which papers there are: {why}.".into(),
+                ("search_papers", true, Some(paper)) => format!("Searched {paper}."),
+                ("search_papers", true, None) => "Searched the papers.".into(),
+                ("search_papers", false, _) => "Could not search the papers: {why}.".into(),
+                (_, true, paper) => {
+                    let paper = paper.unwrap_or_else(|| "a paper".into());
+                    let doing = if name == "view_page" { "Looked at" } else { "Read" };
+                    match pages(about) {
+                        Some(pages) => format!("{doing} {pages} of {paper}."),
+                        None => format!("{doing} {paper}."),
+                    }
+                }
+                (_, false, Some(paper)) => format!("Could not read {paper}: {{why}}."),
+                (_, false, None) => "Could not read a paper: {why}.".into(),
+            };
+            Did { revision: maybe(about, "revision"), ..Did::new(Deed::Read, words) }
+        }
         "build_document" | "read_build" => {
             let words = match (is_done, text(about, "state")) {
                 (true, "failed") => "{} does not build.",
@@ -579,6 +670,19 @@ fn tool(event: &Value) -> Option<Did> {
     did.is_trouble |= !is_done && did.kind != Deed::Program;
     did.document = maybe(about, "document");
     Some(did)
+}
+
+/// Which pages were read, such as `p. 4–6`.
+fn pages(about: &Value) -> Option<String> {
+    let all: Vec<u64> = match &about["pages"] {
+        Value::Array(all) => all.iter().filter_map(Value::as_u64).collect(),
+        Value::Null => about["page"].as_u64().into_iter().collect(),
+        one => one.as_u64().into_iter().collect(),
+    };
+    match (all.iter().min()?, all.iter().max()?) {
+        (first, last) if first == last => Some(format!("p. {first}")),
+        (first, last) => Some(format!("p. {first}–{last}")),
+    }
 }
 
 fn program(event: &Value) -> Did {
@@ -660,6 +764,7 @@ fn progress(event: &Value) -> Option<String> {
             language => format!("A {language} program is running…"),
         },
         "checking" => "Checking…".into(),
+        "waiting" => "Waiting until another program is done…".into(),
         _ => return None,
     })
 }
@@ -680,6 +785,7 @@ fn approval(event: &Value) -> Option<Approval> {
             "" => Wants::Documents,
             "computation" => Wants::Computation,
             "delegation" => Wants::Delegation,
+            "acquisition" => Wants::Acquisition,
             _ => return None,
         },
         operations: serde_json::from_value(event["operations"].clone()).ok()?,
@@ -705,7 +811,39 @@ impl Approval {
                                   this question. Is that all right?"
                     .into()
             }
+            Wants::Acquisition => self.sets_up(),
         }
+    }
+
+    pub fn plan(&self) -> Plan {
+        serde_json::from_value(self.about["plan"].clone()).unwrap_or_default()
+    }
+
+    /// What is to be set up, and for what, in the words of somebody who knows none of the names.
+    fn sets_up(&self) -> String {
+        let plan = self.plan();
+        let has = |names: &[&str]| plan.components.iter().any(|one| names.contains(&one.name.as_str()));
+        let what = if plan.components.iter().any(|one| one.kind == "compiler") {
+            "a C++ compiler"
+        } else if has(&["matplotlib", "seaborn", "plotly"]) {
+            "plotting"
+        } else if has(&["sympy", "mpmath"]) {
+            "symbolic algebra"
+        } else if has(&["numpy", "scipy", "pandas"]) {
+            "numerical tools"
+        } else {
+            return match plan.components.as_slice() {
+                [only] => format!("Set up “{}” for this calculation?", only.name),
+                all => format!("Set up {} components for this calculation?", all.len()),
+            };
+        };
+        let is_picture = |one: &Value| {
+            let name = one.as_str().or(one["name"].as_str()).unwrap_or_default().to_lowercase();
+            [".png", ".svg", ".pdf", ".jpg"].iter().any(|end| name.ends_with(end))
+        };
+        let outputs = self.operations.iter().filter_map(|one| one.arguments["outputs"].as_array()).flatten();
+        let purpose = if outputs.into_iter().any(is_picture) { "create this figure" } else { "do this calculation" };
+        format!("Set up {what} to {purpose}?")
     }
 }
 
@@ -728,7 +866,9 @@ pub fn why(code: &str, detail: &str, provider: Provider) -> String {
         "input_changed" => {
             "The documents changed between your question and the first request, so nothing was sent.".into()
         }
-        "approval_required" => "Lemma waits for your answer.".into(),
+        "approval_required" => {
+            "This waited for a yes, and that is not open any more. Lemma asks again if it goes on.".into()
+        }
         "approval_outdated" => "That was about something else by now. Nothing was done.".into(),
         "action_unresolved" => "Nobody knows yet whether a change has happened. Go on, and eXposition looks it up. \
                                 Nothing is done twice."

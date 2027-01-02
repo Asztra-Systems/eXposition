@@ -8,17 +8,20 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use exposition_workspace::arrange::{ArrangeError, Project};
 use exposition_workspace::fence;
 use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::lean::session::Severity;
-use exposition_workspace::lemma::Provider;
 use exposition_workspace::lemma::desk::{Edit, Figure, Request, Step, shortened};
 use exposition_workspace::lemma::kept::{Came, Coming, MOST_READ};
+use exposition_workspace::lemma::papers::{self, Reach};
 use exposition_workspace::lemma::receipts::{
     Answer, Code, EditedFile, Effect as Made, Receipt, Standing, arguments_hash, fresh, namespace,
 };
+use exposition_workspace::lemma::{Lane, Provider};
 use exposition_workspace::project;
 use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::{Lock, PaperId};
@@ -38,20 +41,22 @@ const MOST_ENTRIES: usize = 5_000;
 const LARGEST_FIGURE: u64 = 64 << 20;
 
 /// A request that was not answered yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Flight {
-    pub provider: Provider,
+    pub lane: Lane,
     pub run: String,
     pub operation: String,
     /// Lemma does not want it any more. It is not begun, if it was not yet.
     is_withdrawn: bool,
     is_change: bool,
     number: u64,
+    /// Ends what is read for it on another thread.
+    stop: Arc<AtomicBool>,
 }
 
 /// What a request is answered for.
 struct Task {
-    provider: Provider,
+    lane: Lane,
     request: Request,
     project: Scoped,
     asked: Option<Rc<Asked>>,
@@ -62,7 +67,7 @@ struct Task {
 
 impl Task {
     fn engine(&self) -> String {
-        namespace(self.provider)
+        namespace(self.lane.provider)
     }
 }
 
@@ -73,44 +78,45 @@ fn refused(code: Code) -> Answer {
 impl Assistant {
     /// Answer something about a project. `asked` is the question, if it is one of this
     /// window.
-    pub(super) fn serve(self: &Rc<Self>, provider: Provider, asked: Option<Rc<Asked>>, event: Value) {
+    pub(super) fn serve(self: &Rc<Self>, lane: Lane, asked: Option<Rc<Asked>>, event: Value) {
         let word = event["event"].as_str().unwrap_or_default().to_owned();
         let run = event["run"].as_str().unwrap_or_default().to_owned();
         let Some(operation) = event["operation"].as_str().map(str::to_owned) else { return };
         if word != "request" {
-            return self.look_up(provider, &run, &operation, &event, word == "withdraw");
+            return self.look_up(lane, &run, &operation, &event, word == "withdraw");
         }
-        let is_known = |one: &Flight| one.provider == provider && one.run == run && one.operation == operation;
+        let is_known = |one: &Flight| one.lane == lane && one.run == run && one.operation == operation;
         if self.flying.borrow().iter().any(is_known) {
             return;
         }
         let flight = self.flown.get() + 1;
         self.flown.set(flight);
         self.flying.borrow_mut().push(Flight {
-            provider,
+            lane,
             run: run.clone(),
             operation: operation.clone(),
             is_withdrawn: false,
             is_change: event["tool"].as_str().is_some_and(exposition_workspace::lemma::desk::is_change),
             number: flight,
+            stop: Arc::default(),
         });
         let Ok(request) = serde_json::from_value::<Request>(event) else {
-            return self.respond(provider, &run, &operation, None, refused(Code::Invalid));
+            return self.respond(lane, &run, &operation, None, refused(Code::Invalid));
         };
         trace("lemma asks", &format!("{} {}", request.operation, request.tool));
         // What was done is not done again, and what is allowed by now plays no part.
         if request.is_change()
-            && let Ok(Some(known)) = self.state.receipt(&namespace(provider), &operation)
+            && let Ok(Some(known)) = self.state.receipt(&namespace(lane.provider), &operation)
         {
             let arguments = arguments_hash(&request.tool, &request.project, &request.arguments);
             let is_it = known.run == run && (known.arguments.is_empty() || known.arguments == arguments);
             let answer = if is_it { known.said() } else { refused(Code::Invalid) };
-            return self.respond(provider, &run, &operation, None, answer);
+            return self.respond(lane, &run, &operation, None, answer);
         }
-        let Some(project) = self.project_of(provider, asked.as_deref(), &request) else {
-            return self.respond(provider, &run, &operation, None, refused(Code::Unavailable));
+        let Some(project) = self.project_of(lane.provider, asked.as_deref(), &request) else {
+            return self.respond(lane, &run, &operation, None, refused(Code::Unavailable));
         };
-        let task = Task { provider, request, project, asked, has_opened: false, flight };
+        let task = Task { lane, request, project, asked, has_opened: false, flight };
         if let Err(code) = self.may(&task) {
             return self.refuse(&task, code);
         }
@@ -123,6 +129,11 @@ impl Assistant {
             Some(asked) => asked.turn.borrow().clone(),
             None => self.state.turn(&namespace(provider), &request.run).ok()?,
         }?;
+        if turn.project.is_none() {
+            // It is about nothing but what was attached to its conversation.
+            let (name, root) = self.state.apart().ok().filter(|(name, _)| *name == request.project)?;
+            return Some(Scoped { name, root });
+        }
         if turn.project.as_ref() != Some(&request.project) {
             return None;
         }
@@ -160,7 +171,7 @@ impl Assistant {
     fn is_withdrawn(&self, task: &Task) -> bool {
         self.flying.borrow().iter().any(|one| {
             one.is_withdrawn
-                && one.provider == task.provider
+                && one.lane == task.lane
                 && one.run == task.request.run
                 && one.operation == task.request.operation
         })
@@ -170,6 +181,9 @@ impl Assistant {
         let Some(shell) = self.shell() else { return self.refuse(&task, Code::Unavailable) };
         if self.is_withdrawn(&task) {
             return self.refuse(&task, Code::Cancelled);
+        }
+        if papers::is_asked(&task.request.tool) {
+            return self.read_papers(&shell, task);
         }
         let owner = Files { shell: &shell, root: &task.project.root };
         let step = self.with_desk(&task.project, |desk| desk.ask(&owner, &task.request));
@@ -209,7 +223,7 @@ impl Assistant {
         if !self.is_waited_for(task.flight) {
             return;
         }
-        self.respond(task.provider, &task.request.run, &task.request.operation, Some(&task.project), answer);
+        self.respond(task.lane, &task.request.run, &task.request.operation, Some(&task.project), answer);
     }
 
     /// Whether somebody still wants this answer. The process that asked may be gone, and the
@@ -220,13 +234,16 @@ impl Assistant {
 
     /// Lemma has ended, and with it everything that it wanted to read. What it has begun to
     /// change goes on, and the next process asks for that.
-    pub(super) fn forget_reading(&self, provider: Provider) {
-        self.flying.borrow_mut().retain(|one| one.provider != provider || one.is_change);
+    pub(super) fn forget_reading(&self, lane: Lane) {
+        for one in self.flying.borrow().iter().filter(|one| one.lane == lane && !one.is_change) {
+            one.stop.store(true, Ordering::Relaxed);
+        }
+        self.flying.borrow_mut().retain(|one| one.lane != lane || one.is_change);
     }
 
     pub(super) fn respond(
         self: &Rc<Self>,
-        provider: Provider,
+        lane: Lane,
         run: &str,
         operation: &str,
         project: Option<&Scoped>,
@@ -240,9 +257,9 @@ impl Assistant {
             let revision = self.with_desk(project, |desk| desk.revision_now(&owner, &document)).flatten();
             result["revision"] = revision.into();
         }
-        self.flying.borrow_mut().retain(|one| one.provider != provider || one.run != run || one.operation != operation);
+        self.flying.borrow_mut().retain(|one| one.lane != lane || one.run != run || one.operation != operation);
         trace("lemma answered", &format!("{operation} {:?}", answer.outcome));
-        self.engines.tell(provider, answer.command(&fresh("x"), run, operation));
+        self.engines.tell(lane, answer.command(&fresh("x"), run, operation));
     }
 
     fn refuse(self: &Rc<Self>, task: &Task, code: Code) {
@@ -333,14 +350,15 @@ impl Assistant {
     // Asking what has happened
 
     /// Say what became of a change, from the record. This never changes anything.
-    fn look_up(self: &Rc<Self>, provider: Provider, run: &str, operation: &str, event: &Value, is_withdrawn: bool) {
-        let is_it = |one: &Flight| one.provider == provider && one.run == run && one.operation == operation;
+    fn look_up(self: &Rc<Self>, lane: Lane, run: &str, operation: &str, event: &Value, is_withdrawn: bool) {
+        let is_it = |one: &Flight| one.lane == lane && one.run == run && one.operation == operation;
         if let Some(flight) = self.flying.borrow_mut().iter_mut().find(|one| is_it(one)) {
             // It is being done. Whoever does it answers in a moment.
             flight.is_withdrawn |= is_withdrawn;
+            flight.stop.fetch_or(is_withdrawn, Ordering::Relaxed);
             return;
         }
-        let engine = namespace(provider);
+        let engine = namespace(lane.provider);
         if let Ok(Some(Receipt { standing: Standing::Begun, .. })) = self.state.receipt(&engine, operation) {
             // Somebody began it and is gone. The files tell, if nobody else has them.
             let _ = self.state.settle_receipt(&engine, operation, |effect| self.is_free(effect));
@@ -350,8 +368,8 @@ impl Assistant {
             .map(|tool| arguments_hash(tool, event["project"].as_str().unwrap_or_default(), &event["arguments"]));
         let answer = self.state.look_up(&engine, run, operation, arguments.as_deref());
         let project = self.project.get_untracked().filter(|open| event["project"] == open.name.as_str());
-        self.respond(provider, run, operation, project.as_ref(), answer.unwrap_or_else(|_| Answer::unknown()));
-        if let Some((_, asked)) = self.find(provider, run) {
+        self.respond(lane, run, operation, project.as_ref(), answer.unwrap_or_else(|_| Answer::unknown()));
+        if let Some((_, asked)) = self.find(lane.provider, run) {
             self.look_at_changes(&asked);
         }
     }
@@ -383,6 +401,38 @@ impl Assistant {
             assistant.finish(&task, answer.unwrap_or_else(|| refused(Code::Unavailable)));
         });
         std::thread::spawn(move || listed(project::walk(&root, MOST_ENTRIES, || false)));
+    }
+
+    /// Look into papers, on another thread. The window only says what it has in front.
+    fn read_papers(self: &Rc<Self>, shell: &Rc<Shell>, task: Task) {
+        let turn = match &task.asked {
+            Some(asked) => asked.turn.borrow().clone(),
+            None => self.state.turn(&task.engine(), &task.request.run).ok().flatten(),
+        };
+        let Some(turn) = turn else { return self.refuse(&task, Code::Unavailable) };
+        let root = turn.project.is_some().then(|| task.project.root.clone());
+        let front = Effect::untrack(|| shell.front_path());
+        let is_open = self.project.get_untracked().is_some_and(|open| open.name == task.project.name);
+        let main = is_open.then(|| Files { shell, root: &task.project.root }.main_of()).flatten();
+        let flying = self.flying.borrow();
+        let stop = flying.iter().find(|one| one.number == task.flight).map(|one| one.stop.clone()).unwrap_or_default();
+        drop(flying);
+        let (this, state, papers) = (Rc::downgrade(self), self.state.clone(), self.papers.clone());
+        let (tool, arguments) = (task.request.tool.clone(), task.request.arguments.clone());
+        let answered = self.scope.create_sender(move |answer| {
+            if let Some(assistant) = this.upgrade() {
+                assistant.finish(&task, answer);
+            }
+        });
+        std::thread::spawn(move || {
+            let mut reach = Reach::of_turn(&state, &turn, root);
+            reach.active = front.filter(|_| reach.root.is_some());
+            reach.main = main.or(reach.main);
+            // A file that nobody has foreseen costs this answer, and not all those after it.
+            let read = || papers.answer(&state, &reach, &tool, &arguments, &|| stop.load(Ordering::Relaxed));
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+            answered(answer.unwrap_or_else(|_| Answer::refused(Code::Unavailable)));
+        });
     }
 
     /// What Lean has to say about a place, if it is at work on that file already.
@@ -563,7 +613,7 @@ impl Assistant {
         if figure.bytes > LARGEST_FIGURE {
             return self.refuse(&task, Code::TooLarge);
         }
-        self.fetch(task.provider, figure.item.clone(), (figure.bytes, figure.sha256), move |assistant, bytes| {
+        self.fetch(task.lane.provider, figure.item.clone(), (figure.bytes, figure.sha256), move |assistant, bytes| {
             let Some(bytes) = bytes else { return assistant.refuse(&task, Code::Unavailable) };
             let Some(shell) = assistant.shell() else { return };
             if assistant.is_withdrawn(&task) {
@@ -627,7 +677,7 @@ fn word_of(severity: Severity) -> &'static str {
 
 /// What a request is answered for, for whoever answers it later.
 pub(super) struct Later {
-    pub provider: Provider,
+    pub lane: Lane,
     pub run: String,
     pub operation: String,
     pub project: Scoped,
@@ -638,7 +688,7 @@ pub(super) struct Later {
 impl From<Task> for Later {
     fn from(task: Task) -> Self {
         Self {
-            provider: task.provider,
+            lane: task.lane,
             document: task.request.arguments["document"].as_str().unwrap_or_default().to_owned(),
             run: task.request.run,
             operation: task.request.operation,

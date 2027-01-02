@@ -532,6 +532,11 @@ impl OpenFile {
         String::from(&*self.text.borrow())
     }
 
+    /// What the file would be if it was saved now.
+    pub fn bytes(&self) -> Vec<u8> {
+        files::encode(&self.text(), self.bom.get())
+    }
+
     pub fn log(&self) -> std::cell::Ref<'_, ChangeLog> {
         self.log.borrow()
     }

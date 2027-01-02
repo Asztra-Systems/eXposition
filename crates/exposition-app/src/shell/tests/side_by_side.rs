@@ -512,7 +512,7 @@ fn what_lies_over_the_window_keeps_the_keyboard_when_the_list_goes() {
     // Something that ends in the list does so in the text.
     desk.resize(1440.0, 900.0);
     desk.test.focus(Region::Files);
-    desk.test.shell.begin_move(&desk.at("Book/notes.md"));
+    desk.test.shell.begin_move(&[desk.at("Book/notes.md")]);
     desk.test.settle();
     desk.resize(980.0, 620.0);
     desk.test.type_in("closed");

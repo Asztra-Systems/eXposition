@@ -88,6 +88,11 @@ pub fn told_below(before: Option<String>, files: &[Input]) -> Option<String> {
 impl Assistant {
     /// Every file that was brought here and is still there, the latest first.
     pub fn brought(self: &Rc<Self>, provider: Provider, then: impl FnOnce(Result<Vec<Kept>, String>) + 'static) {
+        self.every_kept(provider, |found| then(found.map(|all| all.into_iter().filter(|one| one.brought).collect())));
+    }
+
+    /// Everything that Lemma keeps for a provider, the latest first.
+    pub fn every_kept(self: &Rc<Self>, provider: Provider, then: impl FnOnce(Result<Vec<Kept>, String>) + 'static) {
         self.brought_from(provider, 0, Vec::new(), Box::new(then));
     }
 
@@ -101,7 +106,7 @@ impl Assistant {
             };
             let files: Vec<Kept> = serde_json::from_value(said["files"].clone()).unwrap_or_default();
             let is_last = (files.len() as u64) < LISTED || offset >= LISTED * (PAGES - 1);
-            found.extend(files.into_iter().filter(|one| one.brought && one.state == "present"));
+            found.extend(files.into_iter().filter(|one| one.state == "present"));
             if is_last {
                 then(Ok(found));
             } else {
@@ -225,9 +230,35 @@ impl Assistant {
         }
     }
 
+    /// Give up what is being downloaded. The question goes on without it.
+    pub fn stop_download(self: &Rc<Self>, asked: &Rc<Asked>) {
+        let programs = self.within(asked, self.choices_of(asked).programs);
+        let never = super::choices::Programs { downloads: super::choices::Downloads::Never, ..programs };
+        self.set_programs(asked, &never);
+    }
+
+    /// What programs may do with no more files than this question was sent with. What was added
+    /// since is for the next one.
+    pub fn within(&self, asked: &Asked, mut programs: super::choices::Programs) -> super::choices::Programs {
+        let grants = asked.grants.borrow();
+        let had = |item: &str| match (&grants.computation, grants.is_said) {
+            (Some(said), true) => said["inputs"].as_array().is_some_and(|all| all.iter().any(|one| one == item)),
+            (None, true) => false,
+            // It was asked before this window was opened. Its cards were sent with it.
+            (_, false) => self.thread_of(asked).is_some_and(|thread| {
+                thread.materials.with_untracked(|all| {
+                    let sent = all.iter().filter(|one| one.is_sent.get_untracked());
+                    sent.into_iter().any(|one| one.inputs.with_untracked(|all| all.iter().any(|one| one.item == item)))
+                })
+            }),
+        };
+        programs.inputs.retain(|one| had(&one.item));
+        programs
+    }
+
     /// Change what programs may do from now on. To allow less counts at once.
     pub fn set_programs(self: &Rc<Self>, asked: &Rc<Asked>, programs: &super::choices::Programs) {
-        let fields = programs.fields();
+        let fields = programs.fields(self.asks_to_download(asked.provider));
         self.say_grants_of(asked, |grants| grants.computation = fields.clone());
         let fields = fields.unwrap_or_else(|| json!({ "permission": "read_only" }));
         self.act(asked, "set_computation", json!({ "computation": fields }), "Changing that…", |_, _| {});

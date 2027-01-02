@@ -12,8 +12,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use exposition_workspace::changes::ChangeLog;
-use exposition_workspace::files;
+use exposition_workspace::files::{self, ContentHash};
 use exposition_workspace::lemma::desk::{Held, Live, Owner};
+use exposition_workspace::lemma::papers::labels;
 use exposition_workspace::passage::line_of;
 use exposition_workspace::project::is_within;
 use exposition_workspace::tex::{Build, PageSpan, SourceSpan};
@@ -23,6 +24,7 @@ use super::Assistant;
 use super::thread::{Origin, Passage, Refused, Thread};
 use crate::file::{OpenFile, SaveState};
 use crate::reader::is_same;
+use crate::reader::reference::Reference;
 use crate::shell::Shell;
 
 const CHANGED: &str = "That passage has changed since you selected it. Select it again, then ask.";
@@ -44,6 +46,11 @@ pub struct Files<'a> {
 impl Files<'_> {
     fn is_here(&self) -> bool {
         self.shell.sources.folder.with_untracked(|folder| folder.as_deref().is_some_and(|one| is_same(one, self.root)))
+    }
+
+    /// The main document, if this is the project that is open.
+    pub fn main_of(&self) -> Option<PathBuf> {
+        Owner::main(self)
     }
 
     pub fn find(&self, path: &std::path::Path) -> Option<Rc<OpenFile>> {
@@ -116,7 +123,62 @@ impl Shell {
 /// A passage with where it is now. One that the typesetter made is nowhere.
 pub type Placed = (Passage, Option<Range<usize>>);
 
+/// Where a passage of a PDF is, such as `paper.pdf · p. 17`, with what is printed on that page
+/// if it is another number.
+fn on_pages(pages: (usize, usize), label: Option<&str>) -> String {
+    let (first, last) = (pages.0 + 1, pages.1 + 1);
+    let place = if first == last { format!("p. {first}") } else { format!("pp. {first}–{last}") };
+    match label {
+        Some(label) if label != first.to_string() => format!("{place} (printed {label})"),
+        _ => place,
+    }
+}
+
 impl Assistant {
+    /// Something was selected in a PDF that nobody typesets here. It is kept with the bytes
+    /// that it was read from, so that another file under that name is never taken for it.
+    pub fn select_in_paper(&self, paper: &Reference) {
+        let thread = self.thread();
+        let Some((document, span)) = paper.reader.selected().filter(|_| !thread.is_public) else { return };
+        let Ok(hash) = ContentHash::try_from(document.fingerprint.clone()) else { return };
+        let words = document.span_text(&span);
+        if words.trim().is_empty() {
+            return;
+        }
+        let labels = std::panic::AssertUnwindSafe(|| labels(document.pdf().syntax()));
+        let label = std::panic::catch_unwind(labels).ok().and_then(|all| all.get(span.start.page).cloned().flatten());
+        thread.attach(Passage {
+            path: paper.path.clone(),
+            file: paper.name.clone(),
+            text: quoted(&words),
+            range: None,
+            origin: Origin::Paper { hash, pages: (span.start.page, span.end.page), label },
+        });
+    }
+
+    /// A PDF that is read without a project goes along with the question, where everybody can
+    /// see it and take it away. Its neighbours do not.
+    pub fn follow_paper(self: &Rc<Self>, shell: &Rc<Shell>) {
+        let (this, window) = (Rc::downgrade(self), Rc::downgrade(shell));
+        self.scope.create_effect(move |_| {
+            let (Some(assistant), Some(shell)) = (this.upgrade(), window.upgrade()) else { return };
+            let (thread, paper, project) = (assistant.current.get(), shell.reference(), assistant.project.get());
+            let Some(paper) = paper.filter(|_| project.is_none() && !thread.is_public) else { return };
+            Effect::untrack(|| {
+                if !thread.is_new() || thread.offered.borrow().as_ref() == Some(&paper.path) {
+                    return;
+                }
+                let others = thread.materials.get_untracked();
+                if others.iter().any(|one| !thread.is_offered(one)) {
+                    return;
+                }
+                thread.materials.set(Vec::new());
+                thread.offered.replace(Some(paper.path.clone()));
+                assistant.offer_material(&thread, &paper.path);
+            });
+        });
+    }
+
     /// A passage of an open file, as it is now.
     fn passage_of(&self, shell: &Shell, file: &OpenFile, range: Range<usize>) -> Passage {
         let text = file.text();
@@ -248,6 +310,9 @@ impl Assistant {
     /// Where a passage is now, or why nobody can say.
     pub fn locate(&self, shell: &Shell, passage: &Passage) -> Result<Range<usize>, String> {
         let Some(range) = passage.range.clone() else {
+            if passage.is_in_paper() {
+                return Err("This is in a PDF, which has no source.".into());
+            }
             return Err("This text is made by LaTeX. It is in no source.".into());
         };
         match (shell.open_file(&passage.path), &passage.origin) {
@@ -269,6 +334,9 @@ impl Assistant {
 
     /// Where a passage is, for its chip, such as `main.tex · lines 3–5`.
     pub fn place(&self, shell: &Shell, passage: &Passage) -> String {
+        if let Origin::Paper { pages, label, .. } = &passage.origin {
+            return format!("{} · {}", passage.file, on_pages(*pages, label.as_deref()));
+        }
         let place = match self.locate(shell, passage) {
             Ok(range) => match shell.open_file(&passage.path) {
                 Some(file) => file.lines(&range),

@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use exposition_workspace::lemma::said::{Deed, Did, Exchange, Part, bytes};
+use exposition_workspace::lemma::said::{Count, Deed, Did, Exchange, Part, bytes};
 use floem::AnyView;
 use floem::prelude::*;
 use serde_json::{Value, json};
@@ -556,7 +556,7 @@ pub fn cited(shell: &Rc<Shell>, asked: &Rc<Asked>, room: Room) -> impl IntoView 
             let rows = named.get().into_iter().map(|one| {
                 let url = one["citations"][0]["url"].as_str().unwrap_or_default().to_owned();
                 let title = one["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(&url).to_owned();
-                cited_row(&shell, title, url).into_any()
+                cited_row(&shell, title, url)
             });
             rows.collect::<Vec<_>>()
         })
@@ -566,16 +566,47 @@ pub fn cited(shell: &Rc<Shell>, asked: &Rc<Asked>, room: Room) -> impl IntoView 
         })
 }
 
-fn cited_row(shell: &Rc<Shell>, title: String, url: String) -> impl IntoView + use<> {
+/// The pages that an answer names, for the keyboard and for whoever looks for them at the end.
+pub fn named_pages(asked: &Rc<Asked>, room: Room) -> impl IntoView + use<> {
+    let said = asked.said;
+    let named = Memo::new(move |_| {
+        // While it is written the names in the text are enough.
+        said.with(|said| if said.is_over() { crate::markup::pages(&said.answer()) } else { Vec::new() })
+    });
+    Stack::vertical()
+        .children(move || {
+            let rows = named.get().into_iter().take(12).map(|(name, page)| {
+                let follow = room.on_page();
+                let quoted = page.words.clone().unwrap_or_default();
+                let go = move || {
+                    if let Some(follow) = &follow {
+                        follow(&page);
+                    }
+                };
+                page_row(icon::BOOK_OPEN, format!("Open {name}"), name, quoted, go)
+            });
+            rows.collect::<Vec<_>>()
+        })
+        .style(move |s| {
+            let s = s.width_full().min_width(0.0).padding_horiz(room.inset()).gap(1.0).items_start();
+            s.apply_if(named.with(Vec::is_empty), |s| s.hide())
+        })
+}
+
+fn cited_row(shell: &Rc<Shell>, title: String, url: String) -> AnyView {
     let (shell, place) = (shell.clone(), host(&url));
-    let label = format!("Open {title}, {place}");
+    page_row(icon::LINK, format!("Open {title}, {place}"), title, place.to_owned(), move || open_address(&shell, &url))
+}
+
+fn page_row(svg: &'static str, label: String, title: String, place: String, go: impl Fn() + 'static) -> AnyView {
     press_button()
         .children((
-            icon(icon::LINK, 13.0, theme::reply_faint),
-            Label::new(title).style(|s| s.color(theme::accent_text()).min_width(0.0).text_ellipsis()),
-            Label::new(place).style(|s| s.color(theme::reply_faint()).font_size(12.0).flex_shrink(0.0)),
+            icon(svg, 13.0, theme::reply_faint),
+            Label::new(title)
+                .style(|s| s.color(theme::accent_text()).flex_shrink(0.0).max_width(60.0.pct()).text_ellipsis()),
+            Label::new(place).style(|s| s.color(theme::reply_faint()).font_size(12.0).min_width(0.0).text_ellipsis()),
         ))
-        .on_click(move |_| open_address(&shell, &url))
+        .on_click(move |_| go())
         .accessible_label(label)
         .style(|s| {
             s.max_width_full()
@@ -590,6 +621,7 @@ fn cited_row(shell: &Rc<Shell>, title: String, url: String) -> impl IntoView + u
                 .hover(|s| s.background(theme::reply_hover()))
                 .focus_ring()
         })
+        .into_any()
 }
 
 fn sources(shell: &Rc<Shell>, said: &Value) -> Option<AnyView> {
@@ -681,7 +713,7 @@ fn facts(
         fact("Model", format!("{name}{effort}"));
         fact("Paid by", if settings.auth == "chatgpt" { "ChatGPT plan" } else { "API key" }.into());
         let mut limits = Vec::new();
-        limits.extend(settings.limits.requests.map(|count| format!("{count} requests")));
+        limits.extend(settings.limits.requests.map(Count::said));
         limits.extend(settings.limits.seconds.map(|seconds| format!("{} min", seconds.div_ceil(60))));
         limits.extend(settings.limits.dollars.as_ref().map(|dollars| format!("${dollars}")));
         fact("Limits", limits.join(", "));

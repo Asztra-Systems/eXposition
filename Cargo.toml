@@ -26,6 +26,9 @@ floem_mcp = { git = "https://github.com/lapce/floem", rev = "6ef53e458ca0b6ed0a6
 
 flate2 = "1"
 hayro = "0.9"
+# Floem has it as well. Here it reads a picture that was copied.
+clipboard-win = "5.5"
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 interprocess = "2.4"
 png = "0.18"
 regex = "1"

@@ -299,7 +299,7 @@ fn a_held_enter_goes_no_further_than_the_list_that_it_chose_in() {
 fn a_held_enter_that_moves_a_file_does_not_open_it() {
     for code in ENTERS {
         let mut desk = book();
-        desk.test.shell.find_file(Purpose::MoveTo(desk.at(NOTES)));
+        desk.test.shell.find_file(Purpose::MoveTo([desk.at(NOTES)].into()));
         desk.until("the folders are read", |desk| desk.found() > 0);
         desk.test.type_in("open");
         desk.hold_down(NamedKey::Enter, code);

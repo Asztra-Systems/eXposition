@@ -30,6 +30,8 @@ const LISTED: u64 = 100;
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 pub struct Kept {
+    /// When it was made, in milliseconds.
+    pub created: u64,
     pub item: String,
     pub name: String,
     pub bytes: u64,
@@ -157,8 +159,9 @@ impl Assistant {
         let thread = Thread::new(self.scope, project, is_public, Some(listed.id.clone()), choices);
         thread.title.set(listed.title.clone());
         self.threads.update(|all| all.push(thread.clone()));
+        thread.is_unread.set(true);
         self.show(&thread);
-        self.load(&thread, None);
+        self.come_into_view(&thread);
     }
 
     /// Whether a conversation was begun to look something up in public.
@@ -265,6 +268,9 @@ impl Assistant {
         let mut now = Exchange::sent(prompt.to_owned(), conversation);
         now.run = run.to_owned();
         let asked = Asked::new(self.scope, thread.provider, question, quote, now);
+        if let Some(seat) = self.works.borrow().get(&(thread.provider, run.to_owned())) {
+            asked.seat.set(*seat);
+        }
         if let Some(turn) = &turn {
             asked.command.replace(turn.command.clone());
         }
@@ -392,9 +398,9 @@ impl Assistant {
         listed.set(Rc::new(left));
         let is_it =
             |one: &Rc<Thread>| one.provider == provider && one.conversation.get_untracked().as_deref() == Some(id);
-        let was_shown = is_it(&self.thread());
-        if was_shown {
-            self.begin(true, false);
+        let gone = self.threads.with_untracked(|all| all.iter().find(|one| is_it(one)).cloned());
+        if let Some(gone) = gone {
+            self.put_away(gone.number);
         }
         self.threads.update(|all| all.retain(|one| !is_it(one)));
         let Some(shell) = self.shell() else { return };
@@ -412,7 +418,7 @@ impl Assistant {
 
     pub fn look_at_usage(self: &Rc<Self>, asked: &Rc<Asked>) {
         let usage = asked.usage;
-        self.engines.ask(asked.provider, "usage", json!({ "run": asked.run() }), move |answer| {
+        self.engines.ask(asked.lane(), "usage", json!({ "run": asked.run() }), move |answer| {
             if let Ok(said) = answer {
                 usage.set(Some(said));
             }
@@ -431,7 +437,7 @@ impl Assistant {
 
     pub fn look_at_helpers(self: &Rc<Self>, asked: &Rc<Asked>) {
         let helpers = asked.helpers;
-        self.engines.ask(asked.provider, "helpers", json!({ "run": asked.run() }), move |answer| {
+        self.engines.ask(asked.lane(), "helpers", json!({ "run": asked.run() }), move |answer| {
             if let Ok(said) = answer {
                 helpers.set(Some(said));
             }
@@ -558,7 +564,7 @@ impl Assistant {
     /// Show what was worked out before a question was cut short. That is no answer.
     pub fn look_at_provisional(self: &Rc<Self>, asked: &Rc<Asked>) {
         let (this, one) = (Rc::downgrade(self), asked.clone());
-        self.engines.ask(asked.provider, "provisional", json!({ "run": asked.run() }), move |answer| {
+        self.engines.ask(asked.lane(), "provisional", json!({ "run": asked.run() }), move |answer| {
             let Some(assistant) = this.upgrade() else { return };
             match answer {
                 Ok(said) => one.provisional.set(said["text"].as_str().map(str::to_owned)),

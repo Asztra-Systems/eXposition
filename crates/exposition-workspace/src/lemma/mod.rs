@@ -8,11 +8,13 @@
 //! [`receipts`] keep what became of every change, so that none happens twice and
 //! none is forgotten.
 
+pub mod attached;
 pub mod brought;
 pub mod bundle;
 pub mod context;
 pub mod desk;
 pub mod kept;
+pub mod papers;
 pub mod receipts;
 pub mod said;
 
@@ -54,6 +56,30 @@ impl Provider {
             Self::OpenAi => "OpenAI",
             Self::Anthropic => "Anthropic",
         }
+    }
+}
+
+/// One process of Lemma. A provider has several while several conversations are answered at
+/// once, since one process works on one question at a time. They share everything that is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Lane {
+    pub provider: Provider,
+    /// The first one is always there, the others for as long as they are needed.
+    pub seat: u8,
+}
+
+/// So many processes of one provider can be there.
+pub const SEATS: u8 = 3;
+
+impl Lane {
+    pub fn all() -> impl Iterator<Item = Self> {
+        Provider::ALL.into_iter().flat_map(|provider| (0..SEATS).map(move |seat| Self { provider, seat }))
+    }
+}
+
+impl From<Provider> for Lane {
+    fn from(provider: Provider) -> Self {
+        Self { provider, seat: 0 }
     }
 }
 
@@ -106,6 +132,10 @@ pub const WANTED: &[&str] = &[
     "builds",
     "artifacts",
     "lean",
+    "unlimited_requests",
+    "papers",
+    "page_images",
+    "acquisition",
 ];
 
 /// One line of the protocol, without its end. It can hold a key, so nothing ever

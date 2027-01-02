@@ -52,6 +52,7 @@ use self::peek::Peek;
 pub use self::peek::{Place as Sight, piece};
 pub use self::placement::{Fit, Layout, Spot};
 use self::placement::{MARGIN, Placement};
+use self::text::Phrase;
 pub use self::view::{full_view, view};
 pub use self::views::{Views, is_same};
 use crate::glow::Glow;
@@ -212,6 +213,15 @@ struct Pressed {
     at: Point,
 }
 
+/// A page, the words on it, and who hears whether they are there.
+struct Promise {
+    page: usize,
+    words: Option<String>,
+    /// The version that is shown and is no longer the file. It waits for the next one.
+    outdated: Option<String>,
+    told: Rc<dyn Fn(bool)>,
+}
+
 pub struct Reader {
     pub scope: Scope,
     desk: Desk,
@@ -243,7 +253,7 @@ pub struct Reader {
     /// What is marked, in a paper that is not one's own.
     marks: OnceCell<Rc<Marks>>,
 
-    selection: RwSignal<Option<PageSpan>>,
+    pub(crate) selection: RwSignal<Option<PageSpan>>,
     glow: Glow<PageSpan>,
     /// The place of a followed link, until its page can be read.
     target: Cell<Option<Target>>,
@@ -277,6 +287,8 @@ pub struct Reader {
     start: Cell<Option<Place>>,
     /// Where to go on once this version is shown.
     resume: RefCell<Option<(String, Place)>>,
+    /// The page and the words that an answer named, until they can be shown.
+    promised: RefCell<Option<Promise>>,
 }
 
 impl Reader {
@@ -347,6 +359,7 @@ impl Reader {
             saving: Cell::new(0),
             start: Cell::new(None),
             resume: RefCell::default(),
+            promised: RefCell::default(),
         });
         let this = Rc::downgrade(&reader);
         scope.create_effect(move |_| {
@@ -381,6 +394,14 @@ impl Reader {
             this.find.is_open.track();
             this.desk.stage.track();
             Effect::untrack(|| this.close_peek());
+        });
+        let this = Rc::downgrade(&reader);
+        scope.create_effect(move |_| {
+            placement.track();
+            shown.track();
+            if let Some(this) = this.upgrade() {
+                Effect::untrack(|| this.keep_promise());
+            }
         });
         reader
     }
@@ -939,6 +960,17 @@ impl Reader {
     }
 
     /// Go to the top of a page. The first one is 0.
+    /// The page that is being read, and whether anything on the pages is pointed at.
+    #[cfg(test)]
+    pub fn page_shown(&self) -> usize {
+        self.page.get()
+    }
+
+    #[cfg(test)]
+    pub fn is_pointing(&self) -> bool {
+        !self.glow.marks().is_empty()
+    }
+
     pub fn go_to_page(self: &Rc<Self>, page: usize) {
         self.follow(Target { page, x: None, y: None });
     }
@@ -978,6 +1010,55 @@ impl Reader {
             self.arrive(to, page);
         }
         self.point_out(vec![span]);
+    }
+
+    /// Go to a page and to the words on it, as soon as the pages are there. `told` hears
+    /// whether the words are on it. What was promised before counts no more.
+    /// If the file has these bytes by now, no other version of it is looked at.
+    pub fn promise(
+        self: &Rc<Self>,
+        page: usize,
+        words: Option<String>,
+        now: Option<&str>,
+        told: impl Fn(bool) + 'static,
+    ) {
+        let shown = self.shown.with_untracked(|shown| Some(shown.as_ref()?.document.fingerprint.clone()));
+        let outdated = shown.filter(|shown| now.is_some_and(|now| now != shown));
+        self.promised.replace(Some(Promise { page, words, outdated, told: Rc::new(told) }));
+        self.keep_promise();
+    }
+
+    fn keep_promise(self: &Rc<Self>) {
+        if self.promised.borrow().is_none() {
+            return;
+        }
+        // A tab that was just opened gets its size and its pages later, and asks again then.
+        let this = Rc::downgrade(self);
+        Timer::next_frame(move || {
+            let Some(this) = this.upgrade() else { return };
+            let is_ready = this.placement.with_untracked(|one| !one.pane().is_zero_area() && !one.pages.is_empty());
+            let Some(shown) = this.shown.get_untracked().filter(|_| is_ready) else { return };
+            let document = shown.document.clone();
+            let is_outdated = |one: &Promise| one.outdated.as_ref() == Some(&document.fingerprint);
+            if this.promised.borrow().as_ref().is_some_and(is_outdated) {
+                return;
+            }
+            let Some(Promise { page, words, told, .. }) = this.promised.take() else { return };
+            if page >= document.sizes.len() {
+                return told(false);
+            }
+            let phrase = words.as_deref().and_then(Phrase::of);
+            let place = phrase.as_ref().and_then(|phrase| document.load(page).find(phrase).into_iter().next());
+            let is_there = phrase.is_none() || place.is_some();
+            match place {
+                Some(slots) => {
+                    let at = |slot| PagePoint { page, slot };
+                    this.reveal_passage(PageSpan { start: at(slots.start), end: at(slots.end) });
+                }
+                None => this.go_to_page(page),
+            }
+            told(is_there);
+        });
     }
 
     /// Where the view has to be to show a passage, unless it does.

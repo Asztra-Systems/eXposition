@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use exposition_workspace::fence;
 use exposition_workspace::lemma::receipts::fresh;
-use exposition_workspace::lemma::{Engine, Gone, Line, Provider};
+use exposition_workspace::lemma::{Engine, Gone, Lane, Line, Provider};
 use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::State;
 use exposition_workspace::wire::{Receiver, Sender, ToDesktop, ToRuntime};
@@ -24,6 +25,8 @@ use crate::engine::{self, Running, Talk};
 
 /// How long a runtime stays with no window and nothing to do.
 const LINGER: Duration = Duration::from_secs(60);
+/// How long a process beside the first one stays with nothing to do.
+const REST: Duration = Duration::from_secs(if fence::IS_ON { 3 } else { 90 });
 /// The longest that an orderly end can take.
 const LAST_MOMENTS: Duration = Duration::from_secs(80);
 
@@ -38,8 +41,10 @@ pub struct Runtime {
 
 struct Now {
     arrivals: u64,
+    /// Counts the processes of Lemma.
+    begun: u64,
     windows: Vec<Window>,
-    engines: BTreeMap<Provider, Slot>,
+    engines: BTreeMap<Lane, Slot>,
     /// The paper worked on last.
     paper: Option<PathBuf>,
     quitting: bool,
@@ -51,7 +56,7 @@ struct Window {
     to: Arc<Sender>,
 }
 
-/// The Lemma of one provider.
+/// One process of Lemma.
 struct Slot {
     stands: Engine,
     /// Another one for each process. What an earlier one still says is not heard.
@@ -68,8 +73,12 @@ struct Slot {
     runs: HashMap<String, u64>,
     /// What it is working on.
     active: HashSet<String>,
+    /// The questions that wait for a yes or no. Only this process can go on with some of them.
+    waits: HashSet<String>,
     /// What it wants to know and was not told yet. That is one thing at a time.
     asked: Option<Line>,
+    /// When it last had something to do.
+    used: Instant,
 }
 
 struct Command {
@@ -124,7 +133,9 @@ impl Slot {
             chores: HashMap::new(),
             runs: HashMap::new(),
             active: HashSet::new(),
+            waits: HashSet::new(),
             asked: None,
+            used: Instant::now(),
         }
     }
 
@@ -150,6 +161,7 @@ impl Slot {
         self.chores.clear();
         self.runs.clear();
         self.active.clear();
+        self.waits.clear();
     }
 }
 
@@ -165,13 +177,21 @@ impl Now {
         self.windows.iter().find(|window| window.number == number).map(|window| &window.to)
     }
 
-    fn set(&mut self, provider: Provider, engine: Engine) {
-        self.tell_all(&ToDesktop::Engine { provider, engine: engine.clone() });
-        self.slot(provider).stands = engine;
+    fn set(&mut self, lane: Lane, engine: Engine) {
+        self.tell_all(&ToDesktop::Engine { lane, engine: engine.clone() });
+        self.slot(lane).stands = engine;
     }
 
-    fn slot(&mut self, provider: Provider) -> &mut Slot {
-        self.engines.entry(provider).or_insert_with(Slot::new)
+    /// The number of another process that begins here.
+    fn begin(&mut self, lane: Lane) -> u64 {
+        self.begun += 1;
+        let number = self.begun;
+        self.slot(lane).number = number;
+        number
+    }
+
+    fn slot(&mut self, lane: Lane) -> &mut Slot {
+        self.engines.entry(lane).or_insert_with(Slot::new)
     }
 
     fn is_idle(&self) -> bool {
@@ -186,6 +206,7 @@ impl Runtime {
             state,
             now: Mutex::new(Now {
                 arrivals: 0,
+                begun: 0,
                 windows: Vec::new(),
                 engines: BTreeMap::new(),
                 paper: None,
@@ -236,8 +257,8 @@ impl Runtime {
         while let Some(message) = from.receive() {
             match (message, number) {
                 (ToRuntime::Here { paper }, _) => number = Some(self.arrived(number, paper, &to)),
-                (ToRuntime::Start { provider, with_plan }, Some(_)) => self.start(provider, with_plan),
-                (ToRuntime::Say { provider, line }, Some(window)) => self.pass_on(window, provider, line),
+                (ToRuntime::Start { lane, with_plan }, Some(_)) => self.start(lane, with_plan),
+                (ToRuntime::Say { lane, line }, Some(window)) => self.pass_on(window, lane, line),
                 (ToRuntime::Leave, _) => break,
                 (ToRuntime::Quit, _) => self.quit(),
                 // Who has not said that they are there is not listened to.
@@ -258,8 +279,14 @@ impl Runtime {
             now.windows.push(Window { number, to: to.clone() });
             number
         });
-        let engines = now.engines.iter().map(|(provider, slot)| (*provider, slot.stands.clone())).collect();
+        let engines = now.engines.iter().map(|(lane, slot)| (*lane, slot.stands.clone())).collect();
         let _ = to.send(&ToDesktop::Here { process: std::process::id(), engines });
+        for (lane, slot) in &now.engines {
+            for run in &slot.active {
+                let line = Line::new(json!({ "v": 1, "event": "works", "run": run }).to_string());
+                let _ = to.send(&ToDesktop::Said { lane: *lane, line });
+            }
+        }
         if now.windows.len() == 1 && known.is_none() {
             now.engines.values().for_each(|slot| slot.tell(json!({ "op": "presence", "present": true })));
         }
@@ -274,7 +301,7 @@ impl Runtime {
         let mut now = self.now();
         now.windows.retain(|window| window.number != number);
         let is_last = now.windows.is_empty();
-        for (provider, slot) in &mut now.engines {
+        for (lane, slot) in &mut now.engines {
             let was_theirs: Vec<String> =
                 slot.runs.iter().filter(|(_, window)| **window == number).map(|(run, _)| run.clone()).collect();
             was_theirs.iter().for_each(|run| _ = slot.runs.remove(run));
@@ -284,26 +311,26 @@ impl Runtime {
             // Lemma waits for an answer that this window cannot give any more.
             let is_theirs = |line: &Line| heading(line).is_some_and(|heading| was_theirs.contains(&heading.run.into()));
             if slot.asked.as_ref().is_some_and(is_theirs) {
-                waiting.extend(slot.asked.take().map(|line| (*provider, slot.number, line)));
+                waiting.extend(slot.asked.take().map(|line| (*lane, slot.number, line)));
             }
         }
         now.alone_since = Instant::now();
         drop(now);
         trace("window left", "");
-        for (provider, session, line) in waiting {
-            self.answer_alone(provider, session, line);
+        for (lane, session, line) in waiting {
+            self.answer_alone(lane, session, line);
         }
         self.notify();
     }
 
     // Lemma
 
-    fn start(self: &Arc<Self>, provider: Provider, with_plan: bool) {
+    fn start(self: &Arc<Self>, lane: Lane, with_plan: bool) {
         let mut now = self.now();
         if now.quitting {
             return;
         }
-        let slot = now.slot(provider);
+        let slot = now.slot(lane);
         let was_with_plan = std::mem::replace(&mut slot.with_plan, with_plan);
         match &slot.stands {
             Engine::Starting => return,
@@ -313,38 +340,36 @@ impl Runtime {
                     // It counts from now on, whatever is going on.
                     slot.tell(json!({ "op": "disable_chatgpt" }));
                 }
-                now.tell_all(&ToDesktop::Engine { provider, engine });
+                now.tell_all(&ToDesktop::Engine { lane, engine });
                 drop(now);
-                return self.start_again(provider);
+                return self.start_again(lane);
             }
             Engine::Away | Engine::Gone(_) => {}
         }
-        slot.number += 1;
-        let number = slot.number;
-        now.set(provider, Engine::Starting);
+        let number = now.begin(lane);
+        now.set(lane, Engine::Starting);
         drop(now);
         self.notify();
         let runtime = self.clone();
-        thread::spawn(move || runtime.attend(provider, number, with_plan));
+        thread::spawn(move || runtime.attend(lane, number, with_plan));
     }
 
     /// If what may pay was changed, begin again as soon as nothing is under way. Every
     /// question that waits is saved.
-    fn start_again(self: &Arc<Self>, provider: Provider) {
+    fn start_again(self: &Arc<Self>, lane: Lane) {
         let mut now = self.now();
-        let slot = now.slot(provider);
+        let slot = now.slot(lane);
         let Engine::Ready(ready) = &slot.stands else { return };
         let can_have = ready.variant == exposition_workspace::lemma::bundle::Variant::Full;
-        let wanted = slot.with_plan && can_have && provider == Provider::OpenAi;
+        let wanted = slot.with_plan && can_have && lane.provider == Provider::OpenAi;
         if ready.with_plan == wanted || !slot.is_idle() {
             return;
         }
         let with_plan = slot.with_plan;
-        slot.number += 1;
-        let number = slot.number;
         let running = slot.running.take();
         slot.forget();
-        now.set(provider, Engine::Starting);
+        let number = now.begin(lane);
+        now.set(lane, Engine::Starting);
         drop(now);
         let runtime = self.clone();
         thread::spawn(move || {
@@ -352,20 +377,20 @@ impl Runtime {
             if let Some(running) = running {
                 running.end();
             }
-            runtime.attend(provider, number, with_plan);
+            runtime.attend(lane, number, with_plan);
         });
     }
 
     /// Start it and listen to it until it ends.
-    fn attend(self: &Arc<Self>, provider: Provider, number: u64, with_plan: bool) {
+    fn attend(self: &Arc<Self>, lane: Lane, number: u64, with_plan: bool) {
         let session = u64::from(std::process::id()) << 20 | number;
-        let started = engine::start(&self.state, session, provider, with_plan);
+        let started = engine::start(&self.state, session, lane.provider, with_plan);
         let mut now = self.now();
         let (running, ready, lines) = match started {
             Ok(started) => started,
             Err(why) => {
-                if now.slot(provider).number == number {
-                    now.set(provider, Engine::Gone(why));
+                if now.slot(lane).number == number {
+                    now.set(lane, Engine::Gone(why));
                 }
                 drop(now);
                 return self.notify();
@@ -374,36 +399,77 @@ impl Runtime {
         if now.quitting {
             drop(now);
             running.end();
-            self.now().set(provider, Engine::Gone(Gone::Closed));
+            self.now().set(lane, Engine::Gone(Gone::Closed));
             return self.notify();
         }
         let is_attended = !now.windows.is_empty();
-        let slot = now.slot(provider);
+        let slot = now.slot(lane);
         (slot.to, slot.running) = (Some(running.talk()), Some(running));
         if !is_attended {
             slot.tell(json!({ "op": "presence", "present": false }));
         }
-        now.set(provider, Engine::Ready(ready));
+        now.set(lane, Engine::Ready(ready));
         drop(now);
         self.notify();
         // It can have been changed while it started.
-        self.start_again(provider);
+        self.start_again(lane);
+        self.let_rest(lane, number);
         for line in lines {
-            self.hear(provider, number, line);
+            self.hear(lane, number, line);
         }
         let mut now = self.now();
-        if now.slot(provider).number == number {
+        if now.slot(lane).number == number {
             let why = if now.quitting { Gone::Closed } else { Gone::Ended };
-            now.slot(provider).forget();
-            now.set(provider, Engine::Gone(why));
+            now.slot(lane).forget();
+            now.set(lane, Engine::Gone(why));
             now.alone_since = Instant::now();
         }
         drop(now);
         self.notify();
     }
 
+    /// End a process beside the first one once it had nothing to do for a while. What it has
+    /// answered is saved, and the next question starts another one.
+    fn let_rest(self: &Arc<Self>, lane: Lane, number: u64) {
+        if lane.seat == 0 {
+            return;
+        }
+        let runtime = self.clone();
+        thread::spawn(move || {
+            let mut left = REST;
+            loop {
+                thread::sleep(left);
+                let mut now = runtime.now();
+                let slot = now.slot(lane);
+                if slot.number != number || !slot.is_idle() {
+                    return;
+                }
+                if !slot.waits.is_empty() {
+                    left = REST;
+                    continue;
+                }
+                left = REST.saturating_sub(slot.used.elapsed());
+                if !left.is_zero() || !slot.commands.is_empty() {
+                    left = left.max(Duration::from_secs(1));
+                    continue;
+                }
+                let running = slot.running.take();
+                slot.forget();
+                // What it still says is not heard.
+                now.begin(lane);
+                now.set(lane, Engine::Away);
+                drop(now);
+                trace("engine rests", "");
+                if let Some(running) = running {
+                    running.end();
+                }
+                return runtime.notify();
+            }
+        });
+    }
+
     /// Something that a window says to it.
-    fn pass_on(&self, window: u64, provider: Provider, line: Line) {
+    fn pass_on(&self, window: u64, lane: Lane, line: Line) {
         let Some(said) = heading(&line) else { return };
         let (op, id, run) = (said.op.into_owned(), said.id.into_owned(), said.run.into_owned());
         let operation = said.operation.into_owned();
@@ -411,9 +477,9 @@ impl Runtime {
         let others: Vec<u64> = now.windows.iter().map(|one| one.number).filter(|one| *one != window).collect();
         let refuse = |code: &str| {
             let error = json!({ "v": 1, "event": "error", "id": id, "code": code, "retryable": true });
-            ToDesktop::Said { provider, line: Line::new(error.to_string()) }
+            ToDesktop::Said { lane, line: Line::new(error.to_string()) }
         };
-        let slot = now.slot(provider);
+        let slot = now.slot(lane);
         let claims =
             matches!(op.as_str(), "start" | "queue" | "review" | "attach" | "resume" | "steer" | "approve" | "reject");
         let answer = match op.as_str() {
@@ -435,16 +501,17 @@ impl Runtime {
             let is_it = |asked: &Line| heading(asked).is_some_and(|asked| asked.operation == operation);
             slot.asked.take_if(|asked| is_it(asked));
         }
+        slot.used = Instant::now();
         slot.commands.insert(id, Command { window, claims });
         slot.say(line);
         trace("said", &op);
     }
 
     /// Something that it says.
-    fn hear(self: &Arc<Self>, provider: Provider, number: u64, line: Line) {
+    fn hear(self: &Arc<Self>, lane: Lane, number: u64, line: Line) {
         let Some(said) = heading(&line) else { return };
         let mut now = self.now();
-        let slot = now.slot(provider);
+        let slot = now.slot(lane);
         if slot.number != number {
             return;
         }
@@ -476,6 +543,11 @@ impl Runtime {
             "paused" | "finished" | "held" => _ = slot.active.remove(run),
             _ => {}
         }
+        match event {
+            "approval_required" => _ = slot.waits.insert(run.to_owned()),
+            "accepted" | "resumed" | "finished" | "held" => _ = slot.waits.remove(run),
+            _ => {}
+        }
         // An answer to this process itself is for nobody else.
         let is_own = !said.id.is_empty() && command.is_none();
         let owner = slot.runs.get(run).copied();
@@ -493,15 +565,15 @@ impl Runtime {
         let is_idle = !was_idle && slot.is_idle();
         let is_free = was_at_one && slot.active.is_empty();
         drop(said);
-        let message = ToDesktop::Said { provider, line };
+        let message = ToDesktop::Said { lane, line };
         match to.map(|to| now.window(to)) {
             _ if is_own => {}
             Some(Some(window)) => _ = window.send(&message),
             _ if asks => {
                 let ToDesktop::Said { line, .. } = message else { return };
-                now.slot(provider).asked = None;
+                now.slot(lane).asked = None;
                 drop(now);
-                return self.answer_alone(provider, number, line);
+                return self.answer_alone(lane, number, line);
             }
             // Whoever knows the question can show how it goes on.
             _ => now.tell_all(&message),
@@ -509,24 +581,25 @@ impl Runtime {
         if is_free {
             // Only one question is worked on at a time, and another window can wait.
             let line = Line::new(json!({ "v": 1, "event": "free" }).to_string());
-            now.tell_all(&ToDesktop::Said { provider, line });
+            now.tell_all(&ToDesktop::Said { lane, line });
         }
         if is_idle {
             now.alone_since = Instant::now();
         }
         drop(now);
         if is_idle {
-            self.start_again(provider);
+            self.let_rest(lane, number);
+            self.start_again(lane);
             self.notify();
         }
     }
 
     /// Answer for a window that is not there.
-    fn answer_alone(&self, provider: Provider, number: u64, line: Line) {
-        let answer = self.alone.lock().unwrap_or_else(PoisonError::into_inner).answer(provider, &line);
+    fn answer_alone(&self, lane: Lane, number: u64, line: Line) {
+        let answer = self.alone.lock().unwrap_or_else(PoisonError::into_inner).answer(lane.provider, &line);
         let Some(answer) = answer else { return };
         let mut now = self.now();
-        let slot = now.slot(provider);
+        let slot = now.slot(lane);
         if slot.number == number {
             slot.say(Line::new(answer));
         }
@@ -542,16 +615,16 @@ impl Runtime {
         }
         trace("quit", "");
         now.quitting = true;
-        let running: Vec<(Provider, Running)> =
-            now.engines.iter_mut().filter_map(|(provider, slot)| Some((*provider, slot.running.take()?))).collect();
+        let running: Vec<(Lane, Running)> =
+            now.engines.iter_mut().filter_map(|(lane, slot)| Some((*lane, slot.running.take()?))).collect();
         drop(now);
-        for (provider, running) in running {
+        for (lane, running) in running {
             let runtime = self.clone();
             thread::spawn(move || {
                 running.end();
                 let mut now = runtime.now();
-                now.slot(provider).forget();
-                now.set(provider, Engine::Gone(Gone::Closed));
+                now.slot(lane).forget();
+                now.set(lane, Engine::Gone(Gone::Closed));
                 drop(now);
                 runtime.notify();
             });

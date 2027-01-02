@@ -11,7 +11,10 @@ pub mod asking;
 pub mod bringing;
 pub mod choices;
 pub mod engines;
+mod keeping;
 pub mod making;
+pub mod materials;
+pub mod pages;
 pub mod records;
 pub mod service;
 pub mod subject;
@@ -19,22 +22,24 @@ pub mod thread;
 pub mod undoing;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
 use exposition_workspace::lemma::desk::Desk;
+use exposition_workspace::lemma::papers::Papers;
 use exposition_workspace::lemma::receipts::namespace;
 use exposition_workspace::lemma::said::{Deed, Exchange, Part, Stands, Took};
-use exposition_workspace::lemma::{Engine, Gone, Provider};
+use exposition_workspace::lemma::{Engine, Gone, Lane, Provider, SEATS};
 use exposition_workspace::rehearsal::trace;
 use exposition_workspace::state::State;
 use exposition_workspace::wire::ToDesktop;
 use floem::prelude::*;
 use floem::reactive::Trigger;
 use serde_json::{Value, json};
+use xvc_core::{Dock, Target};
 
 use crate::link::{Link, News};
 use crate::preferences::Preferences;
@@ -155,16 +160,27 @@ pub struct Assistant {
     /// Those that are open in this window.
     pub threads: RwSignal<Vec<Rc<Thread>>>,
     pub current: RwSignal<Rc<Thread>>,
+    /// Where those are that are in view. The tab of each has its number.
+    pub dock: Dock,
+    /// The keys of all conversations that this window has had, and what it wrote down last.
+    met: RefCell<HashSet<String>>,
+    last_note: RefCell<String>,
+    /// A project was shown, or none.
+    is_following: Cell<bool>,
     /// The project whose conversations are shown.
     pub project: RwSignal<Option<Scoped>>,
     /// Counts what changes about trust, which is kept elsewhere.
     pub trust: Trigger,
     desks: RefCell<HashMap<String, Desk>>,
+    /// What was read of the papers so far.
+    pub papers: Arc<Papers>,
     flying: RefCell<Vec<Flight>>,
     /// So many requests have come.
     flown: Cell<u64>,
     /// Events of questions whose names nobody has said yet.
-    strays: RefCell<Vec<(Provider, Value)>>,
+    strays: RefCell<Vec<(Lane, Value)>>,
+    /// Who works on what was begun without this window.
+    works: RefCell<HashMap<(Provider, String), u8>>,
     /// How many questions wait for a name.
     unnamed: Cell<usize>,
     unshown: RefCell<Vec<Rc<Asked>>>,
@@ -190,6 +206,9 @@ impl Assistant {
             has_more: scope.create_rw_signal(false),
         };
         let first = Thread::new(scope, None, false, None, choices.clone());
+        let dock = Dock::new(scope, crate::talks::RULES);
+        let only = dock.layout.with_untracked(|layout| layout.in_use().key);
+        dock.add(first.number, Target::In(only, 0), true);
         let assistant = Rc::new_cyclic(|this: &Weak<Self>| {
             let hear = this.clone();
             let link = Link::new(state.clone(), scope, move |news| {
@@ -207,12 +226,18 @@ impl Assistant {
                 choices: scope.create_rw_signal(choices),
                 threads: scope.create_rw_signal(vec![first.clone()]),
                 current: scope.create_rw_signal(first),
+                dock,
+                met: RefCell::default(),
+                last_note: RefCell::default(),
+                is_following: Cell::default(),
                 project: scope.create_rw_signal(None),
                 trust: scope.create_trigger(),
                 desks: RefCell::default(),
+                papers: Arc::default(),
                 flying: RefCell::default(),
                 flown: Cell::new(0),
                 strays: RefCell::default(),
+                works: RefCell::default(),
                 unnamed: Cell::default(),
                 unshown: RefCell::default(),
                 is_painting: Cell::default(),
@@ -226,8 +251,8 @@ impl Assistant {
         scope.create_effect(move |before: Option<Choices>| {
             let Some(assistant) = this.upgrade() else { return Choices::default() };
             let now = assistant.choices.get();
-            if before.is_some_and(|before| before != now) {
-                Effect::untrack(|| assistant.chosen(&now));
+            if let Some(before) = before.filter(|before| *before != now) {
+                Effect::untrack(|| assistant.chosen(&before, &now));
             }
             now
         });
@@ -235,8 +260,9 @@ impl Assistant {
     }
 
     /// Get to know the window, and hear of a runtime that is there already.
-    pub fn join(&self, shell: &Rc<Shell>) {
+    pub fn join(self: &Rc<Self>, shell: &Rc<Shell>) {
         self.shell.replace(Rc::downgrade(shell));
+        self.keep_up();
         self.engines.link.connect(false);
     }
 
@@ -248,21 +274,33 @@ impl Assistant {
         self.known.iter().find(|known| known.provider == provider).expect("there is one for each")
     }
 
-    /// The conversation that is shown.
+    /// The conversation that is used, which is the one that gets what is selected.
     pub fn thread(&self) -> Rc<Thread> {
         self.current.get_untracked()
     }
 
-    /// Keep what was chosen, and have conversations that have not begun go by it.
-    fn chosen(self: &Rc<Self>, now: &Choices) {
+    /// Keep what was chosen, and have conversations that have not begun go by it. Those that have keep what they can
+    /// choose for themselves, and take over the rest from their next question on.
+    fn chosen(self: &Rc<Self>, before: &Choices, now: &Choices) {
         self.preferences.set_lemma(now);
         self.engines.set_with_plan(now.with_plan);
         let new: Vec<Rc<Thread>> = self.threads.with_untracked(|all| {
             all.iter().filter(|one| Effect::untrack(|| one.is_new()) && !one.is_public).cloned().collect()
         });
+        for thread in self.threads.get_untracked() {
+            if !new.iter().any(|one| Rc::ptr_eq(one, &thread)) {
+                let choices = thread.choices.with_untracked(|one| one.after(before, now));
+                if thread.choices.with_untracked(|one| *one != choices) {
+                    thread.choices.set(choices);
+                }
+            }
+        }
         for thread in new {
             if thread.provider == now.provider {
-                thread.choices.set(now.clone());
+                let inputs = thread.choices.with_untracked(|one| one.programs.inputs.clone());
+                let mut choices = now.clone();
+                choices.programs.inputs = inputs;
+                thread.choices.set(choices);
                 continue;
             }
             // Another provider is another conversation. What was written goes along.
@@ -270,6 +308,12 @@ impl Assistant {
             next.set_draft(&thread.draft_text());
             next.attached.set(thread.attached.get_untracked());
             next.subject.set(thread.subject.get_untracked());
+            next.materials.set(thread.materials.get_untracked());
+            next.offered.replace(thread.offered.borrow().clone());
+            // Another Lemma has none of the copies for programs.
+            for one in next.materials.get_untracked() {
+                one.keep_from_programs();
+            }
             self.exchange(&thread, next);
         }
     }
@@ -279,6 +323,8 @@ impl Assistant {
             all.retain(|one| one.number != old.number);
             all.push(new.clone());
         });
+        new.home.replace(old.home.borrow().clone());
+        self.dock.swap(old.number, new.number);
         if self.thread().number == old.number {
             self.current.set(new);
         }
@@ -295,25 +341,11 @@ impl Assistant {
             return;
         }
         trace("project shown", scoped.as_ref().map_or("none", |one| &one.name));
+        if self.is_following.replace(true) {
+            self.keep();
+        }
         self.project.set(scoped.clone());
-        let known = self
-            .threads
-            .with_untracked(|all| all.iter().rev().find(|one| one.project == scoped && !one.is_public).cloned());
-        let thread = known.unwrap_or_else(|| {
-            let new = Thread::new(self.scope, scoped, false, None, self.choices.get_untracked());
-            self.threads.update(|all| all.push(new.clone()));
-            new
-        });
-        self.current.set(thread);
-        self.drop_empty();
-    }
-
-    /// Forget conversations in which nothing was written.
-    fn drop_empty(&self) {
-        let current = self.thread().number;
-        self.threads.update(|all| {
-            all.retain(|one| one.number == current || !Effect::untrack(|| one.is_new()) || one.has_draft());
-        });
+        self.arrange(scoped);
     }
 
     /// Begin another conversation: about the project, about none, or one in which
@@ -322,14 +354,8 @@ impl Assistant {
         let project = self.project.get_untracked().filter(|_| with_project && !is_public);
         let thread = Thread::new(self.scope, project, is_public, None, self.choices.get_untracked());
         self.threads.update(|all| all.push(thread.clone()));
-        self.current.set(thread.clone());
-        self.drop_empty();
+        self.show(&thread);
         thread
-    }
-
-    pub fn show(&self, thread: &Rc<Thread>) {
-        self.current.set(thread.clone());
-        self.drop_empty();
     }
 
     /// Whether Lemma works on anything that was asked here.
@@ -364,19 +390,19 @@ impl Assistant {
             News::Connected(_) | News::NotConnected(None) => {}
             News::NotConnected(Some(reason)) => self.unplugged(Some(&reason)),
             News::Message(ToDesktop::Here { engines, .. }) => {
-                for (provider, engine) in engines {
-                    let is_asked_for = self.engines.side(provider).engine.get_untracked() == Engine::Starting;
+                for (lane, engine) in engines {
+                    let is_asked_for = self.engines.side(lane).engine.get_untracked() == Engine::Starting;
                     if !(is_asked_for && engine == Engine::Away) {
-                        self.stood(provider, engine);
+                        self.stood(lane, engine);
                     }
                 }
             }
-            News::Message(ToDesktop::Engine { provider, engine }) => self.stood(provider, engine),
-            News::Message(ToDesktop::Said { provider, line }) => {
+            News::Message(ToDesktop::Engine { lane, engine }) => self.stood(lane, engine),
+            News::Message(ToDesktop::Said { lane, line }) => {
                 if let Ok(said) = serde_json::from_str::<Value>(line.text()) {
                     drop(line);
-                    if let Some(event) = self.engines.take(provider, said) {
-                        self.event(provider, event);
+                    if let Some(event) = self.engines.take(lane, said) {
+                        self.event(lane, event);
                     }
                 }
             }
@@ -394,34 +420,38 @@ impl Assistant {
 
     fn unplugged(self: &Rc<Self>, reason: Option<&str>) {
         self.engines.unplugged(reason);
-        for provider in Provider::ALL {
-            self.forget_reading(provider);
-            self.known(provider).accounts.set(None);
-            self.stopped(provider);
+        for lane in Lane::all() {
+            self.forget_reading(lane);
+            self.known(lane.provider).accounts.set(None);
+            self.stopped(lane);
         }
     }
 
-    fn stood(self: &Rc<Self>, provider: Provider, engine: Engine) {
+    fn stood(self: &Rc<Self>, lane: Lane, engine: Engine) {
         let gone = matches!(engine, Engine::Gone(_)).then(|| engine.clone());
         if gone.is_some() {
-            self.forget_reading(provider);
+            self.forget_reading(lane);
         }
-        if self.engines.stands(provider, engine) {
-            self.look_at_accounts(provider);
-            self.catch_up_all(provider);
-            self.look_for_work(provider);
+        if self.engines.stands(lane, engine) {
+            if lane.seat == 0 {
+                self.look_at_accounts(lane.provider);
+                self.look_for_work(lane.provider);
+            }
+            self.catch_up_all(lane);
         } else if let Some(Engine::Gone(gone)) = gone {
-            self.known(provider).accounts.set(None);
+            if lane.seat == 0 {
+                self.known(lane.provider).accounts.set(None);
+            }
             if gone == Gone::Ended {
-                self.stopped(provider);
+                self.stopped(lane);
             }
         }
     }
 
     /// Lemma is gone in the middle of something. The next process knows what became of
     /// that, and looking sends no request.
-    fn stopped(self: &Rc<Self>, provider: Provider) {
-        let open = self.open_questions(provider);
+    fn stopped(self: &Rc<Self>, lane: Lane) {
+        let open = self.open_in(lane);
         let was_active = open.iter().any(|one| one.now.borrow().is_active());
         for asked in &open {
             asked.now.borrow_mut().progress = None;
@@ -429,8 +459,13 @@ impl Assistant {
             asked.show();
         }
         if was_active && !self.is_quitting.get() {
-            self.catch_up_all(provider);
+            self.catch_up_all(lane);
         }
+    }
+
+    /// The questions that one process of Lemma has to do with.
+    fn open_in(&self, lane: Lane) -> Vec<Rc<Asked>> {
+        self.open_questions(lane.provider).into_iter().filter(|one| one.seat.get() == lane.seat).collect()
     }
 
     fn open_questions(&self, provider: Provider) -> Vec<Rc<Asked>> {
@@ -443,8 +478,8 @@ impl Assistant {
         })
     }
 
-    fn catch_up_all(self: &Rc<Self>, provider: Provider) {
-        for asked in self.open_questions(provider) {
+    fn catch_up_all(self: &Rc<Self>, lane: Lane) {
+        for asked in self.open_in(lane) {
             self.catch_up(&asked);
         }
     }
@@ -455,7 +490,7 @@ impl Assistant {
             return;
         }
         let (this, one) = (Rc::downgrade(self), asked.clone());
-        self.engines.ask(asked.provider, "status", json!({ "run": asked.run() }), move |answer| {
+        self.engines.ask(asked.lane(), "status", json!({ "run": asked.run() }), move |answer| {
             let Some(assistant) = this.upgrade() else { return };
             let Ok(run) = answer else {
                 one.is_catching_up.set(false);
@@ -463,7 +498,7 @@ impl Assistant {
             };
             if !run["background_until"].is_null() && !assistant.is_quitting.get() {
                 // Somebody is here again, so nothing has to go on without them any more.
-                assistant.engines.ask(one.provider, "revoke_background", json!({ "run": one.run() }), |_| {});
+                assistant.engines.ask(one.lane(), "revoke_background", json!({ "run": one.run() }), |_| {});
             }
             let behind = run["seq"].as_u64().is_some_and(|seq| seq > one.now.borrow().seq);
             if behind || run["state"] == "active" {
@@ -471,7 +506,7 @@ impl Assistant {
                 let fields = json!({ "run": one.run(), "after_seq": one.now.borrow().seq });
                 let this = one.clone();
                 let assistant_again = Rc::downgrade(&assistant);
-                assistant.engines.ask(one.provider, "attach", fields, move |_| {
+                assistant.engines.ask(one.lane(), "attach", fields, move |_| {
                     this.is_catching_up.set(false);
                     if let Some(assistant) = assistant_again.upgrade() {
                         assistant.look_at_changes(&this);
@@ -496,32 +531,40 @@ impl Assistant {
     }
 
     /// Something that is no answer to a command.
-    fn event(self: &Rc<Self>, provider: Provider, event: Value) {
+    fn event(self: &Rc<Self>, lane: Lane, event: Value) {
+        let provider = lane.provider;
         let word = event["event"].as_str().unwrap_or_default();
         let Some(run) = event["run"].as_str() else {
             if word == "progress" {
                 let mut said = Exchange::default();
                 said.take(&event);
-                self.engines.side(provider).progress.set(said.progress);
+                self.engines.side(lane).progress.set(said.progress);
             }
             if word == "free" {
                 self.send_what_waits(provider);
             }
             return;
         };
+        if word == "works" {
+            self.works.borrow_mut().insert((provider, run.to_owned()), lane.seat);
+            if let Some((_, asked)) = self.find(provider, run) {
+                asked.seat.set(lane.seat);
+            }
+            return;
+        }
         let is_request = matches!(word, "request" | "reconcile" | "withdraw");
         let Some((thread, asked)) = self.find(provider, run) else {
             if self.unnamed.get() > 0 {
                 // A question can begin before its name is known here.
-                self.strays.borrow_mut().push((provider, event));
+                self.strays.borrow_mut().push((lane, event));
             } else if is_request {
                 // Nobody here has asked it. It has to be answered all the same.
-                self.serve(provider, None, event);
+                self.serve(lane, None, event);
             }
             return;
         };
         if is_request {
-            return self.serve(provider, Some(asked), event);
+            return self.serve(lane, Some(asked), event);
         }
         self.take_in(&thread, &asked, &event);
     }
@@ -529,8 +572,8 @@ impl Assistant {
     /// Questions got their names. What came before is taken in now.
     fn named(self: &Rc<Self>) {
         self.unnamed.set(self.unnamed.get().saturating_sub(1));
-        for (provider, event) in self.strays.take() {
-            self.event(provider, event);
+        for (lane, event) in self.strays.take() {
+            self.event(lane, event);
         }
     }
 
@@ -579,6 +622,45 @@ impl Assistant {
                 asked.show();
             }
         }
+    }
+
+    /// Which Lemma a question goes to. That is the one which has its conversation already, or
+    /// the first that has nothing to do. If none is free it is the first one, and the
+    /// question waits for it.
+    fn seat_for(&self, thread: &Thread) -> u8 {
+        let works = |one: &Rc<Asked>| {
+            let now = one.now.borrow();
+            now.is_bound()
+                || !now.is_over() && (now.is_active() || one.acting.get_untracked().is_some() || now.run.is_empty())
+        };
+        let taken: Vec<(u64, u8)> = self.threads.with_untracked(|all| {
+            let all = all.iter().filter(|one| one.provider == thread.provider);
+            all.flat_map(|one| {
+                let busy: Vec<_> = one.asked.get_untracked().iter().filter(|one| works(one)).cloned().collect();
+                busy.into_iter().map(|asked| (one.number, asked.seat.get()))
+            })
+            .collect()
+        });
+        if let Some((_, seat)) = taken.iter().find(|(number, _)| *number == thread.number) {
+            return *seat;
+        }
+        (0..SEATS).find(|seat| taken.iter().all(|(_, one)| one != seat)).unwrap_or(0)
+    }
+
+    /// A question that waits belongs to nobody. Whoever is free goes on with it.
+    fn take_a_seat(&self, asked: &Rc<Asked>) {
+        let is_settled = {
+            let now = asked.now.borrow();
+            now.is_active() || now.is_bound()
+        };
+        if let Some(thread) = self.thread_of(asked).filter(|_| !is_settled) {
+            asked.seat.set(self.seat_for(&thread));
+        }
+    }
+
+    pub(super) fn thread_of(&self, asked: &Asked) -> Option<Rc<Thread>> {
+        let has = |one: &&Rc<Thread>| one.asked.with_untracked(|all| all.iter().any(|one| one.number == asked.number));
+        self.threads.with_untracked(|all| all.iter().find(has).cloned())
     }
 
     /// Something waits for an answer, and it may be in a conversation that is not shown.
@@ -669,12 +751,14 @@ impl Assistant {
         doing: &'static str,
         then: impl FnOnce(&Rc<Self>, &Value) + 'static,
     ) {
+        // What is being done counts as work, so a seat is looked for before that.
+        self.take_a_seat(asked);
         asked.acting.set(Some(doing));
         asked.trouble.set(None);
         let mut fields = fields;
         fields["run"] = asked.run().into();
         let (this, one) = (Rc::downgrade(self), asked.clone());
-        self.engines.ask(asked.provider, op, fields, move |answer| {
+        self.engines.ask(asked.lane(), op, fields, move |answer| {
             let Some(assistant) = this.upgrade() else { return };
             match answer {
                 Ok(said) => {
@@ -688,8 +772,11 @@ impl Assistant {
                 }
                 Err(fault) => {
                     one.acting.set(None);
+                    if matches!(fault.code.as_str(), engines::LOST | "approval_outdated") {
+                        assistant.catch_up(&one);
+                    }
                     if fault.code == engines::LOST {
-                        return assistant.catch_up(&one);
+                        return;
                     }
                     one.trouble.set(Some(assistant.explain(&fault, one.provider)));
                     let thread = assistant.find(one.provider, &one.run()).map(|(thread, _)| thread);
@@ -706,6 +793,11 @@ impl Assistant {
                 }
             }
         });
+    }
+
+    /// Whether this Lemma asks before it downloads something for a program.
+    pub(super) fn asks_to_download(&self, provider: Provider) -> bool {
+        Effect::untrack(|| self.engines.side(provider).has("acquisition"))
     }
 
     /// What a fault means, for somebody who reads it.
@@ -778,7 +870,7 @@ impl Assistant {
             let (left, then) = (left.clone(), then.clone());
             let fields = json!({ "run": asked.run(), "seconds": seconds });
             // One that cannot pauses when the window is gone, which is all right as well.
-            self.engines.ask(asked.provider, "allow_background", fields, move |_| {
+            self.engines.ask(asked.lane(), "allow_background", fields, move |_| {
                 left.set(left.get() - 1);
                 if left.get() == 0 {
                     then();
@@ -818,12 +910,7 @@ impl Assistant {
 
     /// What was chosen in the conversation of a question.
     pub(super) fn choices_of(&self, asked: &Asked) -> choices::Choices {
-        let thread = self.threads.with_untracked(|all| {
-            let has =
-                |one: &&Rc<Thread>| one.asked.with_untracked(|all| all.iter().any(|one| one.number == asked.number));
-            all.iter().find(has).cloned()
-        });
-        thread.map_or_else(|| self.choices.get_untracked(), |thread| thread.choices.get_untracked())
+        self.thread_of(asked).map_or_else(|| self.choices.get_untracked(), |thread| thread.choices.get_untracked())
     }
 
     /// How far the researcher lets Lemma go in a project at most. Nothing if they were
@@ -907,7 +994,7 @@ fn identity(root: &Path) -> Option<String> {
 pub fn can_resume(said: &Exchange) -> bool {
     match &said.stands {
         Stands::Held(_) => true,
-        Stands::Paused(end) => end.code != "approval_required",
+        Stands::Paused(end) => end.code != "approval_required" || said.approval.is_none(),
         _ => false,
     }
 }

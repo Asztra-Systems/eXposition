@@ -4,15 +4,15 @@
 //! What a folder holds is read when it is opened, and again when the window gets
 //! the keyboard, on a thread of its own. Only the rows in view have views.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use exposition_workspace::project::{self, Entry, Kind};
 use floem::context::EventCx;
-use floem::event::EventPropagation;
-use floem::kurbo::Point;
+use floem::event::{DragConfig, EventPropagation};
+use floem::kurbo::{Point, Rect, Vec2};
 use floem::prelude::*;
 use floem::ui_events::keyboard::{KeyboardEvent, Modifiers};
 use floem::ui_events::pointer::PointerButton;
@@ -24,6 +24,8 @@ use floem::views::editor::text::{SimpleStyling, WrapMethod};
 use floem::views::scroll::{ScrollClass, ScrollCustomStyle};
 use floem::{AnyView, FileDialog, FileSpec, ViewId};
 
+use crate::assistant::thread::Notice;
+use crate::drag::{self, Held};
 use crate::menu::Menu;
 use crate::palette::Purpose;
 use crate::shell::{Region, Shell};
@@ -32,7 +34,17 @@ use crate::widgets::{
     Rows, file_icon, icon, icon_button, icon_of, keep_caret, maybe, quiet_scroll, spacer, text, with_live_tip,
 };
 
-const ROW: f64 = 28.0;
+pub const ROW: f64 = 28.0;
+/// How far something is pulled before it is held.
+const PULL: f64 = 5.0;
+
+/// What is at a point of the list.
+pub enum Spot {
+    /// A folder, or what is in it. The place is that of all of it that is shown.
+    Folder { path: PathBuf, is_closed: bool, place: Rect },
+    /// The space below the rows.
+    Below(Rect),
+}
 
 /// A name that is being typed in the tree.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +72,14 @@ pub struct Tree {
     rows: Memo<Rc<Vec<Row>>>,
     /// The row that the keys act on.
     pub cursor: RwSignal<Option<PathBuf>>,
+    /// The rows that were chosen together. It counts for as long as the cursor is on one of them.
+    chosen: RwSignal<BTreeSet<PathBuf>>,
+    /// Where a range of them starts.
+    anchor: RefCell<Option<PathBuf>>,
+    /// The list in the window, what of it is in view, and by how much it is to be moved on.
+    view: Cell<Option<ViewId>>,
+    shown: RwSignal<Rect>,
+    nudge: RwSignal<Vec2>,
     pub naming: RwSignal<Option<Naming>>,
     /// Why a folder could not be read.
     trouble: RwSignal<Option<String>>,
@@ -117,6 +137,11 @@ impl Tree {
             listed,
             rows,
             cursor: scope.create_rw_signal(None),
+            chosen: scope.create_rw_signal(BTreeSet::new()),
+            anchor: RefCell::default(),
+            view: Cell::default(),
+            shown: scope.create_rw_signal(Rect::ZERO),
+            nudge: scope.create_rw_signal(Vec2::ZERO),
             naming,
             trouble: scope.create_rw_signal(None),
             reading: Cell::new(0),
@@ -134,6 +159,114 @@ impl Tree {
         self.cursor.set(None);
         self.naming.set(None);
         self.trouble.set(None);
+    }
+
+    // Several rows at once
+
+    /// Whether this row is one of several that are chosen.
+    fn is_among(&self, path: &Path) -> bool {
+        self.chosen.with(|chosen| {
+            chosen.len() > 1
+                && chosen.contains(path)
+                && self.cursor.with(|cursor| cursor.as_ref().is_some_and(|at| chosen.contains(at)))
+        })
+    }
+
+    /// What is chosen, as it comes in the list. A link is left alone here.
+    pub fn chosen_entries(&self) -> Vec<Entry> {
+        let Some(cursor) = self.cursor.get_untracked() else { return Vec::new() };
+        let chosen = self.chosen.get_untracked();
+        let is_it = |path: &PathBuf| if chosen.contains(&cursor) { chosen.contains(path) } else { *path == cursor };
+        let rows = self.rows.get_untracked();
+        rows.iter().filter(|row| row.naming.is_none() && is_it(&row.entry.path)).map(|row| row.entry.clone()).collect()
+    }
+
+    fn go_to(&self, path: &Path) {
+        self.anchor.replace(Some(path.to_path_buf()));
+        self.chosen.set(BTreeSet::from([path.to_path_buf()]));
+        self.cursor.set(Some(path.to_path_buf()));
+    }
+
+    /// Choose all of these, which are there now.
+    pub fn choose_all(&self, paths: &[PathBuf]) {
+        if let Some(last) = paths.last() {
+            self.reveal(last);
+            self.anchor.replace(Some(last.clone()));
+            self.chosen.set(paths.iter().cloned().collect());
+        }
+    }
+
+    /// Choose it as well, or not any more.
+    pub fn toggle(&self, path: &Path) {
+        let mut chosen: BTreeSet<PathBuf> = self.chosen_entries().into_iter().map(|entry| entry.path).collect();
+        if !chosen.remove(path) {
+            chosen.insert(path.to_path_buf());
+        }
+        self.anchor.replace(Some(path.to_path_buf()));
+        let cursor = if chosen.contains(path) { Some(path.to_path_buf()) } else { chosen.first().cloned() };
+        self.chosen.set(chosen);
+        self.cursor.set(cursor);
+    }
+
+    /// Choose everything from where the range starts to here.
+    fn choose_to(&self, path: &Path) {
+        let rows = self.rows.get_untracked();
+        let at = |path: &Path| rows.iter().position(|row| row.entry.path == path);
+        let from = self.anchor.borrow().clone().or_else(|| self.cursor.get_untracked()).and_then(|anchor| at(&anchor));
+        let (Some(from), Some(to)) = (from, at(path)) else { return self.go_to(path) };
+        let range = &rows[from.min(to)..=from.max(to)];
+        self.anchor.replace(Some(rows[from].entry.path.clone()));
+        self.chosen.set(range.iter().map(|row| row.entry.path.clone()).collect());
+        self.cursor.set(Some(path.to_path_buf()));
+    }
+
+    // Places in the window
+
+    pub fn place(&self) -> Option<Rect> {
+        let view = self.view.get().filter(ViewId::is_valid)?;
+        Some(view.visual_rect_no_clip()).filter(|place| place.area() > 0.0)
+    }
+
+    fn row_at(&self, at: Point) -> Option<Row> {
+        let place = self.place().filter(|place| place.contains(at))?;
+        let top = place.y0 - self.shown.get_untracked().y0;
+        self.rows.with_untracked(|rows| rows.get(((at.y - top) / ROW) as usize).cloned())
+    }
+
+    /// The middle of a row that is in view.
+    #[cfg(test)]
+    pub fn middle_of(&self, path: &Path) -> Option<Point> {
+        let (place, rows) = (self.place()?, self.rows.get_untracked());
+        let at = rows.iter().position(|row| row.entry.path == path)?;
+        let y = place.y0 - self.shown.get_untracked().y0 + ROW * (at as f64 + 0.5);
+        Some(Point::new(place.x0 + 60.0, y))
+    }
+
+    pub fn spot(&self, at: Point) -> Option<Spot> {
+        let place = self.place().filter(|place| place.contains(at))?;
+        let (rows, root) = (self.rows.get_untracked(), self.folder.get_untracked()?);
+        let Some(row) = self.row_at(at) else { return Some(Spot::Below(place)) };
+        // A file stands for the folder that it is in.
+        let folder =
+            if row.entry.is_folder() { row.entry.path.clone() } else { row.entry.path.parent()?.to_path_buf() };
+        if folder == root {
+            return Some(Spot::Below(place));
+        }
+        let first = rows.iter().position(|row| row.entry.path == folder)?;
+        let inside = rows[first + 1..].iter().take_while(|row| row.depth > rows[first].depth).count();
+        let top = place.y0 - self.shown.get_untracked().y0;
+        let edge = |row: usize| (top + ROW * row as f64).clamp(place.y0, place.y1);
+        let is_closed = row.entry.is_folder() && !self.open.with_untracked(|open| open.contains(&folder));
+        let place = Rect::new(place.x0, edge(first), place.x1, edge(first + 1 + inside));
+        Some(Spot::Folder { path: folder, is_closed, place })
+    }
+
+    pub fn scroll_by(&self, down: f64) {
+        self.nudge.set(Vec2::new(0.0, down));
+    }
+
+    pub fn is_folder(&self, path: &Path) -> bool {
+        self.row(path).is_some_and(|row| row.entry.is_folder())
     }
 
     /// Read everything that is open again, without keeping anyone waiting.
@@ -235,7 +368,7 @@ impl Tree {
     }
 
     /// The folder that something new goes to.
-    pub fn place(&self) -> Option<PathBuf> {
+    pub fn target(&self) -> Option<PathBuf> {
         let folder = self.folder.get_untracked()?;
         let cursor = self.cursor.get_untracked();
         let row = cursor.and_then(|cursor| self.row(&cursor));
@@ -294,10 +427,11 @@ impl Shell {
         let cursor = tree.cursor.get_untracked();
         let at = rows.iter().position(|row| Some(&row.entry.path) == cursor.as_ref());
         let current = at.map(|at| rows[at].clone());
-        let go = |to: usize| {
-            if let Some(row) = rows.get(to.min(rows.len().saturating_sub(1))) {
-                tree.cursor.set(Some(row.entry.path.clone()));
-            }
+        let is_range = pressed.modifiers == Modifiers::SHIFT;
+        let go = |to: usize| match rows.get(to.min(rows.len().saturating_sub(1))) {
+            Some(row) if is_range => tree.choose_to(&row.entry.path),
+            Some(row) => tree.go_to(&row.entry.path),
+            None => {}
         };
         let Key::Named(key) = pressed.key else { return false };
         match (key, pressed.modifiers) {
@@ -308,7 +442,12 @@ impl Shell {
                 self.entry_menu(current.map(|row| row.entry).as_ref(), at);
                 return true;
             }
+            (NamedKey::ArrowDown | NamedKey::ArrowUp | NamedKey::Home | NamedKey::End, Modifiers::SHIFT) => {}
             (_, modifiers) if !modifiers.is_empty() => return false,
+            (NamedKey::Escape, _) if tree.chosen_entries().len() > 1 => {
+                tree.chosen.set(BTreeSet::new());
+                return true;
+            }
             _ => {}
         }
         match key {
@@ -348,6 +487,7 @@ impl Shell {
                 Some(row) if row.entry.kind != Kind::Link => self.begin_rename(&row.entry.path),
                 _ => return false,
             },
+            NamedKey::Delete if tree.chosen_entries().len() > 1 => self.ask_to_delete_all(&tree.chosen_entries()),
             NamedKey::Delete => match &current {
                 Some(row) if row.entry.kind != Kind::Link => self.ask_to_delete(&row.entry),
                 _ => return false,
@@ -359,7 +499,7 @@ impl Shell {
 
     /// Open a file, or open or close a folder.
     fn choose_entry(self: &Rc<Self>, entry: &Entry) {
-        self.tree.cursor.set(Some(entry.path.clone()));
+        self.tree.go_to(&entry.path);
         if entry.is_folder() {
             let is_open = self.tree.open.with_untracked(|open| open.contains(&entry.path));
             self.tree.set_open(&entry.path, !is_open);
@@ -375,7 +515,18 @@ impl Shell {
         if let Some(area) = self.tree_area.get() {
             area.request_focus();
         }
-        self.tree.cursor.set(entry.map(|entry| entry.path.clone()));
+        let several: Vec<Entry> = self.tree.chosen_entries();
+        if let Some(entry) = entry
+            && several.len() > 1
+            && several.iter().any(|one| one.path == entry.path)
+        {
+            self.tree.cursor.set(Some(entry.path.clone()));
+            return self.show_menu(self.menu_of_several(several), at);
+        }
+        match entry {
+            Some(entry) => self.tree.go_to(&entry.path),
+            None => self.tree.cursor.set(None),
+        }
         let path = entry.map_or(root, |entry| entry.path.clone());
         let on = |act: fn(&Rc<Shell>, &Path)| {
             let path = path.clone();
@@ -387,7 +538,7 @@ impl Shell {
         if kind == Kind::Folder {
             menu = menu.row("New file", "", on(|shell, path| shell.tree.name(Naming::NewFile(path.to_path_buf()))));
             menu = menu.row("New folder", "", on(|shell, path| shell.tree.name(Naming::NewFolder(path.to_path_buf()))));
-            menu = menu.rule();
+            menu = menu.row("Copy files into it…", "", on(choose_files)).rule();
         } else if kind != Kind::Link && kind != Kind::Other {
             let path = path.clone();
             menu = menu.row("Open", "Enter", move |shell| shell.open_entry(&path, kind));
@@ -398,11 +549,42 @@ impl Shell {
         }
         if let Some(entry) = entry.filter(|entry| entry.kind != Kind::Link).cloned() {
             menu = menu.row("Rename", "F2", on(|shell, path| shell.begin_rename(path)));
-            menu = menu.row("Move to…", "", on(|shell, path| shell.begin_move(path)));
+            menu = menu.row("Move to…", "", on(|shell, path| shell.begin_move(&[path.to_path_buf()])));
+            menu = menu.row("Copy to…", "", on(|shell, path| shell.find_file(Purpose::CopyTo([path.into()].into()))));
+            if !entry.is_folder() {
+                menu = menu.row("Attach to the conversation", "", on(|shell, path| shell.attach_here(&[path.into()])));
+            }
             menu = menu.row("Delete", "Del", move |shell| shell.ask_to_delete(&entry)).rule();
         }
         menu = menu.row(reveal, "", on(|_, path| _ = exposition_workspace::os::reveal(path)));
         self.show_menu(menu, at);
+    }
+
+    /// What can be done with several files and folders at once.
+    fn menu_of_several(self: &Rc<Self>, entries: Vec<Entry>) -> Menu {
+        let count = entries.len();
+        let paths: Rc<Vec<PathBuf>> = Rc::new(entries.iter().map(|entry| entry.path.clone()).collect());
+        let (moved, copied, attached) = (paths.clone(), paths.clone(), paths);
+        let mut menu = Menu::default()
+            .row(format!("Move {count} items to…"), "", move |shell| shell.begin_move(&moved))
+            .row(format!("Copy {count} items to…"), "", move |shell| {
+                shell.find_file(Purpose::CopyTo(copied.as_slice().into()));
+            });
+        if entries.iter().all(|entry| !entry.is_folder()) {
+            menu = menu.row("Attach them to the conversation", "", move |shell| shell.attach_here(&attached));
+        }
+        menu.rule().row(format!("Delete {count} items"), "Del", move |shell| shell.ask_to_delete_all(&entries))
+    }
+
+    /// Attach files of the project to the conversation in use.
+    fn attach_here(self: &Rc<Self>, paths: &[PathBuf]) {
+        let thread = self.assistant.thread();
+        if self.assistant.attach_paths(&thread, paths) {
+            self.show_lemma();
+            thread.focus_composer();
+        } else if let Some(Notice::Trouble(why)) = thread.notice.get_untracked() {
+            self.trouble.set(Some(why));
+        }
     }
 }
 
@@ -412,6 +594,16 @@ fn on_path(entry: Option<&Entry>) -> PathBuf {
 
 pub fn folder_name(folder: &Path) -> String {
     folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string())
+}
+
+/// Ask for files that are copied into this folder.
+fn choose_files(shell: &Rc<Shell>, folder: &Path) {
+    let (shell, folder) = (shell.clone(), folder.to_path_buf());
+    FileDialog::new().title("Copy files into the project").multi_selection().open(move |chosen| {
+        if let Some(chosen) = chosen {
+            shell.copy_into(chosen.paths().to_vec(), &folder);
+        }
+    });
 }
 
 /// Ask for a PDF to read.
@@ -452,7 +644,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             spacer(),
             icon_button(icon::FILE_PLUS, "New file", move || new_file.new_file()),
             icon_button(icon::FOLDER_PLUS, "New folder", move || {
-                if let Some(place) = new_folder.tree.place() {
+                if let Some(place) = new_folder.tree.target() {
                     new_folder.tree.name(Naming::NewFolder(place));
                 }
             }),
@@ -481,9 +673,21 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
     };
     let list_id = list.id();
     let (keys, around) = (shell.clone(), shell.clone());
-    let scroll = quiet_scroll(Scroll::new(list)).style(|s| s.size_full());
+    let nudge = tree.nudge;
+    let scroll = {
+        let shown = tree.shown;
+        Scroll::new(list).on_scroll(move |part| shown.set(part)).scroll_delta(move || nudge.get())
+    };
+    let scroll = quiet_scroll(scroll).style(|s| s.size_full());
     let area = Stack::new();
     let area_id = area.id();
+    tree.view.set(Some(scroll.id()));
+    // The row can go out of view while it is held, so all of it is the list's.
+    let pressed: Rc<Cell<Option<(Row, Modifiers)>>> = Rc::default();
+    let (clicked, pulled) = (pressed.clone(), pressed.clone());
+    let in_window = move |at: Point| area_id.visual_rect_no_clip().origin() + at.to_vec2();
+    let [begins, moves, drops, stops] = std::array::from_fn(|_| shell.clone());
+    let chooses = shell.clone();
     // One thing in here can pass it to another, so neither message is taken at
     // its word.
     let follow = move |cx: &EventCx| has_keyboard.set(cx.window_state.is_focus_within(area_id));
@@ -494,12 +698,50 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             let is_ours = has_keyboard.get_untracked() && keys.tree_key(list_id, &e.event);
             if is_ours { EventPropagation::Stop } else { EventPropagation::Continue }
         })
-        .on_event_cont(listener::PointerDown, move |_, e| {
-            if e.button == Some(PointerButton::Secondary) {
-                let at = around.tree_area.get().map(|area: ViewId| area.visual_rect().origin()).unwrap_or_default();
-                around.entry_menu(None, at + e.state.logical_point().to_vec2());
+        .on_event_cont(listener::PointerDown, move |cx, e| {
+            let at = in_window(e.state.logical_point());
+            pressed.set(None);
+            match e.button {
+                Some(PointerButton::Secondary) => around.entry_menu(None, at),
+                Some(PointerButton::Primary) => {
+                    let row = around.tree.row_at(at).filter(|row| row.naming.is_none());
+                    if let (Some(row), Some(pointer)) = (row, e.pointer.pointer_id) {
+                        pressed.set(Some((row, e.state.modifiers)));
+                        cx.request_pointer_capture(pointer);
+                    }
+                }
+                _ => {}
             }
         })
+        // Floem sends this for Enter as well, and after something was pulled.
+        .on_event_cont(listener::Click, move |_, _| {
+            let Some((row, keys)) = clicked.take() else { return };
+            area_id.request_focus();
+            match keys {
+                Modifiers::CONTROL => chooses.tree.toggle(&row.entry.path),
+                Modifiers::SHIFT => chooses.tree.choose_to(&row.entry.path),
+                _ => chooses.choose_entry(&row.entry),
+            }
+        })
+        .on_event_cont(listener::GainedPointerCapture, move |cx, token| {
+            cx.start_drag(*token, DragConfig::default().threshold(PULL).track_targets(false), false);
+        })
+        .on_event_cont(listener::DragStart, move |_, drag| {
+            let Some((row, _)) = pulled.take() else { return };
+            let chosen: Vec<PathBuf> = begins.tree.chosen_entries().into_iter().map(|entry| entry.path).collect();
+            let paths = if chosen.contains(&row.entry.path) { chosen } else { vec![row.entry.path] };
+            let state = &drag.current_state;
+            begins.drag_to(Held::Files(paths.into()), in_window(state.logical_point()), state.modifiers);
+        })
+        .on_event_cont(listener::DragMove, move |_, drag| {
+            // It can have been cancelled since.
+            if let Some(held) = moves.dragging.drag.get_untracked().map(|drag| drag.held) {
+                let state = &drag.current_state;
+                moves.drag_to(held, in_window(state.logical_point()), state.modifiers);
+            }
+        })
+        .on_event_cont(listener::DragEnd, move |_, _| drops.drop_held())
+        .on_event_cont(listener::DragCancel, move |_, _| stops.cancel_drag())
         .on_event_cont(listener::FocusGained, move |cx, _| follow(cx))
         .on_event_cont(listener::FocusLost, move |cx, _| follow(cx))
         .accessible_role(floem::accesskit::Role::Tree)
@@ -526,7 +768,7 @@ pub fn view(shell: Rc<Shell>) -> impl IntoView {
             .text_wrap()
             .apply_if(message().is_none(), |s| s.hide())
     });
-    Stack::vertical().children((header, empty, area, says)).style(|s| s.size_full().min_width(0.0))
+    Stack::vertical().children((header, empty, area, drag::jobs(&shell), says)).style(|s| s.size_full().min_width(0.0))
 }
 
 fn row_view(shell: &Rc<Shell>, row: Row) -> AnyView {
@@ -583,19 +825,17 @@ fn row_view(shell: &Rc<Shell>, row: Row) -> AnyView {
             })
         }
     };
-    let (chooses, menu, at_area) = (shell.clone(), shell.clone(), shell.clone());
-    let (chosen, asked) = (entry.clone(), entry.clone());
+    let (menu, asked) = (shell.clone(), entry.clone());
+    let (shown_by, meant) = (shell.clone(), entry.clone());
+    let is_among = {
+        let (tree, path) = (tree.clone(), entry.path.clone());
+        Memo::new(move |_| tree.is_among(&path))
+    };
     let row = Stack::horizontal()
         .children((symbol, Label::new(entry.name.clone()).style(|s| s.min_width(0.0).text_ellipsis()), spacer(), main))
         .children(away);
     let id = row.id();
     let row = row
-        .on_event_stop(listener::Click, move |_, _| {
-            if let Some(area) = at_area.tree_area.get() {
-                area.request_focus();
-            }
-            chooses.choose_entry(&chosen);
-        })
         .on_event(listener::PointerDown, move |_, e| {
             if e.button != Some(PointerButton::Secondary) {
                 return EventPropagation::Continue;
@@ -603,12 +843,24 @@ fn row_view(shell: &Rc<Shell>, row: Row) -> AnyView {
             menu.entry_menu(Some(&asked), id.visual_rect_no_clip().origin() + e.state.logical_point().to_vec2());
             EventPropagation::Stop
         })
+        // Without a mouse nothing was pressed before it, and the list has no row to go by.
+        .on_event(listener::AccessibilityAction, move |_, asked| {
+            if asked.request.action != floem::accesskit::Action::Click {
+                return EventPropagation::Continue;
+            }
+            if let Some(area) = shown_by.tree_area.get() {
+                area.request_focus();
+            }
+            shown_by.choose_entry(&meant);
+            EventPropagation::Stop
+        })
         .accessible_role(floem::accesskit::Role::TreeItem)
         .semantics({
             let name = entry.name.clone();
             move |node| {
                 node.set_label(if is_main.get() { format!("{name}, main document") } else { name.clone() });
-                node.set_selected(is_front.get());
+                node.set_selected(is_front.get() || is_among.get());
+                node.add_action(floem::accesskit::Action::Click);
             }
         })
         .style(move |s| {
@@ -623,8 +875,8 @@ fn row_view(shell: &Rc<Shell>, row: Row) -> AnyView {
                 .border(1.0)
                 .border_color(if is_marked { theme::focus() } else { Color::TRANSPARENT })
                 .color(if usable { theme::text() } else { theme::subtle() })
-                .apply_if(is_front.get(), |s| s.background(theme::active()))
-                .apply_if(!is_front.get(), |s| s.hover(|s| s.background(theme::hover())))
+                .apply_if(is_front.get() || is_among.get(), |s| s.background(theme::active()))
+                .apply_if(!is_front.get() && !is_among.get(), |s| s.hover(|s| s.background(theme::hover())))
         });
     with_live_tip(row, tip).style(|s| s.width_full()).into_any()
 }

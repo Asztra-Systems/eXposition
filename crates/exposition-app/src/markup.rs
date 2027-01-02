@@ -4,7 +4,9 @@
 //! Nothing is lost on the way. What is not known here is shown as it was written, and an
 //! answer is copied as it was written too.
 
-use crate::prose::{Ink, Level, Look, Span};
+use std::rc::Rc;
+
+use crate::prose::{Ink, Level, Look, PageLink, Span};
 
 /// A part of an answer that stands by itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -234,7 +236,7 @@ fn push(spans: &mut Vec<Span>, text: &str, look: Look, level: Level) {
     match spans.last_mut() {
         _ if text.is_empty() => {}
         Some(last) if last.look == look && last.level == level => last.text.push_str(text),
-        _ => spans.push(Span { text: text.into(), look, level }),
+        _ => spans.push(Span { text: text.into(), look, level, to: None }),
     }
 }
 
@@ -314,6 +316,11 @@ pub fn inline(text: &str) -> Vec<Span> {
             '_' if !is_slanted && !is_word(before) && is_word(after) && ends_later(&rest[1..], '_') => {
                 is_slanted = true;
             }
+            '[' if let Some((name, to, length)) = page_link(rest) => {
+                let name = plain(name);
+                spans.push(Span { text: name, look: Look::Link, level: Level::Line, to: to.map(Rc::new) });
+                taken = length;
+            }
             '[' => match link(rest) {
                 Some((name, address, length)) => {
                     let inner = inline(name);
@@ -354,6 +361,74 @@ fn link(text: &str) -> Option<(&str, &str, usize)> {
     let address = &rest[..end];
     let is_one = !address.is_empty() && !address.contains(char::is_whitespace);
     is_one.then_some((&text[1..name], address, name + 2 + end + 1))
+}
+
+/// A link to a page with its name, where it leads and its length, as in
+/// `[paper.pdf · p. 3](page:d-1/3 "words on that page")`. One that is still being written
+/// has its name and leads nowhere so far.
+fn page_link(text: &str) -> Option<(&str, Option<PageLink>, usize)> {
+    const BEGINS: &str = "](page:";
+    const LONGEST: usize = 400;
+    let end = text.find(BEGINS).filter(|end| *end <= LONGEST && !text[..*end].contains('\n'))?;
+    let (name, from) = (&text[1..end], end + BEGINS.len());
+    // The name of another link may be before it.
+    if name.contains("](") {
+        return None;
+    }
+    let rest = &text[from..];
+    let address = &rest[..rest.find([' ', ')', '\n']).unwrap_or(rest.len())];
+    let behind = &rest[address.len()..];
+    let (words, length) = match behind.strip_prefix(" \"") {
+        Some(quoted) => match quoted.find("\")") {
+            Some(end) => (Some(quoted[..end].to_owned()), address.len() + 2 + end + 2),
+            None => return Some((name, None, text.len())),
+        },
+        None if behind.starts_with(')') => (None, address.len() + 1),
+        None if behind.trim().is_empty() => return Some((name, None, text.len())),
+        None => return None,
+    };
+    let (document, page) = address.rsplit_once('/')?;
+    let page = page.parse().ok().filter(|page| *page > 0)?;
+    let words = words.filter(|words| !words.trim().is_empty());
+    Some((name, Some(PageLink { document: document.to_owned(), page, words }), from + length))
+}
+
+fn plain(name: &str) -> String {
+    name.replace("\\", "").replace(['*', '`'], "")
+}
+
+/// Every page that an answer names, each once.
+pub fn pages(text: &str) -> Vec<(String, PageLink)> {
+    let mut found: Vec<(String, PageLink)> = Vec::new();
+    for (at, _) in text.match_indices('[') {
+        if let Some((name, Some(to), _)) = page_link(&text[at..])
+            && !found.iter().any(|(_, known)| (&known.document, known.page) == (&to.document, to.page))
+        {
+            found.push((plain(name), to));
+        }
+    }
+    found
+}
+
+/// An answer as it is copied: the pages have their names, and nothing that only this
+/// application knows.
+pub fn without_addresses(text: &str) -> String {
+    let (mut all, mut at) = (String::new(), 0);
+    while let Some(next) = text[at..].find('[').map(|next| at + next) {
+        all.push_str(&text[at..next]);
+        match page_link(&text[next..]) {
+            Some((name, _, length)) => {
+                all.push_str(name);
+                at = next + length;
+            }
+            None => {
+                all.push('[');
+                at = next + 1;
+            }
+        }
+    }
+    all.push_str(&text[at..]);
+    all
 }
 
 // Mathematics
@@ -1145,7 +1220,7 @@ fn script(pieces: &[Piece], level: Level) -> Vec<Span> {
     let inner = spans.into_iter().map(|span| {
         let text = span.text.replace(['\u{a0}', ' '], "");
         let text = if span.level == Level::Line { text } else { crate::prose::small(&text, span.level) };
-        Span { text, look: span.look, level }
+        Span { text, look: span.look, level, to: None }
     });
     inner.filter(|span| !span.text.is_empty()).collect()
 }
@@ -1208,7 +1283,7 @@ fn reader(source: &str, is_display: bool) -> Reader {
 }
 
 fn as_written(source: &str) -> Vec<Piece> {
-    vec![Piece::Run(vec![Span { text: source.trim().to_owned(), look: Look::Plain, level: Level::Line }])]
+    vec![Piece::Run(vec![Span { text: source.trim().to_owned(), look: Look::Plain, level: Level::Line, to: None }])]
 }
 
 /// Read a displayed formula, which can have more than one line.
@@ -1316,6 +1391,31 @@ mod tests {
         let text = "A $x^{2}$ **b** \\begin{align} a &= \\begin{cases} 1 & x \\\\ 2 \\end{cases} \\\\ c \\end{align} `d` [e](f) ∑";
         for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
             read(&text[..end]);
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_named_leads_there_and_is_copied_by_its_name() {
+        let text = "See [a\\_b.pdf · p. 17](page:d-1/17 \"x (y) ≤ z\"), and [b.pdf · p. iv](page:d-2/4). Not [e](https://f.g).";
+        let Block::Text(spans) = &read(text)[0] else { panic!() };
+        let links: Vec<_> = spans.iter().filter_map(|span| Some((span.text.as_str(), span.to.clone()?))).collect();
+        assert_eq!(links[0].0, "a_b.pdf · p. 17");
+        assert_eq!((links[0].1.document.as_str(), links[0].1.page), ("d-1", 17));
+        assert_eq!(links[0].1.words.as_deref(), Some("x (y) ≤ z"));
+        assert_eq!((links[1].1.page, links[1].1.words.clone()), (4, None));
+        assert_eq!(links.len(), 2);
+        assert_eq!(pages(text).len(), 2);
+        assert_eq!(without_addresses(text), "See a\\_b.pdf · p. 17, and b.pdf · p. iv. Not [e](https://f.g).");
+        // While it is being written, its address is never shown, and it leads nowhere.
+        let whole = text.find("), and").unwrap();
+        for end in (text.find("page:").unwrap() + 5..whole).filter(|end| text.is_char_boundary(*end)) {
+            let Block::Text(spans) = &read(&text[..end])[0] else { panic!() };
+            let shown: String = spans.iter().map(|span| span.text.as_str()).collect();
+            assert!(!shown.contains("page:") && spans.iter().all(|span| span.to.is_none()), "{shown}");
+        }
+        // What is no page is no link.
+        for wrong in ["[a](page:d-1/0)", "[a](page:d-1/x)", "[a](page:d-1)"] {
+            assert!(pages(wrong).is_empty(), "{wrong}");
         }
     }
 

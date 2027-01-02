@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use exposition_workspace::arrange::{ArrangeError, Project};
+use exposition_workspace::incoming;
 use exposition_workspace::os;
 use exposition_workspace::project::{self, Entry, Kind};
 use exposition_workspace::unsaved;
@@ -69,7 +70,7 @@ fn unsaved_note(open: &Open) -> Option<String> {
 
 impl Shell {
     pub fn new_file(self: &Rc<Self>) {
-        let Some(place) = self.tree.place() else { return };
+        let Some(place) = self.tree.target() else { return };
         let has_list = || Effect::untrack(|| self.shows(Region::Files));
         if !has_list() {
             self.toggle_files();
@@ -176,9 +177,9 @@ impl Shell {
     }
 
     /// Ask for another folder.
-    pub fn begin_move(self: &Rc<Self>, path: &Path) {
-        if !self.is_refused(path, "move") {
-            self.find_file(Purpose::MoveTo(path.to_path_buf()));
+    pub fn begin_move(self: &Rc<Self>, paths: &[PathBuf]) {
+        if !paths.iter().any(|path| self.is_refused(path, "move")) {
+            self.find_file(Purpose::MoveTo(paths.into()));
         }
     }
 
@@ -211,6 +212,23 @@ impl Shell {
                 let act = if path.parent() == Some(folder) { "rename" } else { "move" };
                 self.warn_of_history(&file, act, path, folder, name);
             }
+        }
+    }
+
+    /// Move something that is one of several. Nothing if what can be undone in it would be lost,
+    /// which has to be asked about.
+    pub fn try_to_move(
+        self: &Rc<Self>,
+        path: &Path,
+        folder: &Path,
+        name: &str,
+        is_known: bool,
+    ) -> Result<Option<PathBuf>, String> {
+        match self.carry(path, folder, name, is_known) {
+            Ok(to) => Ok(Some(to)),
+            Err(Stays::There) => Ok(Some(path.to_path_buf())),
+            Err(Stays::History(_)) => Ok(None),
+            Err(Stays::Because(reason)) => Err(reason),
         }
     }
 
@@ -325,7 +343,7 @@ impl Shell {
     }
 
     /// Save these. The reason if one of them cannot be.
-    fn settle<'a>(&self, mut files: impl Iterator<Item = &'a Rc<OpenFile>>) -> Result<(), String> {
+    pub fn settle<'a>(&self, mut files: impl Iterator<Item = &'a Rc<OpenFile>>) -> Result<(), String> {
         let Some(file) = files.find(|file| !file.settle()) else { return Ok(()) };
         file.save();
         Err(format!("{} could not be saved, so nothing was changed.", self.sources.name(&file.path())))
@@ -413,6 +431,39 @@ impl Shell {
         self.ask(
             Question::new(format!("Delete {name}?"), text, "Cancel").or("Delete", move |shell| shell.delete(&path)),
         );
+    }
+
+    /// Delete several, one after the other. It ends with the first that cannot be deleted.
+    pub fn ask_to_delete_all(self: &Rc<Self>, entries: &[Entry]) {
+        let paths = incoming::outermost(entries.iter().map(|entry| entry.path.clone()).collect());
+        if paths.iter().any(|path| self.is_refused(path, "delete")) {
+            return;
+        }
+        let names: Vec<String> = paths.iter().take(6).map(|path| self.sources.name(path)).collect();
+        let more = if paths.len() > 6 { format!(" and {} more", paths.len() - 6) } else { String::new() };
+        let text = format!(
+            "{}{more} go to the Recycle Bin. A folder goes with everything in it. You can restore them from there.",
+            names.join(", ")
+        );
+        let title = format!("Delete {} items?", paths.len());
+        self.ask(Question::new(title, text, "Cancel").or("Delete", move |shell| shell.delete_all(paths.clone())));
+    }
+
+    fn delete_all(self: &Rc<Self>, mut paths: Vec<PathBuf>) {
+        if paths.len() < 2 {
+            paths.iter().for_each(|path| self.delete(path));
+            return;
+        }
+        let (gone, root) = (paths.remove(0), self.sources.folder.get_untracked());
+        let path = gone.clone();
+        let begun = self.remove(&path, move |shell, result| match (result, root) {
+            (Ok(()), Some(root)) if shell.is_here(&root) => shell.delete_all(paths),
+            (result, Some(root)) => shell.tell_deleted(&root, &gone, result),
+            _ => {}
+        });
+        if let Err(reason) = begun {
+            self.trouble.set(Some(reason));
+        }
     }
 
     fn delete(self: &Rc<Self>, path: &Path) {

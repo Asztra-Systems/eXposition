@@ -41,6 +41,7 @@ pub mod export;
 pub mod fence;
 pub mod files;
 pub mod history;
+pub mod incoming;
 pub mod language;
 pub mod lean;
 pub mod lemma;

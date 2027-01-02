@@ -43,7 +43,22 @@ pub enum Look {
     /// The rest of mathematics.
     Sign,
     Code(Ink),
+    /// Leads to a page of a paper.
+    Link,
 }
+
+/// A page of a paper that an answer names, with the words that it says are there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PageLink {
+    /// What Lemma calls the paper.
+    pub document: String,
+    /// The first one is 1.
+    pub page: usize,
+    pub words: Option<String>,
+}
+
+/// What happens when somebody follows a link.
+pub type OnPage = Rc<dyn Fn(&PageLink)>;
 
 /// The colours of code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +95,7 @@ pub struct Span {
     pub text: String,
     pub look: Look,
     pub level: Level,
+    pub to: Option<Rc<PageLink>>,
 }
 
 /// Read the marks of a text. A mark without its other half is shown as it is.
@@ -183,7 +199,7 @@ fn push(spans: &mut Vec<Span>, text: &str, look: Look, level: Level) {
     match spans.last_mut() {
         _ if text.is_empty() => {}
         Some(last) if last.look == look && last.level == level => last.text.push_str(text),
-        _ => spans.push(Span { text: text.into(), look, level }),
+        _ => spans.push(Span { text: text.into(), look, level, to: None }),
     }
 }
 
@@ -263,6 +279,7 @@ fn shape(spans: Vec<Span>, size: f32, line: f32, color: Color) -> Shaped {
                 Look::Letter => plain.clone().family(math).font_size(math_size).font_style(FontStyle::Italic),
                 Look::Sign => plain.clone().family(math).font_size(math_size),
                 Look::Code(ink) => plain.clone().family(mono).color(ink.color()),
+                Look::Link => plain.clone().color(theme::accent_text()),
             };
             if span.level == Level::Line {
                 if span.look != Look::Plain {
@@ -338,6 +355,7 @@ pub struct Prose {
     selection: Option<TextSelection>,
     /// Where the pointer went down, while it is.
     anchor: Option<(Point, Cursor)>,
+    on_page: Option<OnPage>,
 }
 
 impl Prose {
@@ -353,7 +371,7 @@ impl Prose {
             baseline: None,
         };
         let _ = id.taffy().borrow_mut().set_node_context(node, Some(measured));
-        let mut prose = Self { id, shaped, layout, selection: None, anchor: None };
+        let mut prose = Self { id, shaped, layout, selection: None, anchor: None, on_page: None };
         prose.set();
         prose.style(|s| s.min_width(0.0).max_width_full().cursor(CursorStyle::Text))
     }
@@ -366,6 +384,27 @@ impl Prose {
         let _ = self.id.mark_view_layout_dirty();
         self.id.request_layout();
         self.id.request_paint();
+    }
+
+    /// Have somebody follow the pages that are named in it.
+    pub fn on_page(mut self, follow: Option<OnPage>) -> Self {
+        self.on_page = follow;
+        self
+    }
+
+    /// The page that is named at a place.
+    fn page_at(&self, point: Point) -> Option<Rc<PageLink>> {
+        let at = self.with_layout(|layout| {
+            let size = layout.size();
+            let is_in = point.x <= size.width && point.y <= size.height;
+            is_in.then(|| layout.hit_test(point).map(|at| at.index())).flatten()
+        });
+        let (at, mut start) = (at.flatten()?, 0);
+        self.shaped.spans.iter().find_map(|span| {
+            let from = start;
+            start += span.text.len();
+            (from..start).contains(&at).then(|| span.to.clone()).flatten()
+        })
     }
 
     fn with_layout<T>(&self, with: impl FnOnce(&TextLayout) -> T) -> Option<T> {
@@ -442,7 +481,15 @@ impl View for Prose {
                     self.id.request_focus();
                 }
             }
-            Event::Pointer(PointerEvent::Up(_)) | Event::PointerCapture(_) => self.anchor = None,
+            Event::Pointer(PointerEvent::Up(e)) => {
+                let is_press = self.anchor.take().is_some() && self.selection.is_none();
+                let page = is_press.then(|| self.page_at(e.state.logical_point())).flatten();
+                if let (Some(page), Some(follow)) = (page, self.on_page.clone()) {
+                    follow(&page);
+                    return EventPropagation::Stop;
+                }
+            }
+            Event::PointerCapture(_) => self.anchor = None,
             Event::Focus(floem::event::FocusEvent::Lost) => {
                 self.selection = None;
                 self.id.request_paint();

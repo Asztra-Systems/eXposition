@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use exposition_workspace::changes::ChangeLog;
 use exposition_workspace::lemma::desk::{Desk, Held, Owner, Request, Step};
+use exposition_workspace::lemma::papers::{self, Papers, Reach};
 use exposition_workspace::lemma::receipts::{self, Answer, Code, Effect, Turn, arguments_hash, fresh};
 use exposition_workspace::lemma::{Line, Provider};
 use exposition_workspace::project;
@@ -21,6 +22,7 @@ use serde_json::Value;
 pub struct Alone {
     state: Arc<State>,
     desks: HashMap<PathBuf, Desk>,
+    papers: Papers,
 }
 
 /// Nothing is open here.
@@ -57,7 +59,7 @@ struct Asked {
 
 impl Alone {
     pub fn new(state: Arc<State>) -> Self {
-        Self { state, desks: HashMap::new() }
+        Self { state, desks: HashMap::new(), papers: Papers::default() }
     }
 
     /// The command that answers a request, a reconcile or a withdraw.
@@ -90,7 +92,14 @@ impl Alone {
     }
 
     fn read(&mut self, request: &Request, turn: &Turn) -> Option<Answer> {
-        let root = turn.root.clone()?;
+        if papers::is_asked(&request.tool) {
+            let reach = Reach::of_turn(&self.state, turn, turn.root.clone());
+            if reach.project != request.project {
+                return None;
+            }
+            return Some(self.papers.answer(&self.state, &reach, &request.tool, &request.arguments, &|| false));
+        }
+        let root = turn.root.clone().or_else(|| self.state.apart().ok().map(|(_, root)| root))?;
         if !self.desks.contains_key(&root) {
             self.desks.insert(root.clone(), Desk::new(self.state.clone(), &root).ok()?);
         }

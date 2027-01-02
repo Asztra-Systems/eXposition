@@ -425,7 +425,7 @@ fn the_list_follows_the_file_in_front_and_nothing_else() {
     desk.test.press(NamedKey::ArrowDown);
     desk.test.press(NamedKey::ArrowRight);
     assert_eq!(tree.cursor.get_untracked(), Some(book.join("open")));
-    assert_eq!(tree.place(), Some(book.join("open")));
+    assert_eq!(tree.target(), Some(book.join("open")));
     assert_eq!(desk.front(), Some(book.join("closed/proof.tex")));
 }
 

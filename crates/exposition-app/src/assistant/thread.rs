@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 use exposition_workspace::changes::ChangeSet;
 use exposition_workspace::files::ContentHash;
-use exposition_workspace::lemma::Provider;
-use exposition_workspace::lemma::receipts::{Quote, Receipt, Turn};
+use exposition_workspace::lemma::receipts::{Quote, Receipt, Turn, fresh};
 use exposition_workspace::lemma::said::{Exchange, Part, Took};
+use exposition_workspace::lemma::{Lane, Provider};
+use floem::ViewId;
 use floem::prelude::*;
 use floem::views::editor::Editor;
 use floem::views::editor::core::cursor::{Cursor, CursorAffinity, CursorMode};
@@ -22,6 +23,7 @@ use floem::views::editor::text_document::TextDocument;
 use serde_json::Value;
 
 use super::choices::{Choices, Leave, Web};
+use super::materials::Material;
 
 /// Where a passage was read, which says how it is followed to where it is now.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +32,9 @@ pub enum Origin {
     Source { document: String, revision: u64 },
     /// On the pages, which were made of this text of the file.
     Page { hash: ContentHash },
+    /// In a PDF that nobody typesets here, with these bytes. Pages count from 0, and the label
+    /// is what is printed on the first one.
+    Paper { hash: ContentHash, pages: (usize, usize), label: Option<String> },
 }
 
 /// What a question is about.
@@ -43,6 +48,12 @@ pub struct Passage {
     /// Where it is in the text that it was read from. `None` for what LaTeX made up.
     pub range: Option<Range<usize>>,
     pub origin: Origin,
+}
+
+impl Passage {
+    pub fn is_in_paper(&self) -> bool {
+        matches!(self.origin, Origin::Paper { .. })
+    }
 }
 
 /// Why what is selected is not handed over, and what of it could be.
@@ -98,6 +109,8 @@ pub struct Asked {
     /// The name of the command that asked it. Empty for one that was read later.
     pub command: RefCell<String>,
     pub provider: Provider,
+    /// Which Lemma of the provider works on it.
+    pub seat: Cell<u8>,
     /// As it was written.
     pub question: String,
     pub quote: Option<Quote>,
@@ -138,6 +151,7 @@ impl Asked {
             number: xvc_core::next_id(),
             command: RefCell::default(),
             provider,
+            seat: Cell::new(0),
             question,
             quote,
             turn: RefCell::default(),
@@ -159,6 +173,10 @@ impl Asked {
             line: RefCell::default(),
             is_unsure: scope.create_rw_signal(false),
         })
+    }
+
+    pub fn lane(&self) -> Lane {
+        Lane { provider: self.provider, seat: self.seat.get() }
     }
 
     pub fn run(&self) -> String {
@@ -212,10 +230,18 @@ pub struct Waiting {
     pub question: String,
     pub attached: Option<Passage>,
     pub subject: Option<Passage>,
+    /// The numbers of what was attached to it.
+    pub materials: Vec<u64>,
 }
 
 pub struct Thread {
     pub number: u64,
+    /// The same from one time to the next.
+    pub key: RefCell<String>,
+    /// The name of the project that it is shown with.
+    pub home: RefCell<Option<String>>,
+    /// There are earlier questions that nobody has seen here.
+    pub is_unread: Cell<bool>,
     pub provider: Provider,
     pub project: Option<Scoped>,
     /// Everything in it may be looked up in public. It has no project.
@@ -233,6 +259,15 @@ pub struct Thread {
     pub composer: RefCell<Option<Editor>>,
     pub attached: RwSignal<Option<Passage>>,
     pub refused: RwSignal<Option<Refused>>,
+    /// Where the conversation is in the window while it is shown, and its message in that.
+    pub area: Cell<Option<ViewId>>,
+    pub sheet: Cell<Option<ViewId>>,
+    /// The files that go along, those that went with an earlier question among them.
+    pub materials: RwSignal<Vec<Rc<Material>>>,
+    /// The PDF that is read by itself was put there without a word from anybody.
+    pub offered: RefCell<Option<PathBuf>>,
+    /// The one that was taken away last, and where it was.
+    pub removed: RwSignal<Option<(usize, Rc<Material>)>>,
     /// What the last question was about, unless something else was pointed at since.
     pub subject: RwSignal<Option<Passage>>,
     /// Whether the next question is about the project at all.
@@ -260,6 +295,10 @@ impl Thread {
     ) -> Rc<Self> {
         Rc::new(Self {
             number: xvc_core::next_id(),
+            key: RefCell::new(fresh("c")),
+            home: RefCell::default(),
+            is_unread: Cell::default(),
+            offered: RefCell::default(),
             provider: choices.provider,
             with_project: scope.create_rw_signal(project.is_some()),
             project,
@@ -274,6 +313,10 @@ impl Thread {
             composer: RefCell::default(),
             attached: scope.create_rw_signal(None),
             refused: scope.create_rw_signal(None),
+            area: Cell::default(),
+            sheet: Cell::default(),
+            materials: scope.create_rw_signal(Vec::new()),
+            removed: scope.create_rw_signal(None),
             subject: scope.create_rw_signal(None),
             leave: scope.create_rw_signal(None),
             choices: scope.create_rw_signal(choices),
@@ -324,8 +367,28 @@ impl Thread {
         String::from(&self.draft.text()).trim().to_owned()
     }
 
+    /// Whether something was written or attached that would be missed.
+    pub fn has_words(&self) -> bool {
+        !self.draft_text().is_empty()
+            || self
+                .materials
+                .with_untracked(|all| all.iter().any(|one| !one.is_sent.get_untracked() && !self.is_offered(one)))
+    }
+
     pub fn has_draft(&self) -> bool {
-        !self.draft_text().is_empty() || self.attached.with_untracked(Option::is_some)
+        self.has_words() || self.attached.with_untracked(Option::is_some)
+    }
+
+    /// Write something where the caret is, in the place of what is selected.
+    pub fn write(&self, text: &str) {
+        let Some(composer) = self.composer.borrow().clone() else {
+            return self.set_draft(&format!("{}{text}", String::from(&self.draft.text())));
+        };
+        let place = composer.cursor.with_untracked(|cursor| cursor.edit_selection(&composer.rope_text()));
+        let start = place.min_offset();
+        self.draft.edit_single(place, text, EditType::InsertChars);
+        let end = Selection::caret(start + text.len(), CursorAffinity::Backward);
+        composer.cursor.set(Cursor::new(CursorMode::Insert(end), None, None));
     }
 
     pub fn set_draft(&self, text: &str) {
@@ -359,6 +422,11 @@ impl Thread {
         if let Some(view) = self.composer_view() {
             view.request_focus();
         }
+    }
+
+    /// Whether this is the PDF that came along by itself.
+    pub fn is_offered(&self, material: &Material) -> bool {
+        self.offered.borrow().as_ref().is_some_and(|path| material.path.with_untracked(|one| one == path))
     }
 
     pub fn attach(&self, passage: Passage) {

@@ -143,7 +143,9 @@ Connect it first: press **Ctrl+,**, go to **Lemma**, and choose **Continue with 
 4. Ask **Correct it.** The window asks whether you trust this project. Choose **Allow changes**. The change is listed below the answer. Click it to see it in the text.
 5. Type a sentence elsewhere, and press **Undo** in that list. Only Lemma's change goes.
 
-Words that a model writes differ each time. [What it does](docs/functionality.md#lemma) has the rest: limits, programs, figures, checks, helpers and public search.
+With a PDF in the folder of your project, ask about it without opening it. Lemma looks for the page, and its answer leads there with a click. For a file from elsewhere press **+** beside the message, or drop it there from File Explorer. **Split right**, below **New conversation**, puts a second conversation beside the first.
+
+Words that a model writes differ each time. [What it does](docs/functionality.md#lemma) has the rest: papers, attached files, limits, programs, what they need to be set up, figures, checks, helpers and public search.
 
 ## Look around
 

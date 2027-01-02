@@ -34,6 +34,7 @@ icons! {
     BOOK_OPEN = "book-open",
     BOOKMARK = "bookmark",
     BOT = "bot",
+    CHAT = "message-square",
     CIRCLE_CHECK = "circle-check",
     CIRCLE_X = "circle-x",
     CONTENTS = "table-of-contents",

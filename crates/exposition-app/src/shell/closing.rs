@@ -260,7 +260,8 @@ impl Shell {
             let text = card.map(|card| String::from(&card.text.text())).unwrap_or_default();
             (paper, text)
         });
-        let message = self.assistant.unsent();
+        // What is being written to Lemma is there again the next time.
+        let message = if self.assistant.keep() { None } else { self.assistant.unsent() };
         Losses { files: files.collect(), notes: notes.collect(), message }
     }
 

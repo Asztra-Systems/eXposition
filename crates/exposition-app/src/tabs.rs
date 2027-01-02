@@ -334,7 +334,7 @@ impl TabHost for Tabs {
 }
 
 /// What a step is called in a menu, and the part of the menu it is in.
-fn words_of(step: Move) -> (u8, &'static str) {
+pub fn words_of(step: Move) -> (u8, &'static str) {
     match step {
         Move::Split(Side::Left) => (0, "Split to the left"),
         Move::Split(Side::Right) => (0, "Split to the right"),

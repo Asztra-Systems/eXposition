@@ -586,6 +586,20 @@ impl Library {
         Ok(Some(Link { paper, about: serde_json::from_str(&about)? }))
     }
 
+    /// Every entry of a project that stands for a PDF: its key, the PDF and what it was about.
+    pub fn citations(&self, scope: &Scope) -> Result<Vec<(String, Link)>> {
+        let db = self.db();
+        let Some(project) = project_of(&db, scope)? else { return Ok(Vec::new()) };
+        let query =
+            "SELECT key, number, path, hash, about FROM citations JOIN papers ON papers.number = citations.paper
+            WHERE citations.project = ?1 ORDER BY key";
+        let row = |row: &Row| Ok((row.get::<_, String>("key")?, paper_in(scope, row)?, row.get::<_, String>("about")?));
+        let rows = db.prepare(query)?.query_map([project], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(key, paper, about)| Ok((key, Link { paper, about: serde_json::from_str(&about)? })))
+            .collect()
+    }
+
     /// The entry no longer stands for a PDF. What is noted in that stays.
     pub fn unlink(&self, scope: &Scope, cited: Cited) -> Result<()> {
         let db = self.db();

@@ -1,4 +1,4 @@
-//! Talking to the Lemma of each provider: commands with their answers, and what comes
+//! Talking to every Lemma: commands with their answers, and what comes
 //! by itself.
 //!
 //! A command waits until Lemma runs. If Lemma ends before it has answered, one that can
@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use exposition_workspace::lemma::said::command;
-use exposition_workspace::lemma::{Engine, Gone, Line, Provider};
+use exposition_workspace::lemma::{Engine, Gone, Lane, Line, Provider};
 use exposition_workspace::wire::ToRuntime;
 use floem::prelude::*;
 use serde_json::Value;
@@ -52,9 +52,9 @@ struct Open {
     then: Then,
 }
 
-/// The Lemma of one provider, as this window knows it.
+/// One Lemma, as this window knows it.
 pub struct Side {
-    pub provider: Provider,
+    pub lane: Lane,
     pub engine: RwSignal<Engine>,
     open: RefCell<Vec<Open>>,
     /// What takes long, by the names of the commands that began it.
@@ -102,7 +102,7 @@ const AGAIN: Duration = Duration::from_secs(20);
 
 pub struct Engines {
     pub link: Rc<Link>,
-    sides: [Side; 2],
+    sides: Vec<Side>,
     /// Whether the researcher lets a ChatGPT plan pay.
     pub with_plan: Cell<bool>,
 }
@@ -140,8 +140,8 @@ fn can_repeat(op: &str) -> bool {
 
 impl Engines {
     pub fn new(link: Rc<Link>, scope: Scope, with_plan: bool) -> Self {
-        let side = |provider| Side {
-            provider,
+        let side = |lane| Side {
+            lane,
             engine: scope.create_rw_signal(Engine::Away),
             open: RefCell::default(),
             chores: RefCell::default(),
@@ -149,22 +149,24 @@ impl Engines {
             chore: scope.create_rw_signal(None),
             started: Cell::default(),
         };
-        Self { link, sides: Provider::ALL.map(side), with_plan: Cell::new(with_plan) }
+        Self { link, sides: Lane::all().map(side).collect(), with_plan: Cell::new(with_plan) }
     }
 
-    pub fn side(&self, provider: Provider) -> &Side {
-        self.sides.iter().find(|side| side.provider == provider).expect("there is one for each")
+    pub fn side(&self, lane: impl Into<Lane>) -> &Side {
+        let lane = lane.into();
+        self.sides.iter().find(|side| side.lane == lane).expect("there is one for each")
     }
 
     /// Have a Lemma run.
-    pub fn start(&self, provider: Provider) {
-        let side = self.side(provider);
+    pub fn start(&self, lane: impl Into<Lane>) {
+        let lane = lane.into();
+        let side = self.side(lane);
         if side.engine.with_untracked(|engine| matches!(engine, Engine::Ready(_) | Engine::Starting)) {
             return;
         }
         side.engine.set(Engine::Starting);
         side.started.set(Some(Instant::now()));
-        self.link.send(ToRuntime::Start { provider, with_plan: self.with_plan.get() });
+        self.link.send(ToRuntime::Start { lane, with_plan: self.with_plan.get() });
     }
 
     /// Say whether a plan may pay from now on. A Lemma that runs hears of it at once.
@@ -172,27 +174,30 @@ impl Engines {
         if self.with_plan.replace(with_plan) == with_plan || self.link.status.get_untracked() == Status::Away {
             return;
         }
-        if self.side(Provider::OpenAi).engine.with_untracked(|engine| !matches!(engine, Engine::Away)) {
-            self.link.send(ToRuntime::Start { provider: Provider::OpenAi, with_plan });
+        for side in self.sides.iter().filter(|side| side.lane.provider == Provider::OpenAi) {
+            if side.engine.with_untracked(|engine| !matches!(engine, Engine::Away)) {
+                self.link.send(ToRuntime::Start { lane: side.lane, with_plan });
+            }
         }
     }
 
     /// Ask for something, and have `then` get what comes of it. This is the name of the
     /// command.
-    pub fn ask(&self, provider: Provider, op: &str, fields: Value, then: impl FnOnce(Answer) + 'static) -> String {
+    pub fn ask(&self, lane: impl Into<Lane>, op: &str, fields: Value, then: impl FnOnce(Answer) + 'static) -> String {
         let (id, line) = command(op, fields);
-        self.ask_line(provider, op, id, Line::new(line), then)
+        self.ask_line(lane, op, id, Line::new(line), then)
     }
 
     /// The same for a command that has its name already.
     pub fn ask_line(
         &self,
-        provider: Provider,
+        lane: impl Into<Lane>,
         op: &str,
         id: String,
         line: Line,
         then: impl FnOnce(Answer) + 'static,
     ) -> String {
+        let lane = lane.into();
         // Lemma could not say which one it was that it did not take.
         if line.text().len() >= LONGEST_LINE {
             then(Err(Fault::new(TOO_LONG, "")));
@@ -200,22 +205,23 @@ impl Engines {
         }
         let open =
             Open { id: id.clone(), line: Some(line), sent: None, can_repeat: can_repeat(op), then: Box::new(then) };
-        self.side(provider).open.borrow_mut().push(open);
-        self.start(provider);
-        self.flush(provider);
+        self.side(lane).open.borrow_mut().push(open);
+        self.start(lane);
+        self.flush(lane);
         id
     }
 
     /// Say something that needs no answer. If nobody is there to hear it, it is let go.
-    pub fn tell(&self, provider: Provider, line: String) {
-        if self.side(provider).session().is_some() {
-            self.link.send(ToRuntime::Say { provider, line: Line::new(line) });
+    pub fn tell(&self, lane: impl Into<Lane>, line: String) {
+        let lane = lane.into();
+        if self.side(lane).session().is_some() {
+            self.link.send(ToRuntime::Say { lane, line: Line::new(line) });
         }
     }
 
     /// Send what was not sent yet to the process that is there.
-    fn flush(&self, provider: Provider) {
-        let side = self.side(provider);
+    fn flush(&self, lane: Lane) {
+        let side = self.side(lane);
         let Some(session) = side.session() else { return };
         let mut lines = Vec::new();
         for open in &mut *side.open.borrow_mut() {
@@ -226,14 +232,14 @@ impl Engines {
             lines.extend(if open.can_repeat { open.line.clone() } else { open.line.take() });
         }
         for line in lines {
-            self.link.send(ToRuntime::Say { provider, line });
+            self.link.send(ToRuntime::Say { lane, line });
         }
     }
 
     /// A Lemma stands like this from now on. Returns whether another process is there
     /// than before.
-    pub fn stands(&self, provider: Provider, engine: Engine) -> bool {
-        let side = self.side(provider);
+    pub fn stands(&self, lane: Lane, engine: Engine) -> bool {
+        let side = self.side(lane);
         let before = side.session();
         let gone = match &engine {
             Engine::Gone(gone) => Some(gone.clone()),
@@ -247,7 +253,7 @@ impl Engines {
         if let Some(gone) = gone {
             self.ended(side, &gone);
         }
-        self.flush(provider);
+        self.flush(lane);
         now.is_some() && now != before
     }
 
@@ -270,7 +276,7 @@ impl Engines {
         let waits = !side.open.borrow().is_empty();
         let may_start = side.started.get().is_none_or(|at| at.elapsed() > AGAIN);
         if waits && matches!(gone, Gone::Ended | Gone::Closed) && may_start {
-            return self.start(side.provider);
+            return self.start(side.lane);
         }
         for open in side.open.take() {
             // What has left may have arrived.
@@ -290,7 +296,7 @@ impl Engines {
                 Some(reason) => Gone::NotStarted(reason.to_owned()),
                 None => Gone::Ended,
             };
-            self.stands(side.provider, Engine::Gone(gone));
+            self.stands(side.lane, Engine::Gone(gone));
         }
     }
 
@@ -304,8 +310,8 @@ impl Engines {
     }
 
     /// Take the answer to a command. What is none is given back.
-    pub fn take(&self, provider: Provider, said: Value) -> Option<Value> {
-        let side = self.side(provider);
+    pub fn take(&self, lane: Lane, said: Value) -> Option<Value> {
+        let side = self.side(lane);
         let word = said["event"].as_str().unwrap_or_default();
         if word == "done" {
             let name = said["chore"].as_str().unwrap_or_default();
@@ -324,7 +330,15 @@ impl Engines {
         let at = side.open.borrow().iter().position(|open| open.id == id);
         // It is for another window, or the second time.
         let Some(at) = at else { return Some(said) };
-        let open = side.open.borrow_mut().remove(at);
+        let mut open = side.open.borrow_mut().remove(at);
+        if said["code"] == "not_running" && open.can_repeat && side.lane.seat > 0 {
+            // It went to rest while this was on its way.
+            open.sent = None;
+            side.open.borrow_mut().push(open);
+            side.engine.set(Engine::Away);
+            self.start(side.lane);
+            return None;
+        }
         if word == "error" {
             let code = said["code"].as_str().unwrap_or("internal");
             (open.then)(Err(Fault::new(code, said["detail"].as_str().unwrap_or_default())));
@@ -338,9 +352,10 @@ impl Engines {
     }
 
     /// End what takes long.
-    pub fn cancel(&self, provider: Provider) {
-        if let Some(chore) = self.side(provider).chore.get_untracked() {
-            self.ask(provider, "cancel", serde_json::json!({ "chore": chore }), |_| {});
+    pub fn cancel(&self, lane: impl Into<Lane>) {
+        let lane = lane.into();
+        if let Some(chore) = self.side(lane).chore.get_untracked() {
+            self.ask(lane, "cancel", serde_json::json!({ "chore": chore }), |_| {});
         }
     }
 }

@@ -6,17 +6,20 @@
 use std::rc::Rc;
 
 use exposition_workspace::lemma::Engine;
+use exposition_workspace::lemma::said::Count;
 use floem::AnyView;
 use floem::event::{EventCallbackConfig, EventPropagation, Phases};
 use floem::prelude::*;
 use floem::views::editor::command::CommandExecuted;
 use floem::views::editor::keypress::{KeypressKey, KeypressMap};
 use floem::views::editor::text::{Document, SimpleStyling, WrapMethod};
+use xvc_core::Side;
 
 use crate::answer::{COLUMN, enlarge, leave_words};
 use crate::assistant::choices::{Leave, Pays, Web};
 use crate::assistant::thread::{Notice, Passage, Thread};
 use crate::evidence;
+use crate::materials;
 use crate::menu::{Menu, menu_icon, opening};
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt};
@@ -44,16 +47,16 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
             !String::from(&draft.text()).trim().is_empty()
         })
     };
-    let focused = RwSignal::new(false);
+    let (focused, is_public) = (RwSignal::new(false), thread.is_public);
     let sending = thread.is_sending;
     let free = move || has_text.get() && !sending.get();
     let send = |is_now: bool| {
         let (shell, thread) = (shell.clone(), thread.clone());
         move || {
             if is_now {
-                shell.assistant.send_now()
+                shell.assistant.send_now(&thread)
             } else {
-                shell.assistant.send()
+                shell.assistant.send_in(&thread)
             }
             thread.focus_composer();
         }
@@ -81,23 +84,44 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
         free,
         send(false),
     );
+    let attaching = {
+        let (own, thread) = (shell.clone(), thread.clone());
+        menu_icon(shell, icon::PLUS, "Attach files", move || materials::menu(&own, &thread))
+            .style(move |s| s.apply_if(is_public, |s| s.hide()))
+    };
+    // Half of a narrow dock has no room for the words beside the signs.
+    let is_tight = RwSignal::new(false);
     let sheet = Stack::vertical()
         .children((
             about(shell, thread),
+            materials::cards(shell, thread),
             field(shell, thread, small, focused),
             Stack::horizontal()
                 .children((
-                    scope(shell, thread),
-                    permission(shell, thread),
+                    attaching,
+                    scope(shell, thread, is_tight),
+                    permission(shell, thread, is_tight),
                     options(shell, thread),
                     spacer(),
-                    Stack::new()
-                        .children(now)
-                        .style(move |s| s.apply_if(!is_open.get() || !has_text.get(), |s| s.hide())),
-                    first,
+                    Stack::horizontal()
+                        .children((
+                            Stack::new()
+                                .children(now)
+                                .style(move |s| s.apply_if(!is_open.get() || !has_text.get(), |s| s.hide())),
+                            first,
+                        ))
+                        .style(|s| s.flex_shrink(0.0).gap(6.0)),
                 ))
-                .style(|s| s.width_full().min_width(0.0).items_center().gap(6.0)),
+                .style(|s| {
+                    s.width_full().min_width(0.0).items_center().gap(6.0).flex_wrap(floem::taffy::FlexWrap::Wrap)
+                }),
         ))
+        .on_event_cont(listener::LayoutChanged, move |_, e| {
+            let now = e.new_box.width() < 380.0;
+            if e.new_box.width() > 0.0 && is_tight.get_untracked() != now {
+                is_tight.set(now);
+            }
+        })
         .style(move |s| {
             s.width_full()
                 .max_width(COLUMN + 40.0)
@@ -110,6 +134,7 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
                 .ring(if focused.get() { theme::focus() } else { theme::border() })
                 .floating()
         });
+    thread.sheet.set(Some(sheet.id()));
     let hint = text(move || {
         if is_open.get() {
             "Enter asks it next · Ctrl+Enter adds it now · Shift+Enter for a new line"
@@ -125,7 +150,7 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
             Stack::horizontal().children((spacer(), hint.style(|s| s.color(theme::subtle()).font_size(11.5)))).style(
                 move |s| {
                     let s = s.width_full().max_width(COLUMN + 40.0).padding_horiz(4.0);
-                    s.apply_if(small.get(), |s| s.hide())
+                    s.apply_if(small.get() || is_tight.get(), |s| s.hide())
                 },
             ),
         ))
@@ -135,6 +160,7 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
 fn field(shell: &Rc<Shell>, thread: &Rc<Thread>, small: Memo<bool>, focused: RwSignal<bool>) -> impl IntoView + use<> {
     let keys = KeypressMap::default();
     let assistant = shell.assistant.clone();
+    let (pasting, in_thread, sending) = (shell.clone(), thread.clone(), thread.clone());
     // As large as the messages, of which this will be one.
     let size = Memo::new(|_| (14.0 * theme::chat_scale()).round());
     let styling = move || {
@@ -145,11 +171,19 @@ fn field(shell: &Rc<Shell>, thread: &Rc<Thread>, small: Memo<bool>, focused: RwS
     let editor = TextEditor::with_key_handler("", move |editor, pressed: &KeypressKey| {
         if pressed.key == Key::Named(NamedKey::Enter) && !pressed.modifiers.shift() {
             if pressed.modifiers.ctrl() {
-                assistant.send_now()
+                assistant.send_now(&sending)
             } else {
-                assistant.send()
+                assistant.send_in(&sending)
             }
             return CommandExecuted::Yes;
+        }
+        match materials::pastes(&pressed.key, pressed.modifiers) {
+            Some(true) => {
+                materials::paste_plain(&in_thread);
+                return CommandExecuted::Yes;
+            }
+            Some(false) if materials::paste(&pasting, &in_thread) => return CommandExecuted::Yes,
+            _ => {}
         }
         keys.handle_keypress(editor, pressed)
     })
@@ -260,6 +294,9 @@ fn chip(shell: &Rc<Shell>, thread: &Rc<Thread>, passage: &Passage, is_earlier: b
             words.style(|s| s.color(theme::muted()).min_width(0.0).text_ellipsis()),
         ))
         .on_click(move |_| {
+            if one.is_in_paper() {
+                return reveal.assistant.show_in_paper(&one);
+            }
             let followed = is_earlier.then(|| Effect::untrack(|| reveal.assistant.subject_shown(&reveal, &one)).1);
             match followed.flatten().map_or_else(|| reveal.assistant.locate(&reveal, &one), Ok) {
                 Ok(range) => reveal.reveal_in(&one.path, range),
@@ -316,10 +353,15 @@ fn standing(
     svg: impl Fn() -> &'static str + 'static,
     label: impl Fn() -> String + 'static,
     color: impl Fn() -> Color + Copy + 'static,
+    is_tight: RwSignal<bool>,
 ) -> Button {
     let label = Memo::new(move |_| label());
     press_button()
-        .children((icon_of(svg, 13.0, color), text(move || label.get()).style(|s| s.min_width(0.0).text_ellipsis())))
+        .children((
+            icon_of(svg, 13.0, color),
+            text(move || label.get())
+                .style(move |s| s.min_width(0.0).text_ellipsis().apply_if(is_tight.get(), |s| s.hide())),
+        ))
         .semantics(move |node| node.set_label(label.get()))
         .style(move |s| {
             s.height(26.0)
@@ -338,7 +380,7 @@ fn standing(
 }
 
 /// What Lemma may look at for the next question: the project, nothing, or the web.
-fn scope(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
+fn scope(shell: &Rc<Shell>, thread: &Rc<Thread>, is_tight: RwSignal<bool>) -> impl IntoView + use<> {
     let (with_project, is_public) = (thread.with_project, thread.is_public);
     let name = thread.project.as_ref().map(|project| project.shown());
     let label = {
@@ -350,7 +392,7 @@ fn scope(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
         }
     };
     let svg = move || if is_public { icon::SEARCH } else { icon::FOLDER };
-    let button = standing(svg, label, move || if is_public { theme::warning().text } else { theme::muted() });
+    let button = standing(svg, label, move || if is_public { theme::warning().text } else { theme::muted() }, is_tight);
     opening(shell, button.into_any(), move || {
         let mut menu = Menu::default();
         if let Some(name) = &name {
@@ -373,6 +415,8 @@ pub fn with_new(menu: Menu) -> Menu {
     menu.row("New conversation", "", |shell| {
         shell.assistant.begin(true, false).focus_composer();
     })
+    .row("Split right", "", |shell| shell.split_lemma(Side::Right))
+    .row("Split below", "", |shell| shell.split_lemma(Side::Below))
     .row("New, without the project", "", |shell| {
         shell.assistant.begin(false, false).focus_composer();
     })
@@ -395,7 +439,7 @@ fn look_up(shell: &Rc<Shell>) {
 }
 
 /// How far the next question may go with the files.
-fn permission(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
+fn permission(shell: &Rc<Shell>, thread: &Rc<Thread>, is_tight: RwSignal<bool>) -> impl IntoView + use<> {
     let (assistant, one, draft) = (shell.assistant.clone(), thread.clone(), thread.draft.clone());
     let leave = Memo::new(move |_| {
         draft.cache_rev().track();
@@ -404,7 +448,7 @@ fn permission(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
         // Before there is a question, this is how far one may go that wants a change.
         let is_open = text.trim().is_empty() && one.leave.get().is_none();
         let leave = assistant.leave_for(&one, if is_open { "Change this." } else { &text });
-        (leave, if is_open && leave == Leave::Auto { "Changes when you ask" } else { leave_words(leave) })
+        (leave, if one.leave.get().is_none() { "Auto" } else { leave_words(leave) })
     });
     let svg = move || match leave.get().0 {
         Leave::Off => icon::BOOK_OPEN,
@@ -414,7 +458,14 @@ fn permission(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
         Leave::Off => theme::muted(),
         _ => theme::accent_text(),
     };
-    let button = standing(svg, move || leave.get().1.into(), color);
+    let button = with_live_tip(standing(svg, move || leave.get().1.into(), color, is_tight), move || {
+        let now = match leave.get().0 {
+            Leave::Off => "This question only reads.",
+            Leave::Ask => "Lemma asks before each change.",
+            Leave::Auto => "Lemma may change files. To delete one it always asks.",
+        };
+        if leave.get().1 == "Auto" { format!("The question decides. {now}") } else { now.into() }
+    });
     let (with_project, has_project) = (thread.with_project, thread.project.is_some());
     let (assistant, thread) = (shell.assistant.clone(), thread.clone());
     opening(shell, button.into_any(), move || {
@@ -423,7 +474,7 @@ fn permission(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
         let is_trusted = project.as_ref().and_then(|project| assistant.trusts(project));
         let mut menu = Menu::default();
         let ways = [
-            (None, "As the question says"),
+            (None, "Auto"),
             (Some(Leave::Off), leave_words(Leave::Off)),
             (Some(Leave::Ask), leave_words(Leave::Ask)),
             (Some(Leave::Auto), leave_words(Leave::Auto)),
@@ -443,14 +494,10 @@ fn permission(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
                 }
             });
         }
-        menu = menu.rule().note(
-            "This is for the next question and what is open now. By itself, a question that only asks for an explanation \
-             changes no file. To delete something always asks first."
-                .into(),
-        );
         if let Some(project) = project {
+            menu = menu.rule();
             let (label, next) = match is_trusted {
-                Some(true) => ("Stop trusting this project", false),
+                Some(true) => ("Revoke project trust", false),
                 _ => ("Trust this project…", true),
             };
             menu = menu.row(label, "", move |shell| {
@@ -525,12 +572,15 @@ fn options_menu(shell: &Rc<Shell>, thread: &Rc<Thread>) -> Menu {
     } else {
         menu = menu.row("Model", model_name, move |shell| shell.show_menu_beside(model_menu(shell, &pick)));
     }
-    let limits = chosen.limits();
+    let has_count = Effect::untrack(|| !shell.assistant.engines.side(thread.provider).is_ready())
+        || Effect::untrack(|| shell.assistant.engines.side(thread.provider).has("unlimited_requests"));
+    let limits = chosen.limits(has_count);
     let limits = match (limits.requests, limits.seconds, &limits.dollars) {
         (None, None, None) => "Usual".into(),
         (_, _, Some(dollars)) => format!("${dollars}"),
-        (Some(requests), ..) => format!("{requests} requests"),
         (_, Some(seconds), _) => format!("{} min", seconds / 60),
+        (Some(Count::Without(_)), ..) => "None".into(),
+        (Some(requests), ..) => requests.said(),
     };
     menu = menu
         .row("Effort", chosen.effort.clone().unwrap_or_else(|| "Usual".into()), move |shell| {
@@ -540,17 +590,8 @@ fn options_menu(shell: &Rc<Shell>, thread: &Rc<Thread>) -> Menu {
             let choices = four.choices;
             enlarge(&four, "Questions from here on".into(), move || crate::connect::limits(choices).into_any());
         })
-        .row("Programs", programs, move |shell| shell.show_menu_beside(programs_menu(shell, &one)))
+        .row("Computation", programs, move |shell| shell.show_menu_beside(programs_menu(shell, &one)))
         .row("Helpers", word(chosen.helpers), move |shell| shell.show_menu_beside(helpers_menu(&two)));
-    // What is looked up in public never has a file of the researcher.
-    if !thread.is_public {
-        let files = match chosen.programs.inputs.len() {
-            0 => "None".into(),
-            count => count.to_string(),
-        };
-        let thread = thread.clone();
-        menu = menu.row("Files for programs", files, move |shell| _ = crate::bring::files(shell, &thread));
-    }
     if thread.is_public {
         let is_live = chosen.web == Web::Live;
         menu = menu
@@ -625,7 +666,7 @@ fn programs_menu(shell: &Rc<Shell>, thread: &Rc<Thread>) -> Menu {
             thread.choices.update(|one| one.programs.leave = leave);
             if let Some(open) = Effect::untrack(|| thread.open_question()) {
                 let programs = thread.choices.with_untracked(|one| one.programs.clone());
-                shell.assistant.set_programs(&open, &programs);
+                shell.assistant.set_programs(&open, &shell.assistant.within(&open, programs));
             }
         });
     }

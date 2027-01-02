@@ -8,7 +8,7 @@ use floem::Clipboard;
 use floem::prelude::*;
 use floem_renderer::usvg;
 
-use crate::prose::{self, Ink, Level, Look, Span};
+use crate::prose::{self, Ink, Level, Look, OnPage, PageLink, Span};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{icon, icon_of, press_button, quiet_scroll, spacer, text, with_live_tip};
 
@@ -21,11 +21,27 @@ pub struct Room {
     /// Whether the newest answer is to stay in view. It is not where somebody reads
     /// something else.
     pub follows: RwSignal<bool>,
+    /// Where a page leads that an answer names.
+    pages: RwSignal<Option<OnPage>>,
 }
 
 impl Room {
     pub fn new() -> Self {
-        Self { width: RwSignal::new(760.0), height: RwSignal::new(0.0), follows: RwSignal::new(true) }
+        Self {
+            width: RwSignal::new(760.0),
+            height: RwSignal::new(0.0),
+            follows: RwSignal::new(true),
+            pages: RwSignal::new(None),
+        }
+    }
+
+    /// The same for one answer, where this happens with the pages that it names.
+    pub fn leading(self, follow: impl Fn(&PageLink) + 'static) -> Self {
+        Self { pages: RwSignal::new(Some(Rc::new(follow))), ..self }
+    }
+
+    pub fn on_page(self) -> Option<OnPage> {
+        self.pages.get_untracked()
     }
 
     /// Whether that is another width than before.
@@ -39,6 +55,11 @@ impl Room {
 
     pub fn is_narrow(self) -> bool {
         self.width.get() < 415.0
+    }
+
+    /// Beside others in a small window. Words need all of it then.
+    pub fn is_slim(self) -> bool {
+        self.width.get() < 260.0
     }
 
     /// Between the pane's edge and a bubble or Lemma's mark.
@@ -94,7 +115,7 @@ pub fn framed(picture: AnyView, spoken: String, source: String, has_picture: boo
         Stack::new().children(picture).style(|s| s.min_width_full().justify_center().items_center()),
     ))
     .style(move |s| s.width_full().min_width(0.0).apply_if(as_source.get(), |s| s.hide()));
-    let source = vec![Span { text: source, look: Look::Code(Ink::Text), level: Level::Line }];
+    let source = vec![Span { text: source, look: Look::Code(Ink::Text), level: Level::Line, to: None }];
     let source = quiet_scroll(Scroll::new(prose::code(source, || 12.5 * theme::chat_scale() as f32)))
         .style(move |s| s.max_width_full().min_width(0.0).apply_if(!as_source.get(), |s| s.hide()));
     let toggle = press_button()
@@ -178,7 +199,7 @@ pub fn code(code: Code, room: Room) -> impl IntoView {
     ))
     .style(|s| s.width_full().min_width(0.0));
     let output = code.output.map(|output| {
-        let printed = vec![Span { text: output.into(), look: Look::Code(Ink::Output), level: Level::Line }];
+        let printed = vec![Span { text: output.into(), look: Look::Code(Ink::Output), level: Level::Line, to: None }];
         Stack::horizontal()
             .children((Label::new("Example output"), prose::code(printed, size)))
             .style(move |s| {

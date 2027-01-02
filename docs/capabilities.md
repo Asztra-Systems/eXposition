@@ -64,6 +64,10 @@ Checked with small manuscripts of three to five files, two of them with the same
 | Leave alone what cannot certainly be restored: no bin, a bin that is off, too small or too full, a network folder, a path that is too long, or anything that cannot be measured | Test of each decision, with results as Windows would give them. A network path without a bin: tried with Windows itself, for a file and a folder |
 | Call something deleted only if Windows names it in the bin; say so if it is gone and not there | Test |
 | Keep text, caret, undo and redo of an open file through a new name, another folder, or a deletion that is refused, and save to the new place | Test, driven |
+| Drag files and folders to another folder of the list, or copy them with Ctrl. A closed folder opens under the pointer, and Escape ends it | Test, by hand |
+| Copy files and folders from File Explorer into a folder of the project | Test, by hand |
+| Ask when a name is taken, and never replace anything, also when the name is taken at the last moment | Test, by hand |
+| Drag an open chapter with changes that are not saved: they go along, and the next save is at the new place | Test, by hand |
 | Ask before the undo history of a file is lost by a rename or a move | Test, driven |
 | Keep what is typed in a file while it is being deleted, and write the file again only when told to | Test, with a stand-in for the bin |
 | Bring the table of contents up to date in the same build that changes a heading or its page | Test, driven |
@@ -423,6 +427,27 @@ Only in the demonstration, which is not part of a build without debug assertions
 | Ask without a project: nothing of it is sent, not even names | Test, driven |
 | Search in public without anything of the project, and list the sources | Test, driven with stand-ins for both providers |
 
+### PDFs and files for Lemma
+
+Driven with papers made for this: two of the same name in different folders, one of 400 pages, a scan, a page of formulas and one that was replaced during the conversation. What the stand-in for the provider received was compared with the files.
+
+| Capability | Checked by |
+|---|---|
+| Find a PDF of the project that is not open, by its words, its name or its title, and read only the pages that matter | Test, driven |
+| Lead from an answer to the page it names, with the passage marked | Test, driven |
+| Find a word on page 397 of 400 | Driven |
+| Look at a page as a picture where the model can, such as a scan | Test, driven |
+| Say that a page is a scan, or that its formulas can be misread; tell that apart from no match, a password and damage | Test, driven |
+| Say that a PDF was replaced since the answer, and refuse to read the old version in its place | Test, driven |
+| Send nothing of a PDF outside the project, and nothing of the files beside a PDF that was opened alone | Test, driven, by what the provider received |
+| Ask about a passage selected in any PDF, with its page | Test |
+| Attach files of any place with **+**, from the list of files, from File Explorer or by pasting a picture, several at a time | Test. The list and File Explorer also driven, with the mouse |
+| Make an editable card of a long paste | Test |
+| Let a file be read and let programs use it by two separate choices | Test, driven |
+| Give a text to Lemma letter for letter, with letters from several scripts | Test, driven |
+| Attach what is on the screen of an open file, saved or not | Test, driven |
+| Bring back an unsent message with its files after a restart, and ask nothing by itself | Test, driven |
+
 ### Lemma's accounts, limits and work
 
 | Capability | Checked by |
@@ -432,6 +457,14 @@ Only in the demonstration, which is not part of a build without debug assertions
 | Ask before another account pays for a conversation, and never pay with another by itself | Test, driven |
 | Queue questions, add to the one that is open, pause, go on and stop | Test, driven |
 | Pause at a limit, and go on with more of what was used up | Test for requests, time and cost. Requests also driven |
+| With a plan, go past 24 requests with no count of them; keep to a count that you have set | Test, driven |
+| Set up what a calculation needs after one yes: with its size, a way to cancel, and the calculation once it is there | Test, driven with a stand-in for PyPI |
+| Ask again for nothing that is there, also without a network | Driven |
+| Set up common packages without asking, only if you chose that; fetch and look up nothing with **Never download** | Driven, by the list of what was fetched |
+| Refuse a package that is not the one PyPI names, and one that broke off | Driven |
+| Go on with a question whose approval was still open when Lemma ended | Test, driven |
+| Have two conversations beside each other answered at the same time, each with its own message, files, approval and **Stop** | Test, driven |
+| Close one of them while it is answered: it is finished in the background, and the other goes on | Driven |
 | Persist, programs, a helper that works alone and one that looks for errors | Driven |
 | Check a coloring of a graph and a refutation, and refuse wrong ones | Package test. The coloring also driven |
 | Bring a file of yours to programs, with the columns that you choose | Test, driven |
@@ -686,14 +719,18 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 - Your question and what Lemma reads for it leave your computer. Conversations on this computer are not encrypted.
 - Which words of a question ask for a change is told from its first words, in English. In doubt it only reads, or asks. The button beside the project decides instead.
 - What a passage depends on is found by reading the text: labels, citations, commands and definitions. What a package or a macro makes up is not found. Lemma can still read the files.
-- It reads and writes texts of the project: LaTeX, Typst, bibliographies, Lean and plain text. It reads no notebook and none of your PDFs, and sees figures only as files.
-- A passage selected in another PDF cannot be sent.
+- It writes texts of the project: LaTeX, Typst, bibliographies, Lean and plain text. It reads these, PDFs, pictures and tables of values. It reads no notebook.
+- The text of a PDF is taken as the file has it. Formulas come as one line and can be misread, and a scan has no text at all. Both can be looked at as a picture only if the model can do that. Nothing is recognized on this computer.
+- A PDF that a bibliography names outside the project is read only once you have allowed it for that conversation.
+- A folder cannot be attached, only the files in it.
 - It reads goals only from a Lean file that is open while its server runs. It starts none.
-- One conversation works at a time with each provider. Questions in another wait.
+- Three conversations can work at a time with each provider. Questions in a fourth wait.
+- Two conversations that stand beside each other in a small window have little room. Below about 180 points a button of a card can reach over its edge.
 - A conversation keeps its provider and model.
 - The dollars are list prices and an upper estimate, not your bill. A ChatGPT plan has a limit of its own that is not shown.
 - Without a window, files are read as they are saved and nothing is changed.
-- C++, Lean with Mathlib and packages from PyPI have to be fetched first. None of these downloads was tried from eXposition.
+- Programs in C++ and proofs in Lean with Mathlib need a download that is always asked about. Only packages with a wheel for Windows can be used. From eXposition, these downloads were tried with a stand-in for PyPI only.
+- Where Windows cannot cut a program off from your files and the network, none is run. Asking and reading go on.
 - Which Lemma is used is fixed for each version of eXposition. Another one is refused, also a newer one.
 - Its icon may be hidden behind the **^** arrow of the taskbar. Windows decides that.
 - The connection between the programs is open to your Windows account only. Another program that runs under your account could use it to ask questions that your account pays for, to read conversations, or to quit.
@@ -818,7 +855,8 @@ Papers you refer to, measured on 28 December 2026 with a development build. The 
 **Interface**
 - The theme does not follow Windows.
 - The window is drawn with OpenGL where the driver can do that. If your driver shows something wrong, set the variable `WGPU_BACKEND` to `vulkan` before you start eXposition. It then takes more memory.
-- Files are moved with the menu, not by dragging, and one at a time. There is no undo for it, but deleted files can be restored from the Recycle Bin.
+- There is no undo for moving files, by the menu or with the mouse. Deleted files can be restored from the Recycle Bin.
+- Files cannot be dragged out of eXposition into another program.
 - After a project was moved and found again with **Locate…**, its tabs come back where they were, but which parts of the window are shown, and the place on the pages, start anew.
 - Open Lean files are not opened again with a project.
 - A text that another window had when the project was opened comes back the next time among the other texts, not in the place that it had.

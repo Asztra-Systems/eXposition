@@ -15,9 +15,11 @@ use crate::assistant::Enlarged;
 use crate::assistant::thread::{Asked, Thread};
 use crate::composer;
 use crate::history;
+use crate::mascot;
 use crate::menu::{Menu, menu_icon};
 use crate::reply::Room;
 use crate::shell::Shell;
+use crate::talks::{self, Talks};
 use crate::theme::{self, StyleExt};
 use crate::widgets::{
     Emphasis, button, icon, icon_button, icon_button_of, maybe, press_button, quiet_scroll, spacer, text,
@@ -29,12 +31,9 @@ const TOP: f64 = 18.0;
 const SUGGESTIONS: [&str; 2] = ["Is this correct?", "Which assumptions does this use?"];
 
 /// The dock. It is there without an open paper as well.
-pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
+pub fn view(shell: &Rc<Shell>, talks: Talks) -> impl IntoView + use<> {
     let current = shell.assistant.current;
-    let own = shell.clone();
-    let threads = Stack::new()
-        .keyed_children(move || [current.get()], |thread| thread.number, move |thread| thread_view(&own, &thread))
-        .style(|s| s.width_full().flex_grow(1.0).flex_basis(0.0).min_width(0.0).min_height(0.0));
+    let threads = talks::view(talks);
     Stack::vertical()
         .children((header(shell), threads))
         // Escape leads back to the conversation from wherever the keyboard is here,
@@ -54,8 +53,9 @@ pub fn view(shell: &Rc<Shell>) -> impl IntoView + use<> {
         .style(|s| s.size_full().min_width(0.0).min_height(0.0))
 }
 
-fn thread_view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
+pub fn thread_view(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
     let view = Stack::vertical();
+    thread.area.set(Some(view.id()));
     #[cfg(debug_assertions)]
     let view = view.children(maybe(crate::staged::controls(shell, thread)));
     view.children((messages(shell, thread), composer::view(shell, thread)))
@@ -66,21 +66,15 @@ fn header(shell: &Rc<Shell>) -> impl IntoView + use<> {
     let (panes, expand, hide) = (shell.panes, shell.clone(), shell.clone());
     let is_expanded = Memo::new(move |_| panes.is_lemma_expanded());
     let current = shell.assistant.current;
-    let pill =
-        Stack::horizontal().children((icon(icon::BOT, 14.0, theme::accent_text), Label::new("Lemma"))).style(|s| {
-            s.height(26.0)
-                .flex_shrink(0.0)
-                .gap(6.0)
-                .padding_horiz(10.0)
-                .items_center()
-                .border_radius(7.0)
-                .background(theme::accent_strong())
-                .color(theme::accent_text())
-                .font_size(12.5)
-                .medium()
-        });
-    let title = text(move || current.with(|thread| thread.title.get()))
-        .style(|s| s.color(theme::muted()).font_size(12.5).min_width(0.0).text_ellipsis());
+    let mark = Stack::horizontal()
+        .children((mascot::view(mascot::Mascot::new()), Label::new("Lemma").style(|s| s.font_size(13.5).semibold())))
+        .style(|s| s.flex_shrink(0.0).gap(3.0).items_center());
+    let dock = shell.assistant.dock;
+    // A tab says it otherwise.
+    let is_one = Memo::new(move |_| dock.layout.with(|layout| layout.tabs().len() < 2));
+    let title = text(move || current.with(|thread| thread.title.get())).style(move |s| {
+        s.apply_if(!is_one.get(), |s| s.hide()).color(theme::muted()).font_size(12.5).min_width(0.0).text_ellipsis()
+    });
     let (list, settings) = (shell.clone(), shell.clone());
     let is_alone = {
         // With nothing else open there is nothing that it could cover.
@@ -89,7 +83,7 @@ fn header(shell: &Rc<Shell>) -> impl IntoView + use<> {
     };
     Stack::horizontal()
         .children((
-            pill,
+            mark,
             title,
             spacer(),
             menu_icon(shell, icon::PLUS, "New conversation", || composer::with_new(Menu::default())),
@@ -347,7 +341,7 @@ fn empty(shell: &Rc<Shell>, thread: &Rc<Thread>, last: Memo<Option<u64>>) -> imp
             "Ask Lemma about the paper",
             "Select a passage in the source or on the page, then ask about it in your own words.",
         ),
-        _ => ("Ask Lemma", "Lemma can see nothing of your files here. Open a project to ask about a paper."),
+        _ => ("Ask Lemma", "Lemma sees only what you attach here. Open a project to ask about all of it."),
     };
     let suggestions: Vec<AnyView> = SUGGESTIONS
         .into_iter()

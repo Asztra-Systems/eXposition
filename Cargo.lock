@@ -1074,8 +1074,10 @@ dependencies = [
 name = "exposition-workspace"
 version = "0.1.0"
 dependencies = [
+ "clipboard-win",
  "flate2",
  "hayro 0.9.0",
+ "image",
  "interprocess",
  "regex",
  "roxmltree",

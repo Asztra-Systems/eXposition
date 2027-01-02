@@ -6,13 +6,17 @@
 //! here ever chooses who pays.
 
 use exposition_workspace::lemma::Provider;
-use exposition_workspace::lemma::said::Limits;
+use exposition_workspace::lemma::said::{Count, Limits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// The usual limits of a question that may go on by itself, as on the command line.
+/// The usual limits of a question that a key pays for.
 pub const REQUESTS: u64 = 24;
+/// How long one may go on by itself. With a plan nobody pays for each request.
 pub const SECONDS: u64 = 900;
+pub const PLAN_SECONDS: u64 = 3600;
+/// How long one program may run.
+pub const PROGRAM_SECONDS: u64 = 1800;
 pub const DOLLARS: &str = "2.00";
 
 /// Who pays for a question.
@@ -79,7 +83,31 @@ impl Web {
     }
 }
 
-/// The limit in dollars of a question that may go on by itself.
+/// What may be downloaded for a program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Downloads {
+    /// Each time, once for all that is missing.
+    #[default]
+    Ask,
+    /// What everybody uses comes by itself, within bounds that Lemma keeps.
+    Common,
+    Never,
+}
+
+impl<'de> Deserialize<'de> for Downloads {
+    /// An earlier version had a yes or a no here. Whoever had said yes meant packages.
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(from)? {
+            Value::Bool(true) => Self::Common,
+            Value::String(word) if word == "common" => Self::Common,
+            Value::String(word) if word == "never" => Self::Never,
+            _ => Self::Ask,
+        })
+    }
+}
+
+/// The limit in dollars of a question that a key pays for.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dollars {
@@ -94,8 +122,8 @@ pub enum Dollars {
 #[serde(default)]
 pub struct Programs {
     pub leave: Leave,
-    /// What they need may be downloaded.
-    pub acquire: bool,
+    #[serde(alias = "acquire")]
+    pub downloads: Downloads,
     /// They may leave files for good.
     pub keep: bool,
     pub keep_large: bool,
@@ -109,7 +137,7 @@ pub struct Programs {
 }
 
 /// A file that Lemma keeps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     pub item: String,
     pub name: String,
@@ -122,7 +150,7 @@ impl Default for Programs {
     fn default() -> Self {
         Self {
             leave: Leave::Ask,
-            acquire: false,
+            downloads: Downloads::Ask,
             keep: true,
             keep_large: false,
             lean: false,
@@ -134,17 +162,21 @@ impl Default for Programs {
 }
 
 impl Programs {
-    pub fn fields(&self) -> Option<Value> {
+    /// As Lemma is told. `asks` says whether it can ask before it downloads something.
+    pub fn fields(&self, asks: bool) -> Option<Value> {
         if self.leave == Leave::Off {
             return None;
         }
+        let acquire = match self.downloads {
+            Downloads::Ask if asks => json!("ask"),
+            Downloads::Common if asks => json!("common"),
+            _ => json!(false),
+        };
         let mut fields = json!({
-            "permission": self.leave.permission(), "acquire": self.acquire, "keep": self.keep,
+            "permission": self.leave.permission(), "acquire": acquire, "keep": self.keep,
             "keep_large": self.keep && self.keep_large, "lean": self.lean,
         });
-        if let Some(seconds) = self.seconds {
-            fields["seconds"] = seconds.clamp(60, 86_400).into();
-        }
+        fields["seconds"] = self.seconds.unwrap_or(PROGRAM_SECONDS).clamp(60, 86_400).into();
         if let Some(memory) = self.memory_gb {
             fields["memory_gb"] = memory.into();
         }
@@ -201,6 +233,34 @@ impl Default for Choices {
 }
 
 impl Choices {
+    /// What a conversation that goes on has once the settings are others. A conversation chooses its model, its effort
+    /// and who pays by itself. What it may do by itself is never more than it was, and less if the settings say less.
+    pub fn after(&self, before: &Self, now: &Self) -> Self {
+        fn take<T: Clone + PartialEq>(own: &mut T, before: &T, now: &T) {
+            if before != now {
+                *own = now.clone();
+            }
+        }
+        let mut own = self.clone();
+        take(&mut own.requests, &before.requests, &now.requests);
+        take(&mut own.seconds, &before.seconds, &now.seconds);
+        take(&mut own.dollars, &before.dollars, &now.dollars);
+        take(&mut own.documents, &before.documents, &now.documents);
+        take(&mut own.programs.downloads, &before.programs.downloads, &now.programs.downloads);
+        take(&mut own.programs.keep, &before.programs.keep, &now.programs.keep);
+        take(&mut own.programs.keep_large, &before.programs.keep_large, &now.programs.keep_large);
+        take(&mut own.programs.lean, &before.programs.lean, &now.programs.lean);
+        take(&mut own.programs.seconds, &before.programs.seconds, &now.programs.seconds);
+        take(&mut own.programs.memory_gb, &before.programs.memory_gb, &now.programs.memory_gb);
+        if before.programs.leave != now.programs.leave {
+            own.programs.leave = own.programs.leave.min(now.programs.leave);
+        }
+        if before.helpers != now.helpers {
+            own.helpers = own.helpers.min(now.helpers);
+        }
+        own
+    }
+
     pub fn model(&self) -> Option<&String> {
         match self.provider {
             Provider::OpenAi => self.openai_model.as_ref(),
@@ -220,21 +280,25 @@ impl Choices {
         if self.provider == Provider::OpenAi && self.with_plan { self.pays } else { Pays::ApiKey }
     }
 
-    /// The limits of a question. One that can go on by itself has the usual ones, unless
-    /// the researcher has said otherwise. A plan can have none in dollars.
-    pub fn limits(&self) -> Limits {
+    /// The limits of a question. Every one that a key pays for has some in requests and
+    /// dollars, and one that can go on by itself has one in time. With a plan requests are
+    /// not counted, if Lemma can do that: `uncounted`.
+    pub fn limits(&self, uncounted: bool) -> Limits {
         let goes_on = self.persist || self.helpers != Leave::Off;
+        let by_plan = self.pays() == Pays::Chatgpt;
+        let requests = match self.requests {
+            Some(most) => Some(Count::Most(most)),
+            None if by_plan => uncounted.then_some(Count::UNLIMITED),
+            None => Some(Count::Most(REQUESTS)),
+        };
         let dollars = match &self.dollars {
-            _ if self.pays() == Pays::Chatgpt => None,
+            _ if by_plan => None,
             Dollars::Without => None,
             Dollars::Most(most) => Some(most.clone()),
-            Dollars::Usual => goes_on.then(|| DOLLARS.to_owned()),
+            Dollars::Usual => Some(DOLLARS.to_owned()),
         };
-        Limits {
-            requests: self.requests.or(goes_on.then_some(REQUESTS)),
-            seconds: self.seconds.or(goes_on.then_some(SECONDS)),
-            dollars,
-        }
+        let usual = if by_plan { PLAN_SECONDS } else { SECONDS };
+        Limits { requests, seconds: self.seconds.or(goes_on.then_some(usual)), dollars }
     }
 }
 
@@ -257,6 +321,49 @@ pub enum Wish {
     /// To have something changed in the documents.
     Change,
     Unclear,
+}
+
+/// The words that somebody says, without the code that they quote. What a piece of code is
+/// called, such as `socket.create_connection()`, is no wish.
+fn spoken(question: &str) -> String {
+    let mut said = String::new();
+    for (at, block) in question.split("```").enumerate() {
+        if at % 2 == 1 {
+            said.push_str(" code \n");
+            continue;
+        }
+        for line in block.split_inclusive('\n') {
+            let bare = line.trim_end();
+            let mut words = bare.split_whitespace();
+            let is_code = bare.ends_with([';', '{', '}'])
+                || line.starts_with("    ")
+                || line.starts_with('\t')
+                || words.next().is_some() && matches!(words.next(), Some("=" | ":=" | "==" | "+="));
+            if is_code {
+                said.push_str("code\n");
+                continue;
+            }
+            for (at, part) in line.split('`').enumerate() {
+                if at % 2 == 1 {
+                    said.push_str("code");
+                    continue;
+                }
+                for word in part.split_inclusive(char::is_whitespace) {
+                    let inner = word.trim_matches(|one: char| !one.is_alphanumeric() && !matches!(one, '(' | ')'));
+                    let has_joint = inner.char_indices().any(|(at, one)| {
+                        let next = inner[at + one.len_utf8()..].chars().next();
+                        matches!(one, '.' | '_' | ':' | '(' | '\\') && next.is_some_and(|next| !next.is_whitespace())
+                    });
+                    if has_joint && inner.chars().any(char::is_alphabetic) && !inner.starts_with('(') {
+                        said.push_str(&word.replace(inner, "code"));
+                    } else {
+                        said.push_str(word);
+                    }
+                }
+            }
+        }
+    }
+    said
 }
 
 /// Read the wish from the first words. This only ever takes permission away: with
@@ -340,7 +447,7 @@ pub fn wish(question: &str) -> Wish {
         ["it", "its", "the", "this", "that", "these", "those", "them", "a", "an", "my", "our", "all"];
     const POLITE: [&str; 14] =
         ["please", "can", "could", "would", "will", "you", "now", "then", "and", "ok", "okay", "lemma", "also", "just"];
-    let lower = question.to_lowercase().replace(['\'', '’'], "");
+    let lower = spoken(question).to_lowercase().replace(['\'', '’'], "");
     let without = [
         "dont change",
         "do not change",
@@ -409,6 +516,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_conversation_that_goes_on_follows_the_settings_and_is_never_allowed_more_by_them() {
+        let before = Choices::default();
+        let mut own = before.clone();
+        own.set_model(Some("its own".into()));
+        own.programs.leave = Leave::Auto;
+        let mut now = before.clone();
+        now.set_model(Some("another".into()));
+        (now.programs.downloads, now.programs.leave, now.helpers) = (Downloads::Never, Leave::Off, Leave::Auto);
+        let after = own.after(&before, &now);
+        assert_eq!((after.programs.downloads, after.programs.leave), (Downloads::Never, Leave::Off));
+        assert_eq!((after.helpers, after.model()), (Leave::Off, own.model()));
+        assert_eq!(own.after(&now, &now), own, "what was not changed stays");
+    }
+
+    #[test]
     fn a_question_gets_no_more_than_it_asks_for() {
         for one in [
             "Is this correct?",
@@ -441,6 +563,18 @@ mod tests {
         ] {
             assert_eq!(wish(one), Wish::Change, "{one}");
         }
+        for quoted in [
+            "What does `socket.create_connection()` do here?",
+            "Why does socket.create_connection() fail?",
+            "Explain this.\n```python\nadd(x)\ndelete(y)\n```",
+            "What happens here:\n    remove(x)\n    update = make(y)",
+            "`fix_all()`, is that right?",
+            "Is this right? create_connection(host) returns a socket.",
+        ] {
+            assert_ne!(wish(quoted), Wish::Change, "{quoted}");
+        }
+        assert_eq!(wish("Replace `a` with `b`."), Wish::Change);
+        assert_eq!(wish("Fix socket.create_connection() in the appendix."), Wish::Change);
         assert_eq!(wish("The second case"), Wish::Unclear);
         assert_eq!(leave(Wish::Explain, Leave::Auto, true), Leave::Off);
         assert_eq!(leave(Wish::Change, Leave::Auto, true), Leave::Auto);
@@ -450,19 +584,41 @@ mod tests {
     }
 
     #[test]
-    fn what_goes_on_by_itself_has_limits() {
+    fn a_key_has_limits_and_a_plan_has_no_count() {
+        let most = |count| Some(Count::Most(count));
         let usual = Choices::default();
-        assert_eq!(usual.limits(), Limits::default());
-        let all = Limits { requests: Some(24), seconds: Some(900), dollars: Some("2.00".into()) };
-        assert_eq!(Choices { persist: true, ..usual.clone() }.limits(), all);
-        assert_eq!(Choices { helpers: Leave::Ask, ..usual.clone() }.limits(), all);
+        let once = Limits { requests: most(24), seconds: None, dollars: Some("2.00".into()) };
+        assert_eq!(usual.limits(true), once);
+        let all = Limits { seconds: Some(900), ..once };
+        assert_eq!(Choices { persist: true, ..usual.clone() }.limits(true), all);
+        assert_eq!(Choices { helpers: Leave::Ask, ..usual.clone() }.limits(true), all);
         let plan = Choices { persist: true, pays: Pays::Chatgpt, ..usual.clone() };
-        assert_eq!(plan.limits().dollars, None);
+        let free = Limits { requests: Some(Count::UNLIMITED), seconds: Some(3600), dollars: None };
+        assert_eq!(plan.limits(true), free);
+        assert_eq!(serde_json::to_value(&free).unwrap()["requests"], "unlimited");
+        // A Lemma that cannot do that keeps to its own count, and nobody makes one up for it.
+        assert_eq!(plan.limits(false).requests, None);
+        assert_eq!(Choices { requests: Some(5), ..plan.clone() }.limits(true).requests, most(5));
         // A plan that was switched off does not pay, and neither does one at Anthropic.
-        assert_eq!(Choices { with_plan: false, ..plan.clone() }.limits(), all);
+        assert_eq!(Choices { with_plan: false, ..plan.clone() }.limits(true), all);
         assert_eq!(Choices { provider: Provider::Anthropic, ..plan }.pays(), Pays::ApiKey);
         let without = Choices { persist: true, dollars: Dollars::Without, seconds: Some(60), ..usual };
-        assert_eq!(without.limits(), Limits { requests: Some(24), seconds: Some(60), dollars: None });
+        assert_eq!(without.limits(true), Limits { requests: most(24), seconds: Some(60), dollars: None });
+    }
+
+    #[test]
+    fn what_was_chosen_about_downloads_is_never_widened() {
+        let read = |text: &str| serde_json::from_str::<Programs>(text).unwrap().downloads;
+        assert_eq!(read(r#"{"acquire":false}"#), Downloads::Ask);
+        assert_eq!(read(r#"{"acquire":true}"#), Downloads::Common);
+        assert_eq!(read(r#"{"downloads":"never"}"#), Downloads::Never);
+        let fields =
+            |downloads, asks| Programs { downloads, ..Programs::default() }.fields(asks).unwrap()["acquire"].clone();
+        assert_eq!(fields(Downloads::Ask, true), "ask");
+        assert_eq!(fields(Downloads::Common, true), "common");
+        for one in [Downloads::Ask, Downloads::Common, Downloads::Never] {
+            assert_eq!(fields(one, false), false, "one that cannot ask gets nothing");
+        }
     }
 
     #[test]
@@ -477,11 +633,11 @@ mod tests {
 
     #[test]
     fn what_programs_may_do_is_said_one_by_one() {
-        let usual = Programs::default().fields().unwrap();
-        assert_eq!((usual["permission"].as_str(), usual["acquire"].as_bool()), (Some("ask"), Some(false)));
-        assert_eq!(Programs { leave: Leave::Off, ..Programs::default() }.fields(), None);
+        let usual = Programs::default().fields(true).unwrap();
+        assert_eq!((usual["permission"].as_str(), usual["acquire"].as_str()), (Some("ask"), Some("ask")));
+        assert_eq!(Programs { leave: Leave::Off, ..Programs::default() }.fields(true), None);
         let large = Programs { keep: false, keep_large: true, seconds: Some(5), ..Programs::default() };
-        let large = large.fields().unwrap();
+        let large = large.fields(true).unwrap();
         assert_eq!((large["keep_large"].as_bool(), large["seconds"].as_u64()), (Some(false), Some(60)));
     }
 

@@ -148,7 +148,7 @@ impl Project<'_> {
         self.check(path).map(|_| ())
     }
 
-    fn check_folder(&self, folder: &Path) -> Result<()> {
+    pub(crate) fn check_folder(&self, folder: &Path) -> Result<()> {
         if self.check(folder)?.is_dir() { Ok(()) } else { Err(ArrangeError::Gone(self.name(folder))) }
     }
 

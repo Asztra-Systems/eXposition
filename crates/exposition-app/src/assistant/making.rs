@@ -99,7 +99,7 @@ impl Assistant {
         if !self.is_waited_for(later.flight) {
             return;
         }
-        self.respond(later.provider, &later.run, &later.operation, Some(&later.project), answer);
+        self.respond(later.lane, &later.run, &later.operation, Some(&later.project), answer);
     }
 
     fn when_built(self: &Rc<Self>, paper: Weak<Paper>, later: Later, since: Instant) {

@@ -135,7 +135,7 @@ fn named(title: &str) -> String {
 
 /// One that is open in this window, also if nothing of it was sent.
 fn open_row(shell: &Rc<Shell>, thread: &Rc<Thread>) -> impl IntoView + use<> {
-    let is_shown = shell.assistant.thread().number == thread.number;
+    let is_shown = shell.assistant.in_window().iter().any(|one| one.number == thread.number);
     let scope = match &thread.project {
         _ if thread.is_public => "Public search".into(),
         Some(project) => project.shown(),

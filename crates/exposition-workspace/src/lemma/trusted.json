@@ -1,20 +1,20 @@
 [
   {
     "variant": "full",
-    "revision": "6e2da569d4e18bd30f5ae5eb1d3c802b48d75f00",
+    "revision": "494793b6e6ddb6f8ae87210b0e654a221d1d6bc3+",
     "platform": "x86_64-pc-windows-msvc",
     "protocol": 1,
-    "state_formats": { "conversations": 7, "evidence": 1 },
-    "manifest": "eeddea994946acecb43307662c1b4df942f4c86345880406f584dad5636ec3a3",
-    "engine": "f6a66675423cc530af0d79274a3f19940875d111d093f3eabf7adca69884c7f5"
+    "state_formats": { "conversations": 8, "evidence": 1 },
+    "manifest": "71de73bbc28362317e4e90b450c96136306ba262a04c2a13f90a3521383dcbab",
+    "engine": "a8691159f367f2b67469e4fa8637abdbc87eb7a7eeb3e58ba4746a249e376f18"
   },
   {
     "variant": "key-only",
-    "revision": "6e2da569d4e18bd30f5ae5eb1d3c802b48d75f00",
+    "revision": "494793b6e6ddb6f8ae87210b0e654a221d1d6bc3+",
     "platform": "x86_64-pc-windows-msvc",
     "protocol": 1,
-    "state_formats": { "conversations": 7, "evidence": 1 },
-    "manifest": "d1b467ae33c357cd342dff5e5ea538fb1dfb58b86592481f4099dcd41656c31e",
-    "engine": "821ede3ad4f8e2e05181ae72d7fa8cc1a39f6fb4e16aa768f3a0094264e699ac"
+    "state_formats": { "conversations": 8, "evidence": 1 },
+    "manifest": "4e023b624418bde239fb3018b9e98e057ca1b1767b3a2975eb153064b5bf0507",
+    "engine": "0f4c073d085eb848a3509fa2e81e592cf3faab85ba71d166a9eea12a0b1c863c"
   }
 ]

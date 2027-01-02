@@ -14,9 +14,10 @@ use std::time::{Duration, SystemTime};
 use exposition_workspace::files;
 use exposition_workspace::lemma::context::{self, Around, Orientation};
 use exposition_workspace::lemma::desk::{Desk, Owner};
+use exposition_workspace::lemma::papers::Given;
 use exposition_workspace::lemma::receipts::{Expected, Quote, Turn, namespace};
 use exposition_workspace::lemma::said::{Approval, Exchange, Limits, Stands, Wants, command};
-use exposition_workspace::lemma::{Line, Provider};
+use exposition_workspace::lemma::{Line, Provider, SEATS};
 use exposition_workspace::passage::line_of;
 use exposition_workspace::project::is_within;
 use exposition_workspace::rehearsal::trace;
@@ -26,6 +27,7 @@ use serde_json::{Value, json};
 use super::bringing::told_below;
 use super::choices::{self, Leave, Pays, Web, Wish};
 use super::engines::{LOST, NO_ENGINE};
+use super::materials::{Attached, Material};
 use super::subject::Files;
 use super::thread::{Asked, Grants, Notice, Origin, Passage, Thread, Waiting};
 use super::{Account, Assistant, Scoped};
@@ -44,6 +46,8 @@ struct Before {
     attached: Option<Passage>,
     subject: Option<Passage>,
     leave: Option<Leave>,
+    /// What had not gone with a question before.
+    materials: Vec<Rc<Material>>,
 }
 
 /// Where a question is asked from.
@@ -63,6 +67,8 @@ struct Bound {
     expects: Vec<Expected>,
     context: Option<String>,
     main: Option<String>,
+    /// What was attached, with the state that it has to have.
+    given: Vec<Given>,
 }
 
 impl Bound {
@@ -98,18 +104,14 @@ fn unpaid(account: &Account, pays: Pays, provider: Provider) -> String {
 type Known = HashMap<PathBuf, Expected>;
 
 impl Assistant {
-    /// Send what was written. While a question is open, it follows that one.
-    pub fn send(self: &Rc<Self>) {
-        self.send_in(&self.thread());
-    }
-
-    fn send_in(self: &Rc<Self>, thread: &Rc<Thread>) {
+    /// Send what was written there. While a question is open, it follows that one.
+    pub fn send_in(self: &Rc<Self>, thread: &Rc<Thread>) {
         self.submit(thread, false);
     }
 
     /// Add what was written to the question that is open, right away.
-    pub fn send_now(self: &Rc<Self>) {
-        self.submit(&self.thread(), true);
+    pub fn send_now(self: &Rc<Self>, thread: &Rc<Thread>) {
+        self.submit(thread, true);
     }
 
     fn submit(self: &Rc<Self>, thread: &Rc<Thread>, is_now: bool) {
@@ -143,12 +145,12 @@ impl Assistant {
             ("verify", _) => crate::evidence::check_again(self, thread, rest),
             ("now", _) if !rest.is_empty() => {
                 leave(rest);
-                self.send_now();
+                self.send_now(thread);
                 return true;
             }
             ("queue", _) if !rest.is_empty() => {
                 leave(rest);
-                self.send();
+                self.send_in(thread);
                 return true;
             }
             ("stop", Some(asked)) if rest.is_empty() => self.stop(&asked),
@@ -156,6 +158,7 @@ impl Assistant {
             ("resume", Some(asked)) if rest.is_empty() => self.resume(&asked, None),
             ("new", _) => {
                 leave("");
+                self.show(thread);
                 let new = self.begin(thread.project.is_some(), false);
                 if !rest.is_empty() {
                     new.set_draft(rest);
@@ -256,7 +259,7 @@ impl Assistant {
         }
         let chosen = thread.choices.get_untracked();
         let web = if thread.is_public { chosen.web } else { Web::Off };
-        if web != Web::Off && chosen.limits().dollars.is_some() {
+        if web != Web::Off && chosen.limits(true).dollars.is_some() {
             return thread.notice.set(Some(Notice::Uncapped));
         }
         if web == Web::Cached && thread.provider == Provider::Anthropic {
@@ -266,23 +269,41 @@ impl Assistant {
         let side = self.engines.side(thread.provider);
         let has = |name: &str| Effect::untrack(|| side.has(name));
         let project = thread.project.as_ref().filter(|_| thread.with_project.get_untracked());
-        let grants = Grants {
+        let mut grants = Grants {
             workspace: project.map(|project| (project.name.clone(), leave, self.trusts(project) == Some(true))),
-            computation: chosen.programs.fields().filter(|_| has("computation")),
+            computation: chosen.programs.fields(has("acquisition")).filter(|_| has("computation")),
             helpers: if has("delegation") { chosen.helpers } else { Leave::Off },
             web,
             is_said: true,
         };
         let (this, asked_in, question) = (Rc::downgrade(self), thread.clone(), question.to_owned());
         let files = if grants.computation.is_some() { chosen.programs.inputs.clone() } else { Vec::new() };
-        self.bind(thread, move |bound| {
+        let sends = move |attached: Result<Attached, String>| {
             let Some(assistant) = this.upgrade() else { return };
-            let bound = bound.map(|one| Bound { context: told_below(one.context, &files), ..one });
-            match bound {
-                Ok(bound) => assistant.dispatch(&asked_in, question, bound, grants),
-                Err(reason) => asked_in.notice.set(Some(Notice::Trouble(reason))),
+            let attached = match attached {
+                Ok(attached) => attached,
+                Err(reason) => return asked_in.notice.set(Some(Notice::Trouble(reason))),
+            };
+            if grants.workspace.is_none() && !attached.given.is_empty() {
+                // It may read what was attached, and there is nothing else there.
+                let Ok((name, _)) = assistant.state.apart() else { return };
+                grants.workspace = Some((name, Leave::Off, false));
             }
-        });
+            let in_thread = asked_in.clone();
+            assistant.bind(&asked_in, move |bound| {
+                let Some(assistant) = this.upgrade() else { return };
+                let bound = bound.map(|one| Bound {
+                    context: told_below(attached.below(one.context), &files),
+                    given: attached.given,
+                    ..one
+                });
+                match bound {
+                    Ok(bound) => assistant.dispatch(&in_thread, question, bound, grants),
+                    Err(reason) => in_thread.notice.set(Some(Notice::Trouble(reason))),
+                }
+            });
+        };
+        self.bind_materials(thread, project, sends);
     }
 
     // What it is about
@@ -300,7 +321,13 @@ impl Assistant {
     /// Settle what a question is about.
     fn bind(self: &Rc<Self>, thread: &Rc<Thread>, then: impl FnOnce(Result<Bound, String>) + 'static) {
         let Some(project) = thread.project.clone().filter(|_| thread.with_project.get_untracked()) else {
-            return then(Ok(Bound::default()));
+            let Some(shell) = self.shell() else { return };
+            // Without a project there is nothing to follow, only a PDF to point into.
+            let passage = thread.attached.get_untracked().filter(Passage::is_in_paper);
+            let quote = passage
+                .as_ref()
+                .map(|passage| Quote { place: self.place(&shell, passage), text: passage.text.clone() });
+            return then(Ok(Bound { passage, quote, ..Bound::default() }));
         };
         let Some(shell) = self.shell() else { return };
         let about = match self.about(&shell, thread) {
@@ -334,7 +361,10 @@ impl Assistant {
                     from_page: false,
                 }),
         };
-        let generated = about.as_ref().filter(|(_, range)| range.is_none()).map(|(passage, _)| passage.text.clone());
+        let generated = about
+            .as_ref()
+            .filter(|(passage, range)| range.is_none() && !passage.is_in_paper())
+            .map(|(passage, _)| passage.text.clone());
         bound.passage = about.map(|(passage, range)| match (range, shell.open_file(&passage.path)) {
             // From here on it is followed in the source.
             (Some(range), Some(file)) => Passage {
@@ -455,7 +485,7 @@ impl Assistant {
         let follows = conversation.is_some() && Effect::untrack(|| thread.open_question()).is_some();
         let has = |name: &str| Effect::untrack(|| self.engines.side(thread.provider).has(name));
         let prompt = bound.prompt(&question);
-        let limits = chosen.limits();
+        let limits = chosen.limits(has("unlimited_requests"));
         let mut fields = json!({
             "prompt": prompt, "conversation": conversation, "persist": chosen.persist,
             "payer": thread.agreed.take(), "effort": chosen.effort,
@@ -493,7 +523,8 @@ impl Assistant {
         fields: Value,
     ) {
         let (id, line) = command(op, fields);
-        let project = thread.project.as_ref().filter(|_| grants.workspace.is_some());
+        let is_it = |one: &&Scoped| grants.workspace.as_ref().is_some_and(|(name, ..)| *name == one.name);
+        let project = thread.project.as_ref().filter(is_it);
         let turn = Turn {
             command: id.clone(),
             engine: namespace(thread.provider),
@@ -508,6 +539,7 @@ impl Assistant {
             asked: question.clone(),
             context: bound.context.clone(),
             is_public: thread.is_public,
+            given: bound.given.clone(),
             sent: now(),
         };
         if let Err(error) = self.state.add_turn(&turn) {
@@ -523,6 +555,7 @@ impl Assistant {
         asked.turn.replace(Some(turn));
         asked.grants.replace(grants);
         asked.line.replace(Some((op, line)));
+        asked.seat.set(self.seat_for(thread));
         thread.add(asked.clone());
         if thread.draft_text() == question {
             thread.set_draft("");
@@ -531,7 +564,15 @@ impl Assistant {
             attached: thread.attached.get_untracked(),
             subject: thread.subject.get_untracked(),
             leave: thread.leave.get_untracked(),
+            materials: thread
+                .materials
+                .get_untracked()
+                .into_iter()
+                .filter(|one| !one.is_sent.get_untracked())
+                .collect(),
         };
+        before.materials.iter().for_each(|one| one.is_sent.set(true));
+        thread.removed.set(None);
         thread.attached.set(None);
         thread.subject.set(bound.passage.filter(|passage| passage.range.is_some()));
         thread.leave.set(None);
@@ -549,7 +590,7 @@ impl Assistant {
         let id = asked.command.borrow().clone();
         self.unnamed.set(self.unnamed.get() + 1);
         let (this, thread, asked) = (Rc::downgrade(self), thread.clone(), asked.clone());
-        self.engines.ask_line(asked.provider, op, id.clone(), Line::new(line), move |answer| {
+        self.engines.ask_line(asked.lane(), op, id.clone(), Line::new(line), move |answer| {
             let Some(assistant) = this.upgrade() else { return };
             match answer {
                 Ok(said) => {
@@ -583,8 +624,15 @@ impl Assistant {
                         .set(Some("Lemma ended before it confirmed this question, so it may have begun.".into()));
                     assistant.named();
                 }
+                // Another window has a question there. Nothing has begun, so the next one is asked.
+                Err(fault) if fault.code == "busy" && op == "start" && asked.seat.get() + 1 < SEATS => {
+                    asked.seat.set(asked.seat.get() + 1);
+                    assistant.named();
+                    assistant.deliver(&thread, &asked, before);
+                }
                 Err(fault) => {
                     thread.remove(asked.number);
+                    before.materials.iter().for_each(|one| one.is_sent.set(false));
                     if let Err(error) = assistant.state.drop_turn(&id) {
                         eprintln!("A question that was not asked stays on record: {error}");
                     }
@@ -606,6 +654,7 @@ impl Assistant {
                                 question: asked.question.clone(),
                                 attached: before.attached,
                                 subject: before.subject,
+                                materials: before.materials.iter().map(|one| one.number).collect(),
                             }))
                         }
                         "payer_changed" => Notice::Payer,
@@ -655,7 +704,9 @@ impl Assistant {
             (Some(one), Some(other)) => one.path == other.path && one.text == other.text,
             (one, other) => one.is_none() && other.is_none(),
         };
-        let is_same = thread.draft_text() == waiting.question
+        let unsent = thread.materials.get_untracked().into_iter().filter(|one| !one.is_sent.get_untracked());
+        let is_same = unsent.map(|one| one.number).eq(waiting.materials.iter().copied())
+            && thread.draft_text() == waiting.question
             && same(&thread.attached.get_untracked(), &waiting.attached)
             && same(&thread.subject.get_untracked(), &waiting.subject);
         if is_same {
@@ -702,8 +753,35 @@ impl Assistant {
 
     /// Add something to a question that is open. If it waits, it goes on with that.
     fn add(self: &Rc<Self>, thread: &Rc<Thread>, asked: &Rc<Asked>, text: &str) {
+        let has_new = thread.materials.with_untracked(|all| all.iter().any(|one| !one.is_sent.get_untracked()));
+        let is_in_paper = thread.attached.with_untracked(|one| one.as_ref().is_some_and(Passage::is_in_paper));
+        if !has_new && !is_in_paper {
+            return self.add_with(thread, asked, text, Attached::default());
+        }
+        if asked.grants.borrow().workspace.is_none() {
+            let words = "The question that is open was asked without any files, and it cannot get some now. Send this as \
+                         the next question instead (Enter).";
+            return thread.notice.set(Some(Notice::Trouble(words.into())));
+        }
+        let project = self.project_asked_about(asked);
+        let (this, in_thread, one, text) = (Rc::downgrade(self), thread.clone(), asked.clone(), text.to_owned());
+        self.bind_materials(thread, project.as_ref(), move |attached| {
+            let Some(assistant) = this.upgrade() else { return };
+            match attached {
+                Ok(attached) => assistant.add_with(&in_thread, &one, &text, attached),
+                Err(reason) => in_thread.notice.set(Some(Notice::Trouble(reason))),
+            }
+        });
+    }
+
+    fn add_with(self: &Rc<Self>, thread: &Rc<Thread>, asked: &Rc<Asked>, text: &str, attached: Attached) {
+        let inputs = thread.choices.with_untracked(|one| one.programs.clone());
+        let new: Vec<Rc<Material>> =
+            thread.materials.get_untracked().into_iter().filter(|one| !one.is_sent.get_untracked()).collect();
+        let has_inputs = new.iter().any(|one| one.inputs.with_untracked(|inputs| !inputs.is_empty()));
         let is_pointing = thread.attached.with_untracked(Option::is_some);
         let has_project = asked.grants.borrow().workspace.is_some();
+        let is_in_paper = thread.attached.with_untracked(|one| one.as_ref().is_some_and(Passage::is_in_paper));
         let (this, one, thread_then, text) = (Rc::downgrade(self), asked.clone(), thread.clone(), text.to_owned());
         let send = move |bound: Result<Bound, String>| {
             let Some(assistant) = this.upgrade() else { return };
@@ -715,13 +793,23 @@ impl Assistant {
                 thread_then.set_draft("");
             }
             if bound.passage.is_some() {
-                thread_then.subject.set(bound.passage.clone());
+                thread_then.subject.set(bound.passage.clone().filter(|passage| passage.range.is_some()));
                 thread_then.attached.set(None);
             }
             let waits = matches!(one.now.borrow().stands, Stands::Paused(_));
             // One that waits hears of another passage when it goes on.
             let selection = bound.selection.clone().filter(|_| !waits);
+            let files: &[_] = if has_inputs { &inputs.inputs } else { &[] };
+            let bound = Bound { context: told_below(attached.below(bound.context), files), ..bound };
             let fields = json!({ "prompt": bound.prompt(&text), "selection": selection });
+            if !attached.given.is_empty() {
+                // They can be asked for before this is confirmed.
+                assistant.rebind(&one, |turn| turn.given.clone_from(&attached.given));
+            }
+            if has_inputs && one.grants.borrow().computation.is_some() {
+                assistant.set_programs(&one, &inputs);
+            }
+            new.iter().for_each(|one| one.is_sent.set(true));
             one.adding.set(Some(text));
             let again = one.clone();
             assistant.act(&one, "steer", fields, "Adding that…", move |assistant, _| {
@@ -736,7 +824,7 @@ impl Assistant {
                 }
             });
         };
-        if is_pointing && has_project { self.bind(thread, send) } else { send(Ok(Bound::default())) }
+        if is_pointing && (has_project || is_in_paper) { self.bind(thread, send) } else { send(Ok(Bound::default())) }
     }
 
     // Going on
@@ -751,7 +839,11 @@ impl Assistant {
             let (name, root) = (turn.project.clone()?, turn.root.clone()?);
             Some(Scoped { name, root })
         });
+        let has_files = turn.as_ref().is_some_and(|turn| !turn.given.is_empty());
         let workspace = known.workspace.or_else(|| {
+            if project.is_none() && has_files {
+                return Some((self.state.apart().ok()?.0, Leave::Off, false));
+            }
             let project = project.as_ref()?;
             let leave = match said.workspace.as_ref()?.permission.as_str() {
                 "auto" => Leave::Auto,
@@ -771,7 +863,10 @@ impl Assistant {
         let has = |one: &Value| one["permission"] != "read_only";
         Grants {
             workspace,
-            computation: choices.programs.fields().filter(|_| said.computation.as_ref().is_some_and(has)),
+            computation: choices
+                .programs
+                .fields(self.asks_to_download(asked.provider))
+                .filter(|_| said.computation.as_ref().is_some_and(has)),
             // Never more than the question had.
             helpers: match said.delegation.as_deref() {
                 Some("ask") => Leave::Ask,
@@ -960,21 +1055,19 @@ impl Assistant {
         }
         self.when_paid(thread, move |assistant, thread| {
             let chosen = thread.choices.get_untracked();
+            let has = |name: &str| Effect::untrack(|| assistant.engines.side(thread.provider).has(name));
             // It looks. Whatever it finds, it changes nothing.
             let project = thread.project.as_ref().filter(|_| thread.with_project.get_untracked());
             let grants = Grants {
                 workspace: project.map(|one| (one.name.clone(), Leave::Off, assistant.trusts(one) == Some(true))),
-                computation: chosen
-                    .programs
-                    .fields()
-                    .filter(|_| Effect::untrack(|| assistant.engines.side(thread.provider).has("computation"))),
+                computation: chosen.programs.fields(has("acquisition")).filter(|_| has("computation")),
                 helpers: Leave::Off,
                 web: Web::Off,
                 is_said: true,
             };
             let mut fields =
                 json!({ "conversation": conversation, "effort": chosen.effort, "auth": chosen.pays().word() });
-            let limits = choices::Choices { persist: true, ..chosen }.limits();
+            let limits = choices::Choices { persist: true, ..chosen }.limits(has("unlimited_requests"));
             fields["limits"] = json!(limits);
             say_grants(&mut fields, &grants);
             let question = "Look for errors in the last answer.".to_owned();

@@ -14,6 +14,8 @@ disposable = ["xvc-base/disposable"]
 [dependencies]
 flate2.workspace = true
 hayro.workspace = true
+# Pages and pictures as Lemma gets to see them. Floem has it too.
+image.workspace = true
 interprocess.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
@@ -30,6 +32,7 @@ xvc-base.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win.workspace = true
 widestring.workspace = true
 # Knows where the documents of this user are.
 windows = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }

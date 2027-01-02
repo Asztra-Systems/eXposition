@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use exposition_workspace::tex::PageRect;
+use exposition_workspace::tex::pdf::decoded;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};
@@ -219,31 +220,6 @@ fn areas(page: &Page<'_>, note: &Dict<'_>) -> Vec<PageRect> {
     };
     let quads: Vec<PageRect> = numbers("QuadPoints").chunks_exact(8).filter_map(area).collect();
     if quads.is_empty() { numbers("Rect").chunks_exact(4).filter_map(area).collect() } else { quads }
-}
-
-/// Text outside the pages is UTF-16 or UTF-8 with a mark, or an 8-bit encoding
-/// of its own that is mostly Latin-1.
-fn decoded(bytes: &[u8]) -> String {
-    const SIGNS: [char; 31] = [
-        '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{192}', '\u{2044}', '\u{2039}',
-        '\u{203a}', '\u{2212}', '\u{2030}', '\u{201e}', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '\u{201a}',
-        '\u{2122}', '\u{fb01}', '\u{fb02}', '\u{141}', '\u{152}', '\u{160}', '\u{178}', '\u{17d}', '\u{131}',
-        '\u{142}', '\u{153}', '\u{161}', '\u{17e}',
-    ];
-    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = rest.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
-        String::from_utf16_lossy(&units)
-    };
-    let text = match bytes {
-        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
-        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
-        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => bytes
-            .iter()
-            .map(|byte| SIGNS.get(usize::from(*byte).wrapping_sub(0x80)).copied().unwrap_or(char::from(*byte)))
-            .collect(),
-    };
-    text.chars().filter(|c| !c.is_control()).collect()
 }
 
 #[cfg(test)]

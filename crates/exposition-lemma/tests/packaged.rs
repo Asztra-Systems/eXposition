@@ -96,12 +96,12 @@ impl Desk {
     }
 
     fn start(&mut self, provider: Provider, with_plan: bool) -> Ready {
-        self.to.send(&ToRuntime::Start { provider, with_plan }).unwrap();
+        self.to.send(&ToRuntime::Start { lane: provider.into(), with_plan }).unwrap();
         loop {
             match self.receive() {
                 // One that could use a plan gives way to one that cannot as soon as it is idle.
-                ToDesktop::Engine { engine: Engine::Ready(ready), provider: one }
-                    if one == provider && (with_plan || !ready.with_plan) =>
+                ToDesktop::Engine { engine: Engine::Ready(ready), lane: one }
+                    if one == provider.into() && (with_plan || !ready.with_plan) =>
                 {
                     return ready;
                 }
@@ -117,7 +117,7 @@ impl Desk {
         self.commands += 1;
         let id = format!("c{}", self.commands);
         (command["v"], command["id"]) = (1.into(), id.clone().into());
-        self.to.send(&ToRuntime::Say { provider, line: Line::new(command.to_string()) }).unwrap();
+        self.to.send(&ToRuntime::Say { lane: provider.into(), line: Line::new(command.to_string()) }).unwrap();
         loop {
             let ToDesktop::Said { line, .. } = self.receive() else { continue };
             let said: Value = serde_json::from_str(line.text()).unwrap();
@@ -210,7 +210,10 @@ fn a_folder_that_is_ready_to_be_used_works_without_anything_else() {
     );
     let whole = desk.openai(json!({ "op": "check_installation" }));
     assert_eq!(whole["result"]["state"], "ready", "{whole}");
-    assert_eq!(desk.openai(json!({ "op": "tools" }))["packages"], json!([]), "nothing is fetched by itself");
+    // What can be had is on the list too, and says that it is not here.
+    let tools = desk.openai(json!({ "op": "tools" }));
+    let packages = tools["packages"].as_array().unwrap();
+    assert!(packages.iter().all(|one| one["installed"] == false), "nothing is fetched by itself: {packages:?}");
 
     // A triangle takes three colors. What is right for one graph says nothing about another.
     let triangle =

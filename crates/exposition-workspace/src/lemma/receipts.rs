@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Provider;
+use super::papers::Given;
 use crate::changes::AppliedChange;
 use crate::files::ContentHash;
 use crate::rehearsal::trace;
@@ -279,6 +280,9 @@ pub struct Turn {
     /// Whether it may be searched for, so nothing of a project belongs to it.
     #[serde(default)]
     pub is_public: bool,
+    /// What was attached to it.
+    #[serde(default)]
+    pub given: Vec<Given>,
     /// Milliseconds since 1970.
     pub sent: u64,
 }
@@ -530,6 +534,28 @@ impl State {
         Ok(found.collect::<Result<_, _>>()?)
     }
 
+    /// What the last question of a conversation was given to read.
+    pub fn given_in(&self, engine: &str, conversation: &str) -> Result<Vec<Given>, StateError> {
+        let query =
+            "SELECT body FROM engine_turns WHERE engine = ?1 AND conversation = ?2 ORDER BY number DESC LIMIT 1";
+        let turns: Vec<Turn> = read_all(&self.db(), query, &[engine, conversation])?;
+        Ok(turns.into_iter().flat_map(|turn| turn.given).collect())
+    }
+
+    /// What any question was given.
+    pub fn all_given(&self) -> Result<Vec<Given>, StateError> {
+        let query = "SELECT body FROM engine_turns WHERE body LIKE '%\"given\":[{%'";
+        let turns: Vec<Turn> = read_all(&self.db(), query, &[])?;
+        Ok(turns.into_iter().flat_map(|turn| turn.given).collect())
+    }
+
+    /// What a question without a project is about, for Lemma: nothing but what was attached.
+    /// There is no such folder, so nothing else is ever found in it.
+    pub fn apart(&self) -> Result<(String, PathBuf), StateError> {
+        let root = self.folder().join("no project");
+        Ok((self.project_name(&root)?, root))
+    }
+
     /// A conversation was deleted. What its questions said goes as well. Which run was
     /// about which project stays, for what was changed there.
     pub fn forget_words(&self, engine: &str, conversation: &str) -> Result<(), StateError> {
@@ -547,6 +573,7 @@ impl State {
                 transaction.execute("DELETE FROM engine_selections WHERE name = ?1", [selection])?;
             }
             (turn.conversation, turn.quote, turn.context, turn.asked) = (None, None, None, String::new());
+            turn.given = Vec::new();
             transaction.execute(
                 "UPDATE engine_turns SET conversation = NULL, body = ?2 WHERE command = ?1",
                 params![turn.command, serde_json::to_string(&turn)?],
@@ -814,6 +841,7 @@ mod tests {
             asked: "Is this correct?".into(),
             context: None,
             is_public: false,
+            given: Vec::new(),
             sent: 0,
         }
     }

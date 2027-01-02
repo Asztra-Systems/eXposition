@@ -571,6 +571,12 @@ impl Host for Reading {
         }
     }
 
+    fn selected(&self) {
+        if let (Some(shell), Some(paper)) = (self.shell.upgrade(), self.paper.upgrade()) {
+            shell.assistant.select_in_paper(&paper);
+        }
+    }
+
     fn open_menu(&self, pointed: Option<Pointed>, at: Point) {
         if let (Some(shell), Some(paper)) = (self.shell.upgrade(), self.paper.upgrade()) {
             shell.reading_menu(&paper, pointed, at);

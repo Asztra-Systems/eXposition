@@ -107,6 +107,13 @@ impl StandIn {
                 };
                 match command["prompt"].as_str().unwrap() {
                     "wait" => {}
+                    "may I" => {
+                        self.tell(
+                            &run,
+                            json!({ "event": "approval_required", "approval": "a1", "kind": "computation" }),
+                        );
+                        self.tell(&run, json!({ "event": "paused", "code": "approval_required" }));
+                    }
                     "crash" => std::process::exit(3),
                     "look" => asks("q1", "list_documents", json!({})),
                     "flood" => self.flood(&run),

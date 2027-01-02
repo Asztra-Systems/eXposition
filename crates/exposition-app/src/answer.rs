@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use exposition_workspace::lemma::Engine;
-use exposition_workspace::lemma::said::{Approval, Deed, Did, Exchange, Limits, Part, Stands, Wants, bytes};
+use exposition_workspace::lemma::said::{Approval, Count, Deed, Did, Exchange, Limits, Part, Stands, Wants, bytes};
 use floem::AnyView;
 use floem::Clipboard;
 use floem::kurbo::Rect;
@@ -27,13 +27,21 @@ use crate::menu::{Menu, menu_button};
 use crate::reply::Room;
 use crate::shell::Shell;
 use crate::theme::{self, StyleExt, Tone};
-use crate::widgets::{Emphasis, button, icon, icon_of, maybe, press_button, spacer, text, with_live_tip};
+use crate::widgets::{Emphasis, button, file_icon, icon, icon_of, maybe, press_button, spacer, text, with_live_tip};
 use crate::written::{is_plain, written};
 
 /// The width of the conversation between its margins.
 pub const COLUMN: f64 = 705.0;
 
 // The question
+
+/// A file that a question went with.
+fn given(name: &str) -> AnyView {
+    Stack::horizontal()
+        .children((file_icon(name), Label::new(name.to_owned()).style(|s| s.min_width(0.0).text_ellipsis())))
+        .style(|s| s.min_width(0.0).max_width(240.0).gap(5.0).items_center().font_size(12.0))
+        .into_any()
+}
 
 pub fn question(asked: &Asked, room: Room) -> Stack {
     let soft = Color::WHITE.with_alpha(0.78);
@@ -52,8 +60,14 @@ pub fn question(asked: &Asked, room: Room) -> Stack {
                     .min_width(0.0)
             })
     });
+    let given: Vec<AnyView> =
+        asked.turn.borrow().iter().flat_map(|turn| &turn.given).map(|one| given(&one.name)).collect();
+    let files = (!given.is_empty()).then(|| {
+        Stack::horizontal().children(given).style(|s| s.min_width(0.0).flex_wrap(floem::taffy::FlexWrap::Wrap).gap(9.0))
+    });
     let content = Stack::vertical()
         .children(maybe(quoted))
+        .children(maybe(files))
         .children(
             Label::new(asked.question.clone())
                 .label_style(|s| s.selectable(true).selection_color(Color::WHITE.with_alpha(0.28)))
@@ -130,9 +144,12 @@ pub fn incoming(
             .apply_if(!is_waiting.get(), |s| s.hide())
     });
     // The mark is 33 wide in a square of 38.
-    let mark = Stack::new()
-        .children(mascot::view(mascot))
-        .style(move |s| s.flex_shrink(0.0).margin_left(-2.5).margin_right(if room.is_narrow() { 7.5 } else { 11.5 }));
+    let mark = Stack::new().children(mascot::view(mascot)).style(move |s| {
+        s.flex_shrink(0.0)
+            .margin_left(-2.5)
+            .margin_right(if room.is_narrow() { 7.5 } else { 11.5 })
+            .apply_if(room.is_slim(), |s| s.hide())
+    });
     Stack::horizontal()
         .children((mark, bubble, aside))
         .children(maybe(below))
@@ -182,7 +199,13 @@ fn below(
     let look = Stack::new().children(look).style(move |s| s.apply_if(!can_review.get(), |s| s.hide()));
     Stack::horizontal().children((copy, look)).style(move |s| {
         s.absolute()
-            .inset_left(if room.is_narrow() { 51.0 } else { 55.0 })
+            .inset_left(if room.is_slim() {
+                9.0
+            } else if room.is_narrow() {
+                51.0
+            } else {
+                55.0
+            })
             .inset_bottom(-21.0)
             .gap(2.0)
             .apply_if(!is_ready.get(), |s| s.hide())
@@ -203,6 +226,10 @@ fn words(said: &Exchange, adding: Option<&str>) -> String {
 
 pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>, asked: Rc<Asked>, room: Room) -> impl IntoView + use<> {
     let (said, number) = (asked.said, asked.number);
+    let room = {
+        let (assistant, asked) = (shell.assistant.clone(), asked.clone());
+        room.leading(move |page| assistant.follow_page(&asked, page))
+    };
     let assistant = shell.assistant.clone();
     let adding = asked.adding;
     let words = Memo::new(move |_| said.with(|said| adding.with(|adding| words(said, adding.as_deref()))));
@@ -297,7 +324,9 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>, asked: Rc<Asked>, room: Room
             .style(move |s| in_card(s).apply_if(!is_active.get() || is_waiting.get(), |s| s.hide()))
     };
     let summary = details(shell, thread, &asked, is_active, room);
-    let cited = evidence::cited(shell, &asked, room);
+    let cited = Stack::vertical()
+        .children((evidence::named_pages(&asked, room), evidence::cited(shell, &asked, room)))
+        .style(|s| s.width_full().min_width(0.0));
     let content = Stack::vertical()
         .children((body, cited, provisional, left, approval, card, state, working, summary))
         .style(|s| s.width_full().min_width(0.0).gap(7.0).padding_vert(7.0));
@@ -332,7 +361,7 @@ pub fn view(shell: &Rc<Shell>, thread: &Rc<Thread>, asked: Rc<Asked>, room: Room
         move || hovered.get() || thread.is_last(number),
         room,
         // As the model wrote it.
-        move || said.with_untracked(Exchange::answer),
+        move || crate::markup::without_addresses(&said.with_untracked(Exchange::answer)),
         can_review,
         move || reviewer.review(&one),
     );
@@ -399,6 +428,11 @@ fn progress_row(assistant: &Rc<Assistant>, asked: &Rc<Asked>) -> impl IntoView +
         let said = asked.said;
         Memo::new(move |_| said.with(Exchange::has_helper))
     };
+    let (give_up, getting) = (assistant.clone(), asked.clone());
+    let gets = {
+        let said = asked.said;
+        Memo::new(move |_| said.with(|said| said.is_getting))
+    };
     let searches = {
         let asked = asked.clone();
         Memo::new(move |_| {
@@ -419,6 +453,15 @@ fn progress_row(assistant: &Rc<Assistant>, asked: &Rc<Asked>) -> impl IntoView +
             Stack::new()
                 .children(button(
                     None,
+                    || "Cancel download".into(),
+                    Emphasis::Quiet,
+                    is_calm,
+                    move || give_up.stop_download(&getting),
+                ))
+                .style(move |s| s.flex_shrink(0.0).apply_if(!gets.get(), |s| s.hide())),
+            Stack::new()
+                .children(button(
+                    None,
                     || "Stop the helper".into(),
                     Emphasis::Quiet,
                     is_calm,
@@ -434,7 +477,10 @@ fn progress_row(assistant: &Rc<Assistant>, asked: &Rc<Asked>) -> impl IntoView +
                     move || seal.seal(&sealed),
                 ))
                 .style(move |s| s.apply_if(!searches.get(), |s| s.hide())),
-            button(None, || "Pause".into(), Emphasis::Quiet, can_pause, move || pause.pause(&paused)),
+            // While something is fetched the line needs the room, and there is an end to that as well.
+            Stack::new()
+                .children(button(None, || "Pause".into(), Emphasis::Quiet, can_pause, move || pause.pause(&paused)))
+                .style(move |s| s.flex_shrink(0.0).apply_if(gets.get(), |s| s.hide())),
             button(
                 Some(icon::SQUARE),
                 || "Stop".into(),
@@ -443,7 +489,11 @@ fn progress_row(assistant: &Rc<Assistant>, asked: &Rc<Asked>) -> impl IntoView +
                 move || stop.stop(&stopped),
             ),
         ))
-        .style(|s| s.width_full().min_width(0.0).gap(8.0).min_height(28.0).items_center())
+        // What goes on is worth a line of its own where the buttons leave it no room.
+        .style(|s| {
+            let s = s.width_full().min_width(0.0).gap(8.0).row_gap(2.0).min_height(28.0).items_center();
+            s.flex_wrap(floem::taffy::FlexWrap::Wrap)
+        })
 }
 
 // When it waits or is over
@@ -582,9 +632,15 @@ fn buttons(ways: Vec<AnyView>) -> AnyView {
 fn more_button(shell: &Rc<Shell>, asked: &Rc<Asked>, code: &str) -> AnyView {
     let (label, choices): (&'static str, Vec<(String, Limits)>) = match code {
         "requests" => {
-            let more =
-                |count: u64| (format!("{count} more requests"), Limits { requests: Some(count), ..Limits::default() });
-            ("Allow more requests", vec![more(6), more(12), more(24)])
+            let more = |count: u64| {
+                (format!("{count} more requests"), Limits { requests: Some(Count::Most(count)), ..Limits::default() })
+            };
+            let mut ways = vec![more(6), more(12), more(24)];
+            if Effect::untrack(|| shell.assistant.engines.side(asked.provider).has("unlimited_requests")) {
+                let none = Limits { requests: Some(Count::UNLIMITED), ..Limits::default() };
+                ways.push(("No limit on requests".into(), none));
+            }
+            ("Allow more requests", ways)
         }
         "time" => {
             let more = |minutes: u64| {
@@ -611,6 +667,7 @@ fn more_button(shell: &Rc<Shell>, asked: &Rc<Asked>, code: &str) -> AnyView {
 // What waits for a yes
 
 fn approval_card(assistant: &Rc<Assistant>, asked: &Rc<Asked>, wants: Approval, room: Room) -> impl IntoView + use<> {
+    let is_open = RwSignal::new(wants.kind != Wants::Acquisition);
     let rows: Vec<AnyView> =
         wants.operations.iter().map(|one| operation(assistant, asked, &wants, one, room)).collect();
     let acting = asked.acting;
@@ -624,7 +681,10 @@ fn approval_card(assistant: &Rc<Assistant>, asked: &Rc<Asked>, wants: Approval, 
         Wants::Documents => "Make the change",
         Wants::Computation => "Run it",
         Wants::Delegation => "Allow it",
+        Wants::Acquisition => "Set up and continue",
     };
+    let no = if wants.kind == Wants::Acquisition { "Continue without it" } else { "No" };
+    let needs = (wants.kind == Wants::Acquisition).then(|| what_it_takes(asked, &wants, is_open));
     let free = move || acting.get().is_none();
     Stack::vertical()
         .children(
@@ -632,16 +692,75 @@ fn approval_card(assistant: &Rc<Assistant>, asked: &Rc<Asked>, wants: Approval, 
                 s.semibold().font_size(13.0).line_height(1.45).padding_horiz(12.0).padding_top(10.0).wrapped()
             }),
         )
-        .children(rows)
+        .children(maybe(needs))
+        .children(
+            Stack::vertical()
+                .children(rows)
+                .style(move |s| s.width_full().min_width(0.0).gap(8.0).apply_if(!is_open.get(), |s| s.hide())),
+        )
         .children(
             Stack::horizontal()
                 .children((
                     button(Some(icon::CHECK), move || yes.into(), Emphasis::Primary, free, answer(true)),
-                    button(None, || "No".into(), Emphasis::Plain, free, answer(false)),
+                    button(None, move || no.into(), Emphasis::Plain, free, answer(false)),
                 ))
-                .style(|s| s.gap(8.0).padding_horiz(12.0).padding_bottom(10.0).items_center()),
+                .style(|s| {
+                    let s =
+                        s.width_full().min_width(0.0).gap(8.0).padding_horiz(12.0).padding_bottom(10.0).items_center();
+                    s.flex_wrap(floem::taffy::FlexWrap::Wrap)
+                }),
         )
         .style(|s| plane(s).gap(8.0))
+}
+
+/// How much has to be downloaded, and on demand what it is and where it comes from.
+fn what_it_takes(asked: &Rc<Asked>, wants: &Approval, is_open: RwSignal<bool>) -> impl IntoView + use<> {
+    let plan = wants.plan();
+    let quiet = |s: floem::style::Style| s.font_size(12.5).line_height(1.45).color(theme::muted()).wrapped();
+    let size = match (plan.download_bytes, plan.disk_bytes) {
+        (Some(down), Some(disk)) => format!("About {} to download, {} on disk", bytes(down), bytes(disk)),
+        (Some(down), None) => format!("About {} to download", bytes(down)),
+        _ => "Nobody knows yet how large it is. If it is more than expected, you are asked again".into(),
+    };
+    let strange: Vec<&str> = plan.components.iter().filter(|one| !one.familiar).map(|one| one.name.as_str()).collect();
+    let warning = (!strange.is_empty()).then(|| {
+        let words = format!(
+            "Lemma does not know {} as something that many use. Look whether that is what you want.",
+            strange.join(", ")
+        );
+        Label::new(words).style(|s| s.font_size(12.5).line_height(1.45).color(theme::warning().text).wrapped())
+    });
+    let parts = plan.components.iter().map(|one| {
+        let version = one.version.as_ref().map(|version| format!(" {version}")).unwrap_or_default();
+        Label::new(format!("{}{version} · from {}", one.name, one.from)).style(quiet).into_any()
+    });
+    let runs = match asked.grants.borrow().computation.as_ref().is_some_and(|one| one["permission"] == "ask") {
+        true => "All projects share it. It allows nothing else, and you are still asked before the program runs.",
+        false => "All projects share it. It allows nothing else.",
+    };
+    let details = Stack::vertical()
+        .children(parts.collect::<Vec<_>>())
+        .children(Label::new(runs).style(quiet))
+        .style(move |s| s.width_full().min_width(0.0).gap(3.0).apply_if(!is_open.get(), |s| s.hide()));
+    let toggle = button(
+        None,
+        move || if is_open.get() { "Hide details" } else { "Details" }.into(),
+        Emphasis::Quiet,
+        || true,
+        move || is_open.update(|is_open| *is_open = !*is_open),
+    );
+    Stack::vertical()
+        .children(
+            Stack::horizontal()
+                .children((Label::new(size).style(move |s| quiet(s).flex_grow(1.0).flex_basis(90.0)), toggle))
+                .style(|s| {
+                    let s = s.width_full().min_width(0.0).gap(8.0).items_center();
+                    s.flex_wrap(floem::taffy::FlexWrap::Wrap)
+                }),
+        )
+        .children(maybe(warning))
+        .children(details)
+        .style(|s| s.width_full().min_width(0.0).gap(4.0).padding_horiz(12.0))
 }
 
 /// Exactly what would be done.
@@ -771,7 +890,7 @@ pub fn listing(text: String) -> AnyView {
 fn listing_within(text: String, most: impl Fn() -> f64 + 'static) -> AnyView {
     use crate::prose::{self, Ink, Level, Look, Span};
     let lines = text.lines().count().max(1);
-    let spans = vec![Span { text, look: Look::Code(Ink::Text), level: Level::Line }];
+    let spans = vec![Span { text, look: Look::Code(Ink::Text), level: Level::Line, to: None }];
     crate::widgets::quiet_scroll(Scroll::new(
         Stack::new()
             .children(prose::code(spans, || 12.0 * theme::chat_scale() as f32))
@@ -885,9 +1004,9 @@ fn in_short(said: &Exchange, usage: Option<&Value>) -> String {
 /// How far a question may go, in words.
 pub fn leave_words(leave: Leave) -> &'static str {
     match leave {
-        Leave::Off => "Reads only",
-        Leave::Ask => "Asks before changes",
-        Leave::Auto => "May change files",
+        Leave::Off => "Read-only",
+        Leave::Ask => "Ask before editing",
+        Leave::Auto => "Allow edits",
     }
 }
 
